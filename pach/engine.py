@@ -22,7 +22,7 @@ from . import cards
 from .clock import UTC, Clock, parse
 from .models import ModelBackend, ModelError, extract_json
 from .store import CharacterConfig, RecordStore
-from .tools import Tool, ToolContext, ToolError, _contained, _words, default_tools
+from .tools import Tool, ToolContext, ToolError, _contained, _same_subject, _words, default_tools
 
 TRIAGED_TRIGGERS = {"heartbeat", "bus"}  # timers, due commitments and post-chat wakes always reach the main model
 
@@ -403,7 +403,7 @@ class TickEngine:
                           "\n".join(f"- ({_local(e['ts']).strftime('%a %d %b, %H:%M')}) {e['text']}" for e in news)]
         if life:
             parts += ["## What has been happening with you lately",
-                      "\n".join(f"- ({_local(e['ts']).strftime('%a %d %b, %H:%M')}) {e['text']}" for e in life)]
+                      "\n".join(f"- ({_local(e['ts']).strftime('%a %d %b, %H:%M')}) {e['text'][:400]}" for e in life)]
         if unseen:
             parts += [f"## Messages you sent {user} while they were away (they may not have seen them)",
                       "\n".join(f"- {m['text']}" for m in unseen)]
@@ -668,8 +668,9 @@ class TickEngine:
                              REFLECT_SYSTEM.format(name=char["name"], user=cfg.user_name), user,
                              cid, 1.0, tick_id, audit)
         data = extract_json(text) or _salvage(text)
-        notes = str(data.get("notes", "")).strip()
-        about = str(data.get("about_user", "")).strip()
+        # Asked for four sentences; held to six, or the summaries grow into a second copy of the events.
+        brief = lambda s: " ".join(re.split(r"(?<=[.!?])\s+", str(s).strip())[:6])
+        notes, about = brief(data.get("notes", "")), brief(data.get("about_user", ""))
         valid = {e["id"] for e in window}
         cites = []
         for c in data.get("cites", []) if isinstance(data.get("cites"), list) else []:
@@ -698,8 +699,12 @@ class TickEngine:
         said = " ".join(e["text"] for e in window if e["type"] == "chat" and e["provenance"] == "self")
         known = [e["text"] for e in self.store.events_of_types(cid, ("life",), 12)]
         developments = data.get("developments") if isinstance(data.get("developments"), list) else []
+        told = _words(said)
         for d in [str(d).strip() for d in developments][:3]:
-            if said and len(d) >= 15 and not any(_contained(d, k) for k in known):
+            mine = _words(d)
+            # Only what she actually said in conversation counts; models also offer her old notes back.
+            if (len(d) >= 15 and mine and len(mine & told) / len(mine) >= 0.5
+                    and not any(_contained(d, k, 0.4) or _same_subject(d, k) for k in known)):
                 self.store.add_event(cid, "life", d[:500], tick_id, importance=0.5, meta={"from": "chat"})
                 known.append(d)
         self.store.add_event(cid, "reflection", f"Updated self-notes (v{version}): {notes}", tick_id,
