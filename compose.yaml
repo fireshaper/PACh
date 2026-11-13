@@ -1,22 +1,24 @@
+# Settings come from environment variables: a .env file next to this one, or the Environment
+# section of a Komodo stack. See .env.example for the full list.
 services:
   pach:
     build: .
     container_name: pach
     restart: unless-stopped
-    # Run as your own user so files in ./data stay yours. Check with `id -u` and `id -g`;
-    # override by putting PUID=... and PGID=... in a .env file next to this one.
+    # Run as your own user so the files in the data folder stay yours (`id -u`, `id -g`).
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
-      - "8000:8000"          # no authentication: anyone who can reach this port can talk to the characters
+      - "${PACH_PORT:-8000}:8000"   # no authentication: anyone who can reach this port can talk to the characters
     volumes:
-      - ./data:/data                     # the characters' records; keep this
-      - ./cards:/app/cards:ro            # add your own cards here, no rebuild needed
-      - /etc/localtime:/etc/localtime:ro # so characters know your local time of day
-    # Edit these for your setup. --user-name only takes effect when a character is first imported.
+      # The characters' records. Set PACH_DATA to an absolute path outside the repository folder
+      # when a tool (Komodo, a CI job) may delete and re-clone that folder.
+      - ${PACH_DATA:-./data}:/data
+      - ${PACH_CARDS:-./cards}:/app/cards:ro   # add your own cards here, no rebuild needed
+      - /etc/localtime:/etc/localtime:ro       # so characters know your local time of day
     command:
       - --card
-      - cards/wren.json
-      - --user-name
-      - Flynn
+      - ${PACH_CARD:-cards/wren.json}
+      - --user-name          # only takes effect when a character is first imported
+      - ${PACH_USER_NAME:-the user}
       - --base-url
-      - http://192.168.1.200:5001/v1
+      - ${PACH_BASE_URL:?Set PACH_BASE_URL to your model server, e.g. http://192.168.1.50:5001/v1}
