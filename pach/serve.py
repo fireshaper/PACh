@@ -37,8 +37,12 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                # The client gave up waiting (a stop button, a timeout). Nothing to send it to.
+                print(f"[{time.strftime('%H:%M')}] client disconnected before the reply was sent", flush=True)
 
         def _json(self, status: int, obj) -> None:
             self._send(status, json.dumps(obj).encode())
@@ -83,6 +87,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if result.outcome == "out_of_budget":
                 text = f"({name} has used today's chat budget and will be back after the daily reset.)"
             elif result.outcome != "replied":
+                print(f"[{time.strftime('%H:%M')}] chat       {name}: FAILED: {result.error or result.outcome}",
+                      flush=True)
                 return self._error(502, result.error or "chat failed")
             else:
                 text = result.reply or ""

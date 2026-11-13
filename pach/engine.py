@@ -215,6 +215,7 @@ class TickEngine:
         self.workspace_root = Path(workspace_root)
         self.tools = tools if tools is not None else default_tools()
         self._locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
+        self._chat_waiting: dict[int, int] = defaultdict(int)   # chats queued behind a running wake-up
 
     # -- public ----------------------------------------------------------
     def tick(self, character_id: int, trigger: str, payload: dict | None = None) -> TickResult:
@@ -234,7 +235,11 @@ class TickEngine:
         """Reply to the user. `messages` is the conversation so far, ending with their message."""
         if isinstance(messages, str):
             messages = [{"role": "user", "content": messages}]
+        # A wake-up can run for minutes on a slow model. Someone talking to her comes first: a running
+        # wake-up sees this and stops after its current step.
+        self._chat_waiting[character_id] += 1
         with self._locks[character_id]:
+            self._chat_waiting[character_id] -= 1
             try:
                 return self._chat(character_id, messages)
             except ModelError as e:
@@ -464,7 +469,7 @@ class TickEngine:
         tainted = False
 
         for _ in range(cfg.max_steps):
-            if tokens >= cfg.tick_token_ceiling or self._available(cid, cfg) <= 0:
+            if tokens >= cfg.tick_token_ceiling or self._available(cid, cfg) <= 0 or self._chat_waiting[cid]:
                 break
             usable = {n: t for n, t in self.tools.items() if not (tainted and t.blocked_after_taint)}
             system = self._decide_system(char, usable, cfg)
@@ -545,6 +550,8 @@ class TickEngine:
         self.store.end_tick(result.tick_id, outcome, tokens, audit)
         self.store.replace_heartbeat(cid, self.clock.now() + timedelta(minutes=cfg.heartbeat_minutes))
         decided = outcome in ("acted", "idle")
+        if self._chat_waiting[cid]:
+            return result   # reflection can wait; the chat schedules its own once it goes quiet
         if force_reflect or (decided and self.store.decided_tick_count(cid) % cfg.reflect_every == 0):
             self.reflect(cid, result.tick_id)
         return result

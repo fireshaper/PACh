@@ -288,6 +288,17 @@ class ChatTests(Base):
         self.assertEqual(len(self.model.calls) - before, 2)     # no retry was needed
         self.assertIn("sea glass", self.store.feed(cid)[-1]["text"])
 
+    def test_wake_up_steps_aside_for_a_waiting_chat(self):
+        cid = self.wren()
+        self.store.add_event(cid, "life", "Polished the lens.")
+        self.script(act("note_event", text="Tam was late with the mail boat and blamed the fog."),
+                    act("topic_add", text="Ask Rory about the fog"))
+        self.engine._chat_waiting[cid] = 1          # as if a chat request were queued on the lock
+        before = len(self.model.calls)
+        self.engine.tick(cid, "after_chat")
+        self.assertEqual(len(self.model.calls) - before, 0)   # no steps, no reflection
+        self.engine._chat_waiting[cid] = 0
+
     def test_reworded_note_is_refused(self):
         cid = self.wren()
         first = ("The torn out pages in the 1911 logbook keep nagging at me. I can't stop thinking about what "
