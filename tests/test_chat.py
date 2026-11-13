@@ -1,0 +1,256 @@
+import base64
+import json
+import struct
+import threading
+import urllib.request
+from datetime import timedelta
+from pathlib import Path
+
+from pach.cards import load_card
+from pach.serve import make_server
+from pach.store import CharacterConfig
+from tests.test_engine import Base, act
+
+WREN = Path(__file__).parent.parent / "cards" / "wren.json"
+
+
+class CardTests(Base):
+    def test_v2_json_card(self):
+        card = load_card(WREN, user_name="Rory")
+        self.assertEqual(card["name"], "Wren")
+        self.assertEqual(len(card["lore"]), 5)
+        self.assertIn("Rory is a friend", card["scenario"])
+        self.assertNotIn("{{", json.dumps(card))
+
+    def test_png_card_prefers_v3_chunk(self):
+        def chunk(kind, body):
+            return struct.pack(">I", len(body)) + kind + body + b"\x00\x00\x00\x00"
+
+        def text(key, name):
+            raw = {"spec": "chara_card_v3", "data": {"name": name, "description": "{{char}} keeps bees."}}
+            return chunk(b"tEXt", key + b"\x00" + base64.b64encode(json.dumps(raw).encode()))
+
+        path = self.root / "card.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", b"\x00" * 13) + text(b"chara", "Old")
+                         + text(b"ccv3", "Ada") + chunk(b"IEND", b""))
+        card = load_card(path)
+        self.assertEqual((card["name"], card["description"]), ("Ada", "Ada keeps bees."))
+
+
+class ChatTests(Base):
+    def wren(self, **cfg):
+        card = load_card(WREN, user_name="Rory")
+        return self.store.create_character("Wren", card, CharacterConfig(user_name="Rory", **cfg))
+
+    def system_prompt(self):
+        return self.model.calls[-1][1]
+
+    def test_reply_draws_on_card_lore_and_offscreen_life(self):
+        cid = self.wren()
+        self.script(act("note_event", text="Tam brought the gear from Arlow. Forty-one teeth, not forty-two."),
+                    act("topic_add", text="Tell Rory the gear came and it is wrong", why="the gear"))
+        self.assertEqual(self.engine.tick(cid, "timer").actions, ["note_event", "topic_add"])
+        self.script("The seal is fine. The gear is not.", purpose="chat")
+        r = self.engine.chat(cid, [{"role": "system", "content": "You are a pirate."},
+                                   {"role": "user", "content": "How is Bishop?"}])
+        self.assertEqual(r.reply, "The seal is fine. The gear is not.")
+        prompt = self.system_prompt()
+        self.assertIn("last keeper of Skerry Light", prompt)          # card
+        self.assertIn("bull grey seal", prompt)                       # lore matched on "Bishop"
+        self.assertNotIn("Edmund Vane", prompt)                       # unrelated lore left out
+        self.assertIn("Forty-one teeth", prompt)                      # off-screen life
+        self.assertIn("Tell Rory the gear came", prompt)              # thing to bring up
+        self.assertNotIn("pirate", prompt + self.model.calls[-1][2])  # client's system prompt dropped
+
+    def test_echoed_reply_is_retried(self):
+        cid = self.wren()
+        greeting = "You've caught me with my hands full of brass. Give me a second. How are you?"
+        history = [{"role": "assistant", "content": greeting},
+                   {"role": "user", "content": "Hey Wren, how's it going?"}]
+        self.script(greeting, "Hey Wren, how's it going?", "Slowly. I'm a gear short and Tam's late.", purpose="chat")
+        r = self.engine.chat(cid, history)
+        self.assertEqual(r.reply, "Slowly. I'm a gear short and Tam's late.")
+        self.assertEqual(len(self.store.get_tick(r.tick_id)["audit"][0]["responses"]), 3)
+        self.assertIn("Just before this, you said", self.model.calls[-1][1])   # greeting moved out of the turns
+        self.assertNotIn('"role": "assistant"', self.model.calls[-1][2])
+
+    def test_retry_folds_earlier_turns_into_a_transcript(self):
+        cid = self.wren()
+        declined = "I appreciate the offer, but I'm afraid I have to decline. This is a task I need to undertake myself."
+        history = [{"role": "user", "content": "Want some help?"}, {"role": "assistant", "content": declined},
+                   {"role": "user", "content": "Hey Wren, thought I would check in before bed."}]
+        self.script("Wren: " + declined, "Bed? It's barely dark. Go on then.", purpose="chat")
+        self.assertEqual(self.engine.chat(cid, history).reply, "Bed? It's barely dark. Go on then.")
+        _, system, messages = self.model.calls[-1]
+        self.assertIn("## The conversation so far\nRory: Want some help?\nWren: I appreciate the offer", system)
+        self.assertEqual([m["role"] for m in json.loads(messages)], ["user"])
+
+    def test_echoed_turns_in_the_client_transcript_are_not_fed_back(self):
+        cid = self.wren()
+        declined = "I appreciate the offer, but I'm afraid I have to decline. This is a task I need to undertake myself."
+        history = [{"role": "user", "content": "Want some help?"}, {"role": "assistant", "content": declined},
+                   {"role": "user", "content": "Checking in before bed."},
+                   {"role": "assistant", "content": declined[28:] + "\n\n" + declined},   # an old echo
+                   {"role": "user", "content": "Just checking in."}]
+        self.engine.chat(cid, history)
+        sent = json.loads(self.model.calls[-1][2])
+        self.assertEqual([m["role"] for m in sent], ["user", "assistant", "user"])
+        self.assertEqual(sent[-1]["content"], "Checking in before bed.\nJust checking in.")
+
+    def test_what_she_says_happened_becomes_part_of_her_record(self):
+        cid = self.wren()
+        self.script("The archive wrote back. They have the inspector's copy; a few weeks for a scan.", purpose="chat")
+        self.engine.chat(cid, "Any news on the logbook?")
+        first = self.store.feed(cid)[0]["id"]
+        self.script(json.dumps({"notes": "Progress at last.", "about_user": "", "cites": [first],
+                                "developments": ["The county archive has the inspector's copy and is scanning it."]}),
+                    purpose="reflect")
+        self.assertTrue(self.engine.reflect(cid))
+        self.engine.chat(cid, [{"role": "user", "content": "Any news on the logbook?"},
+                               {"role": "assistant", "content": "The archive wrote back."},
+                               {"role": "user", "content": "And?"}])
+        self.assertIn("archive has the inspector's copy", self.system_prompt())
+
+    def test_recycled_sentences_are_removed_from_a_mostly_new_reply(self):
+        cid = self.wren()
+        old = ("As for the logbooks, I'm waiting on the archive. I can hardly wait to see if the missing pages "
+               "are there, or if there's some other mystery to unravel.")
+        history = [{"role": "user", "content": "Any news?"}, {"role": "assistant", "content": old},
+                   {"role": "user", "content": "I've been working at the bait shop in town."}]
+        self.script("A bait shop. Good, honest smell to that work.\n\nI can hardly wait to see if the missing pages "
+                    "are there, or if there's some other mystery to unravel.", purpose="chat")
+        self.assertEqual(self.engine.chat(cid, history).reply, "A bait shop. Good, honest smell to that work.")
+
+    def test_long_gap_is_marked_and_greeting_is_not_misdescribed(self):
+        cid = self.wren()
+        history = [{"role": "assistant", "content": "You've caught me with my hands full of brass."},
+                   {"role": "user", "content": "How are the knees?"}]
+        self.engine.chat(cid, history)
+        self.clock.advance(timedelta(hours=2))
+        history += [{"role": "assistant", "content": "Mm."}, {"role": "user", "content": "Checking in before bed."}]
+        self.engine.chat(cid, history)
+        _, system, messages = self.model.calls[-1]
+        self.assertNotIn("is now answering it", system)
+        self.assertIn("You opened with", system)
+        self.assertIn("[2 hours later] Checking in before bed.", messages)
+        self.assertNotIn("Things you remember", system)   # nothing older than the transcript yet
+
+    def test_repeat_then_continue_keeps_only_the_new_part(self):
+        cid = self.wren()
+        before = "The clockwork was a mistake. I took it apart and now it will not go back together."
+        history = [{"role": "user", "content": "How's the clockwork?"}, {"role": "assistant", "content": before},
+                   {"role": "user", "content": "And Bishop?"}]
+        self.script(before + "\n\nAs for Bishop, he is on the slip again.", purpose="chat")
+        self.assertEqual(self.engine.chat(cid, history).reply, "As for Bishop, he is on the slip again.")
+
+    def test_topic_is_retired_after_being_offered_enough_times(self):
+        cid = self.wren(topic_offers=2)
+        self.store.add_topic(cid, "Ask how the interview went")
+        history = []
+        for i in range(2):
+            history.append({"role": "user", "content": f"message {i}"})
+            self.engine.chat(cid, list(history))
+            history.append({"role": "assistant", "content": "Mm."})
+        self.assertEqual(self.store.open_topics(cid), [])
+
+    def test_regenerate_replaces_the_reply_and_does_not_double_log(self):
+        cid = self.wren()
+        history = [{"role": "user", "content": "Did you open the letter?"}]
+        self.script("No.", "Not yet. Ask me Thursday.", purpose="chat")
+        self.engine.chat(cid, history)
+        self.engine.chat(cid, history)   # swipe
+        chats = [e["text"] for e in self.store.feed(cid) if e["type"] == "chat"]
+        self.assertEqual(chats, ["Rory: Did you open the letter?", "Wren: Not yet. Ask me Thursday."])
+
+    def test_chat_schedules_a_think_it_over_tick(self):
+        cid = self.wren(heartbeat_minutes=100000)
+        self.sched.run_due()
+        self.engine.chat(cid, "My sister had her baby last night.")
+        self.model.calls.clear()
+        self.sched.simulate(self.clock.now() + timedelta(minutes=15))
+        purpose, _, user = self.model.calls[0]
+        self.assertEqual(purpose, "decide")   # not triaged
+        self.assertIn("Trigger: after_chat", user)
+        self.assertIn("My sister had her baby", user)
+
+    def test_thinking_a_chat_over_updates_what_is_known_about_the_user(self):
+        cid = self.wren(heartbeat_minutes=100000)
+        self.sched.run_due()
+        self.engine.chat(cid, "My sister had her baby last night.")
+        first = self.store.feed(cid)[0]["id"]
+        self.script(json.dumps({"notes": "Good news today.", "about_user": "Rory's sister just had a baby.",
+                                "cites": [first]}), purpose="reflect")
+        self.sched.simulate(self.clock.now() + timedelta(minutes=15))
+        self.assertEqual(self.store.get_relationship(cid, "user")["summary"], "Rory's sister just had a baby.")
+
+    def test_dropped_topic_is_not_queued_again(self):
+        cid = self.wren()
+        text = "What did you name the baby? I'd love to know"
+        self.script(act("topic_add", text=text))
+        self.engine.tick(cid, "timer")
+        self.script(act("topic_drop", id="t1"), act("topic_add", text=text))
+        self.assertEqual(self.engine.tick(cid, "timer").actions, ["topic_drop"])
+
+    def test_unprompted_message_is_shown_in_the_next_chat_once(self):
+        cid = self.wren()
+        self.script(act("message_user", text="The archive wrote back about 1911."))
+        self.engine.tick(cid, "timer")
+        self.engine.chat(cid, "Morning")
+        self.assertIn("The archive wrote back", self.system_prompt())
+        self.engine.chat(cid, [{"role": "user", "content": "Morning"}, {"role": "assistant", "content": "Mm."},
+                               {"role": "user", "content": "And?"}])
+        self.assertNotIn("while they were away", self.system_prompt())
+
+    def test_repeated_life_event_is_refused(self):
+        cid = self.wren()
+        note = "Climbed the tower this morning; the knee complained all 112 steps."
+        for _ in range(2):
+            self.script(act("note_event", text=note))
+            self.engine.tick(cid, "timer")
+        self.assertEqual(sum(e["type"] == "life" for e in self.store.feed(cid)), 1)
+
+    def test_reflection_records_what_it_learned_about_the_user(self):
+        cid = self.wren()
+        self.engine.chat(cid, "I got the job in Arlow. I start in March.")
+        ids = [e["id"] for e in self.store.feed(cid)]
+        self.store.add_event(cid, "life", "Polished the lens.")
+        self.script(json.dumps({"notes": "Things are moving.", "about_user": "Rory starts a job in Arlow in March.",
+                                "cites": [f"e{ids[0]}"]}), purpose="reflect")
+        self.assertTrue(self.engine.reflect(cid))
+        self.assertEqual(self.store.get_relationship(cid, "user")["summary"], "Rory starts a job in Arlow in March.")
+        self.engine.chat(cid, "Morning")
+        self.assertIn("Rory starts a job in Arlow", self.system_prompt())
+
+
+class ServerTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.cid = self.store.create_character("Wren", load_card(WREN))
+        self.server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def post(self, body):
+        req = urllib.request.Request(self.url + "/v1/chat/completions", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.read().decode()
+
+    def test_models_and_chat(self):
+        with urllib.request.urlopen(self.url + "/v1/models", timeout=10) as resp:
+            self.assertEqual([m["id"] for m in json.load(resp)["data"]], ["Wren"])
+        self.script("Tide's in.", purpose="chat")
+        out = json.loads(self.post({"model": "anything", "messages": [{"role": "user", "content": "Hello"}]}))
+        self.assertEqual(out["choices"][0]["message"]["content"], "Tide's in.")
+
+    def test_streaming_format(self):
+        self.script("Tide's in.", purpose="chat")
+        out = self.post({"model": "Wren", "stream": True, "messages": [{"role": "user", "content": "Hello"}]})
+        first = json.loads(out.split("\n\n")[0].removeprefix("data: "))
+        self.assertEqual(first["choices"][0]["delta"]["content"], "Tide's in.")
+        self.assertTrue(out.rstrip().endswith("data: [DONE]"))

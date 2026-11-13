@@ -1,0 +1,22 @@
+services:
+  pach:
+    build: .
+    container_name: pach
+    restart: unless-stopped
+    # Run as your own user so files in ./data stay yours. Check with `id -u` and `id -g`;
+    # override by putting PUID=... and PGID=... in a .env file next to this one.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "8000:8000"          # no authentication: anyone who can reach this port can talk to the characters
+    volumes:
+      - ./data:/data                     # the characters' records; keep this
+      - ./cards:/app/cards:ro            # add your own cards here, no rebuild needed
+      - /etc/localtime:/etc/localtime:ro # so characters know your local time of day
+    # Edit these for your setup. --user-name only takes effect when a character is first imported.
+    command:
+      - --card
+      - cards/wren.json
+      - --user-name
+      - Flynn
+      - --base-url
+      - http://192.168.1.200:5001/v1

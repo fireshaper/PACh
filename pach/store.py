@@ -1,0 +1,483 @@
+"""The record store: one SQLite file holding everything a character accumulates."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from dataclasses import asdict, dataclass, fields
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .clock import Clock, iso
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS characters (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    seed_card TEXT NOT NULL,            -- imported card JSON; never rewritten
+    config TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',  -- active | paused | out_of_budget
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS identity_versions (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    version INTEGER NOT NULL,
+    notes TEXT NOT NULL,                -- mutable self-description layered over the seed card
+    goals TEXT NOT NULL,                -- JSON list
+    cites TEXT NOT NULL,                -- JSON list of event ids backing this version
+    author TEXT NOT NULL,               -- seed | reflection | user
+    created_at TEXT NOT NULL,
+    UNIQUE(character_id, version)
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    tick_id INTEGER,
+    ts TEXT NOT NULL,
+    type TEXT NOT NULL,                 -- chat | life | action | observation | reflection
+    text TEXT NOT NULL,
+    importance REAL NOT NULL DEFAULT 0.3,
+    provenance TEXT NOT NULL DEFAULT 'self',  -- self | user | web | system
+    meta TEXT,
+    embedding BLOB
+);
+CREATE INDEX IF NOT EXISTS events_char_ts ON events(character_id, id);
+CREATE TABLE IF NOT EXISTS relationships (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    party TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    last_contact TEXT,
+    UNIQUE(character_id, party)
+);
+CREATE TABLE IF NOT EXISTS commitments (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    text TEXT NOT NULL,
+    to_party TEXT NOT NULL DEFAULT 'self',
+    due_at TEXT,
+    status TEXT NOT NULL DEFAULT 'open',  -- open | done | dropped | broken
+    source_event_id INTEGER,
+    created_at TEXT NOT NULL,
+    closed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS ledger (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    pool TEXT NOT NULL,                 -- auto | chat
+    day TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    tick_id INTEGER,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ledger_day ON ledger(character_id, pool, day);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    direction TEXT NOT NULL,            -- in (user -> character) | out
+    kind TEXT NOT NULL,                 -- chat | initiated
+    text TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    read_at TEXT
+);
+CREATE TABLE IF NOT EXISTS wakeups (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    due_at TEXT NOT NULL,
+    trigger TEXT NOT NULL,              -- heartbeat | timer | commitment | bus
+    payload TEXT,
+    fired_at TEXT
+);
+CREATE INDEX IF NOT EXISTS wakeups_due ON wakeups(fired_at, due_at);
+CREATE TABLE IF NOT EXISTS topics (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    text TEXT NOT NULL,                 -- something the character wants to bring up with the user
+    why TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',  -- open | raised | dropped
+    offered INTEGER NOT NULL DEFAULT 0,   -- how many chat replies it has been put in front of
+    created_at TEXT NOT NULL,
+    closed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS ticks (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    trigger TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    outcome TEXT,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    audit TEXT                          -- JSON: every prompt, response and tool call
+);
+"""
+
+
+@dataclass
+class CharacterConfig:
+    user_name: str = "the user"
+    daily_tokens_auto: int = 200_000     # autonomous pool, weighted tokens per UTC day
+    daily_tokens_chat: int = 200_000     # separate pool so chatting can't starve autonomy
+    chat_max_tokens: int = 600
+    after_chat_minutes: int = 10         # how long after the last message the character thinks it over
+    topic_offers: int = 3                # a topic is retired after being offered in this many replies
+    max_open_topics: int = 8
+    reflection_reserve: int = 2_000      # slice of the auto pool only reflection may spend
+    triage_weight: float = 0.1           # a triage-model token costs this much of a main one
+    heartbeat_minutes: int = 60
+    max_steps: int = 5                   # bounded action chain per tick
+    tick_token_ceiling: int = 8_000
+    min_wake_minutes: int = 5
+    daily_message_cap: int = 5
+    reflect_every: int = 12              # ticks
+    loop_repeat_limit: int = 3           # an identical action is refused on this occurrence...
+    loop_window: int = 6                 # ...within this many recent actions
+    workspace_quota_bytes: int = 5_000_000
+
+    @classmethod
+    def from_json(cls, s: str) -> "CharacterConfig":
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in json.loads(s).items() if k in known})
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self))
+
+
+class RecordStore:
+    def __init__(self, path: str | Path, clock: Clock):
+        self.clock = clock
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(str(path), check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self._db.close()
+
+    # -- helpers ---------------------------------------------------------
+    def _now(self) -> str:
+        return iso(self.clock.now())
+
+    def today(self) -> str:
+        return self.clock.now().date().isoformat()
+
+    def _exec(self, sql: str, params: tuple = ()) -> int:
+        with self._lock:
+            cur = self._db.execute(sql, params)
+            self._db.commit()
+            return cur.lastrowid
+
+    def _all(self, sql: str, params: tuple = ()) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute(sql, params).fetchall()]
+
+    def _one(self, sql: str, params: tuple = ()) -> dict | None:
+        rows = self._all(sql, params)
+        return rows[0] if rows else None
+
+    # -- characters and identity ----------------------------------------
+    def create_character(self, name: str, seed_card: dict, config: CharacterConfig | None = None,
+                         goals: list[str] | None = None) -> int:
+        cid = self._exec(
+            "INSERT INTO characters(name, seed_card, config, created_at) VALUES (?,?,?,?)",
+            (name, json.dumps(seed_card), (config or CharacterConfig()).to_json(), self._now()))
+        self.add_identity_version(cid, notes="", goals=goals or [], cites=[], author="seed")
+        self.add_wakeup(cid, self.clock.now(), "heartbeat")
+        return cid
+
+    def get_character(self, cid: int) -> dict:
+        row = self._one("SELECT * FROM characters WHERE id=?", (cid,))
+        if row is None:
+            raise KeyError(f"no character {cid}")
+        row["seed_card"] = json.loads(row["seed_card"])
+        row["config"] = CharacterConfig.from_json(row["config"])
+        return row
+
+    def find_character(self, name: str) -> int | None:
+        row = self._one("SELECT id FROM characters WHERE lower(name)=lower(?) ORDER BY id LIMIT 1", (name,))
+        return row["id"] if row else None
+
+    def list_characters(self) -> list[dict]:
+        return self._all("SELECT id, name, status FROM characters ORDER BY id")
+
+    def set_status(self, cid: int, status: str) -> None:
+        self._exec("UPDATE characters SET status=? WHERE id=?", (status, cid))
+
+    def identity(self, cid: int) -> dict:
+        row = self._one(
+            "SELECT * FROM identity_versions WHERE character_id=? ORDER BY version DESC LIMIT 1", (cid,))
+        row["goals"] = json.loads(row["goals"])
+        row["cites"] = json.loads(row["cites"])
+        return row
+
+    def add_identity_version(self, cid: int, notes: str, goals: list[str], cites: list[int],
+                             author: str) -> int:
+        prev = self._one("SELECT MAX(version) AS v FROM identity_versions WHERE character_id=?", (cid,))
+        version = (prev["v"] or 0) + 1
+        self._exec(
+            "INSERT INTO identity_versions(character_id, version, notes, goals, cites, author, created_at)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (cid, version, notes, json.dumps(goals), json.dumps(cites), author, self._now()))
+        return version
+
+    # -- events ----------------------------------------------------------
+    def add_event(self, cid: int, type: str, text: str, tick_id: int | None = None,
+                  importance: float = 0.3, provenance: str = "self", meta: dict | None = None) -> int:
+        return self._exec(
+            "INSERT INTO events(character_id, tick_id, ts, type, text, importance, provenance, meta)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (cid, tick_id, self._now(), type, text, importance, provenance,
+             json.dumps(meta) if meta else None))
+
+    def recent_events(self, cid: int, limit: int = 10) -> list[dict]:
+        rows = self._all("SELECT * FROM events WHERE character_id=? ORDER BY id DESC LIMIT ?", (cid, limit))
+        return rows[::-1]
+
+    def important_events(self, cid: int, limit: int = 5, before_id: int | None = None) -> list[dict]:
+        """Placeholder retrieval: importance then recency. Embedding similarity comes later."""
+        return self._all(
+            "SELECT * FROM events WHERE character_id=? AND id < ? ORDER BY importance DESC, id DESC LIMIT ?",
+            (cid, before_id if before_id is not None else 1 << 62, limit))
+
+    def events_of_types(self, cid: int, types: tuple[str, ...], limit: int) -> list[dict]:
+        marks = ",".join("?" * len(types))
+        rows = self._all(
+            f"SELECT * FROM events WHERE character_id=? AND type IN ({marks}) ORDER BY id DESC LIMIT ?",
+            (cid, *types, limit))
+        for r in rows:
+            r["meta"] = json.loads(r["meta"]) if r["meta"] else {}
+        return rows[::-1]
+
+    def update_event_text(self, event_id: int, text: str) -> None:
+        self._exec("UPDATE events SET text=? WHERE id=?", (text, event_id))
+
+    def events_after(self, cid: int, event_id: int) -> list[dict]:
+        return self._all("SELECT * FROM events WHERE character_id=? AND id>? ORDER BY id", (cid, event_id))
+
+    def last_event_of_type(self, cid: int, type: str) -> dict | None:
+        return self._one(
+            "SELECT * FROM events WHERE character_id=? AND type=? ORDER BY id DESC LIMIT 1", (cid, type))
+
+    def recent_action_signatures(self, cid: int, n: int) -> list[str]:
+        rows = self._all(
+            "SELECT meta FROM events WHERE character_id=? AND type='action' ORDER BY id DESC LIMIT ?", (cid, n))
+        return [json.loads(r["meta"]).get("sig", "") if r["meta"] else "" for r in rows]
+
+    # -- commitments -----------------------------------------------------
+    def add_commitment(self, cid: int, text: str, to_party: str = "self", due_at: datetime | None = None,
+                       source_event_id: int | None = None) -> int:
+        return self._exec(
+            "INSERT INTO commitments(character_id, text, to_party, due_at, source_event_id, created_at)"
+            " VALUES (?,?,?,?,?,?)",
+            (cid, text, to_party, iso(due_at) if due_at else None, source_event_id, self._now()))
+
+    def get_commitment(self, commitment_id: int) -> dict | None:
+        return self._one("SELECT * FROM commitments WHERE id=?", (commitment_id,))
+
+    def open_commitments(self, cid: int) -> list[dict]:
+        return self._all(
+            "SELECT * FROM commitments WHERE character_id=? AND status='open' ORDER BY due_at IS NULL, due_at",
+            (cid,))
+
+    def close_commitment(self, cid: int, commitment_id: int, status: str) -> bool:
+        row = self.get_commitment(commitment_id)
+        if not row or row["character_id"] != cid or row["status"] != "open":
+            return False
+        self._exec("UPDATE commitments SET status=?, closed_at=? WHERE id=?",
+                   (status, self._now(), commitment_id))
+        return True
+
+    def overdue_commitments(self, cutoff: datetime) -> list[dict]:
+        return self._all(
+            "SELECT * FROM commitments WHERE status='open' AND due_at IS NOT NULL AND due_at<=?",
+            (iso(cutoff),))
+
+    # -- topics: things the character wants to bring up -------------------
+    def add_topic(self, cid: int, text: str, why: str = "") -> int:
+        return self._exec("INSERT INTO topics(character_id, text, why, created_at) VALUES (?,?,?,?)",
+                          (cid, text, why, self._now()))
+
+    def open_topics(self, cid: int) -> list[dict]:
+        return self._all("SELECT * FROM topics WHERE character_id=? AND status='open' ORDER BY id", (cid,))
+
+    def recent_topics(self, cid: int, limit: int = 12) -> list[dict]:
+        """Latest topics in any state, so a dropped or already-raised one is not queued again."""
+        return self._all("SELECT * FROM topics WHERE character_id=? ORDER BY id DESC LIMIT ?", (cid, limit))
+
+    def close_topic(self, cid: int, topic_id: int, status: str) -> bool:
+        row = self._one("SELECT * FROM topics WHERE id=? AND character_id=? AND status='open'", (topic_id, cid))
+        if row:
+            self._exec("UPDATE topics SET status=?, closed_at=? WHERE id=?", (status, self._now(), topic_id))
+        return bool(row)
+
+    def offer_topics(self, cid: int, topic_ids: list[int], retire_after: int) -> None:
+        """Count a chat reply in which these topics were put in front of the character."""
+        for tid in topic_ids:
+            self._exec("UPDATE topics SET offered=offered+1 WHERE id=?", (tid,))
+            row = self._one("SELECT offered FROM topics WHERE id=?", (tid,))
+            if row and row["offered"] >= retire_after:
+                self.close_topic(cid, tid, "raised")
+
+    # -- relationships ---------------------------------------------------
+    def get_relationship(self, cid: int, party: str) -> dict | None:
+        return self._one("SELECT * FROM relationships WHERE character_id=? AND party=?", (cid, party))
+
+    def upsert_relationship(self, cid: int, party: str, summary: str | None = None,
+                            touch: bool = False) -> None:
+        self._exec("INSERT OR IGNORE INTO relationships(character_id, party) VALUES (?,?)", (cid, party))
+        if summary is not None:
+            self._exec("UPDATE relationships SET summary=? WHERE character_id=? AND party=?", (summary, cid, party))
+        if touch:
+            self._exec("UPDATE relationships SET last_contact=? WHERE character_id=? AND party=?",
+                       (self._now(), cid, party))
+
+    # -- budget ----------------------------------------------------------
+    def charge(self, cid: int, pool: str, amount: int, reason: str, tick_id: int | None = None) -> None:
+        self._exec(
+            "INSERT INTO ledger(character_id, pool, day, amount, reason, tick_id, ts) VALUES (?,?,?,?,?,?,?)",
+            (cid, pool, self.today(), amount, reason, tick_id, self._now()))
+
+    def spent(self, cid: int, pool: str, day: str | None = None) -> int:
+        row = self._one(
+            "SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE character_id=? AND pool=? AND day=?",
+            (cid, pool, day or self.today()))
+        return row["s"]
+
+    # -- messages --------------------------------------------------------
+    def add_message(self, cid: int, direction: str, kind: str, text: str, read: bool = False) -> int:
+        now = self._now()
+        return self._exec(
+            "INSERT INTO messages(character_id, direction, kind, text, ts, read_at) VALUES (?,?,?,?,?,?)",
+            (cid, direction, kind, text, now, now if read else None))
+
+    def take_unread_inbox(self, cid: int) -> list[dict]:
+        rows = self._all(
+            "SELECT * FROM messages WHERE character_id=? AND direction='in' AND read_at IS NULL ORDER BY id",
+            (cid,))
+        if rows:
+            self._exec(
+                "UPDATE messages SET read_at=? WHERE character_id=? AND direction='in' AND read_at IS NULL",
+                (self._now(), cid))
+        return rows
+
+    def initiated_messages_today(self, cid: int) -> int:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM messages WHERE character_id=? AND direction='out'"
+            " AND kind='initiated' AND substr(ts,1,10)=?", (cid, self.today()))
+        return row["n"]
+
+    def take_undelivered_initiated(self, cid: int) -> list[dict]:
+        """Messages the character sent on its own that have not yet been shown in a chat."""
+        rows = self._all(
+            "SELECT * FROM messages WHERE character_id=? AND direction='out' AND kind='initiated'"
+            " AND read_at IS NULL ORDER BY id", (cid,))
+        if rows:
+            self._exec(
+                "UPDATE messages SET read_at=? WHERE character_id=? AND direction='out'"
+                " AND kind='initiated' AND read_at IS NULL", (self._now(), cid))
+        return rows
+
+    def outbox(self, cid: int) -> list[dict]:
+        return self._all("SELECT * FROM messages WHERE character_id=? AND direction='out' ORDER BY id", (cid,))
+
+    # -- wakeups ---------------------------------------------------------
+    def add_wakeup(self, cid: int, due_at: datetime, trigger: str, payload: dict | None = None) -> int:
+        return self._exec(
+            "INSERT INTO wakeups(character_id, due_at, trigger, payload) VALUES (?,?,?,?)",
+            (cid, iso(due_at), trigger, json.dumps(payload) if payload else None))
+
+    def replace_heartbeat(self, cid: int, due_at: datetime) -> None:
+        self._exec("DELETE FROM wakeups WHERE character_id=? AND trigger='heartbeat' AND fired_at IS NULL",
+                   (cid,))
+        self.add_wakeup(cid, due_at, "heartbeat")
+
+    def replace_pending(self, cid: int, trigger: str, due_at: datetime, payload: dict | None = None) -> None:
+        """Keep at most one pending wake-up of this kind for the character."""
+        self._exec("DELETE FROM wakeups WHERE character_id=? AND trigger=? AND fired_at IS NULL", (cid, trigger))
+        self.add_wakeup(cid, due_at, trigger, payload)
+
+    def replace_timer(self, cid: int, due_at: datetime, payload: dict | None = None) -> None:
+        self.replace_pending(cid, "timer", due_at, payload)
+
+    def pending_timer(self, cid: int) -> str | None:
+        row = self._one(
+            "SELECT MIN(due_at) AS d FROM wakeups WHERE character_id=? AND trigger='timer' AND fired_at IS NULL",
+            (cid,))
+        return row["d"]
+
+    def recover(self) -> list[int]:
+        """Repair what a crash mid-tick leaves behind. Returns characters given a new heartbeat.
+
+        A crashed tick has already consumed its wake-up but never scheduled the next heartbeat,
+        which would leave the character asleep forever.
+        """
+        for row in self._all("SELECT id FROM ticks WHERE ended_at IS NULL"):
+            self.end_tick(row["id"], "error", 0, {"error": "interrupted"})
+        stranded = self._all(
+            "SELECT id FROM characters WHERE status != 'paused' AND id NOT IN"
+            " (SELECT character_id FROM wakeups WHERE trigger='heartbeat' AND fired_at IS NULL)")
+        for row in stranded:
+            self.add_wakeup(row["id"], self.clock.now(), "heartbeat")
+        return [r["id"] for r in stranded]
+
+    def due_wakeups(self, now: datetime) -> list[dict]:
+        rows = self._all(
+            # Heartbeats sort last: any other tick reschedules the heartbeat, so it never doubles up.
+            "SELECT * FROM wakeups WHERE fired_at IS NULL AND due_at<=?"
+            " ORDER BY trigger='heartbeat', due_at, id", (iso(now),))
+        for r in rows:
+            r["payload"] = json.loads(r["payload"]) if r["payload"] else None
+        return rows
+
+    def next_wakeup_at(self) -> str | None:
+        row = self._one("SELECT MIN(due_at) AS d FROM wakeups WHERE fired_at IS NULL")
+        return row["d"]
+
+    def mark_fired(self, wakeup_id: int) -> None:
+        self._exec("UPDATE wakeups SET fired_at=? WHERE id=?", (self._now(), wakeup_id))
+
+    # -- ticks -----------------------------------------------------------
+    def start_tick(self, cid: int, trigger: str) -> int:
+        return self._exec("INSERT INTO ticks(character_id, trigger, started_at) VALUES (?,?,?)",
+                          (cid, trigger, self._now()))
+
+    def end_tick(self, tick_id: int, outcome: str, tokens: int, audit: Any) -> None:
+        self._exec("UPDATE ticks SET ended_at=?, outcome=?, tokens=?, audit=? WHERE id=?",
+                   (self._now(), outcome, tokens, json.dumps(audit), tick_id))
+
+    def close_open_tick(self, cid: int, outcome: str, audit: Any) -> int | None:
+        row = self._one(
+            "SELECT id FROM ticks WHERE character_id=? AND ended_at IS NULL ORDER BY id DESC LIMIT 1", (cid,))
+        if row:
+            self.end_tick(row["id"], outcome, 0, audit)
+        return row["id"] if row else None
+
+    def latest_time(self) -> str | None:
+        """The latest timestamp anywhere in the record, for resuming a simulated clock."""
+        row = self._one("SELECT MAX(t) AS t FROM (SELECT MAX(ts) AS t FROM events"
+                        " UNION ALL SELECT MAX(started_at) FROM ticks)")
+        return row["t"]
+
+    def get_tick(self, tick_id: int) -> dict:
+        row = self._one("SELECT * FROM ticks WHERE id=?", (tick_id,))
+        row["audit"] = json.loads(row["audit"]) if row["audit"] else None
+        return row
+
+    def last_tick_end(self, cid: int) -> str | None:
+        row = self._one("SELECT MAX(ended_at) AS t FROM ticks WHERE character_id=?", (cid,))
+        return row["t"]
+
+    def decided_tick_count(self, cid: int) -> int:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM ticks WHERE character_id=? AND outcome IN ('acted','replied','idle')",
+            (cid,))
+        return row["n"]
+
+    # -- feed ------------------------------------------------------------
+    def feed(self, cid: int, after_event_id: int = 0) -> list[dict]:
+        return self.events_after(cid, after_event_id)

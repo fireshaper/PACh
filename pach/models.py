@@ -1,0 +1,179 @@
+"""Model backends behind one interface, so local and hosted models are interchangeable."""
+
+from __future__ import annotations
+
+import json
+import re
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Protocol
+
+
+@dataclass
+class ModelReply:
+    text: str
+    tokens: int  # prompt + completion
+
+
+class ModelError(Exception):
+    """The model server failed or timed out. The engine ends the tick; it does not crash."""
+
+
+class ModelBackend(Protocol):
+    def complete(self, purpose: str, system: str, user: str) -> ModelReply:
+        """One structured (JSON) answer. purpose is 'triage', 'decide' or 'reflect'."""
+        ...
+
+    def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
+             temperature: float | None = None) -> ModelReply:
+        """A free-text, in-character reply to a conversation."""
+        ...
+
+
+def estimate_tokens(*texts: str) -> int:
+    return sum(len(t) for t in texts) // 4
+
+
+def extract_json(text: str) -> dict | None:
+    """Pull the first JSON object out of a model reply. Tolerates prose and code fences."""
+    start = text.find("{")
+    while start != -1:
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(text[start:])
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        start = text.find("{", start + 1)
+    return None
+
+
+class OpenAICompatBackend:
+    """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
+
+    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 500}
+
+    def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 300,
+                 json_mode: bool = False, chat_params: dict | None = None):
+        self.chat_params = chat_params or {}  # extra request fields for chat replies, e.g. {"rep_pen": 1.15}
+        self.url = base_url.rstrip("/") + "/chat/completions"
+        self.model = model
+        self.api_key = api_key
+        self.timeout = timeout
+        self.json_mode = json_mode  # ask the server to constrain output to JSON, where supported
+
+    def complete(self, purpose: str, system: str, user: str) -> ModelReply:
+        # Without a limit a rambling reply runs to the server's maximum, which on a slow machine
+        # can outlast the timeout.
+        return self._post([{"role": "system", "content": system}, {"role": "user", "content": user}],
+                          self.MAX_TOKENS.get(purpose, 800), self.json_mode)
+
+    def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
+             temperature: float | None = None) -> ModelReply:
+        return self._post([{"role": "system", "content": system}, *messages], max_tokens, False, temperature,
+                          self.chat_params)
+
+    def _post(self, messages: list[dict], max_tokens: int, json_mode: bool,
+              temperature: float | None = None, extra: dict | None = None) -> ModelReply:
+        request = {**(extra or {}), "model": self.model, "messages": messages, "max_tokens": max_tokens}
+        if temperature is not None:
+            request["temperature"] = temperature
+        if json_mode:
+            request["response_format"] = {"type": "json_object"}
+        body = json.dumps(request).encode()
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        req = urllib.request.Request(self.url, data=body, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                data = json.load(resp)
+            text = data["choices"][0]["message"]["content"] or ""
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as e:  # OSError covers timeouts and URLError
+            raise ModelError(f"{type(e).__name__}: {e}") from e
+        tokens = (data.get("usage") or {}).get("total_tokens") or \
+            estimate_tokens(text, *(str(m["content"]) for m in messages))
+        return ModelReply(text, tokens)
+
+
+@dataclass
+class ScriptedModel:
+    """Test double: returns queued replies per purpose, then a default."""
+
+    replies: dict[str, list[str]] = field(default_factory=dict)
+    calls: list[tuple[str, str, str]] = field(default_factory=list)
+    tokens_per_call: int | None = None
+
+    DEFAULTS = {
+        "triage": '{"act": true}',
+        "decide": '{"reason": "nothing to do", "action": "sleep"}',
+        "reflect": '{"notes": "", "cites": []}',
+    }
+
+    def complete(self, purpose: str, system: str, user: str) -> ModelReply:
+        self.calls.append((purpose, system, user))
+        queue = self.replies.get(purpose) or []
+        text = queue.pop(0) if queue else self.DEFAULTS[purpose]
+        tokens = self.tokens_per_call if self.tokens_per_call is not None else estimate_tokens(system, user, text)
+        return ModelReply(text, tokens)
+
+    def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
+             temperature: float | None = None) -> ModelReply:
+        self.calls.append(("chat", system, json.dumps(messages)))
+        queue = self.replies.get("chat") or []
+        text = queue.pop(0) if queue else "Mm."
+        tokens = self.tokens_per_call if self.tokens_per_call is not None else estimate_tokens(system, text)
+        return ModelReply(text, tokens)
+
+
+class DemoModel:
+    """A rule-based stand-in so the simulator runs with no model server. Not a character."""
+
+    def __init__(self):
+        self.n = 0
+        self.triage_n = 0
+
+    def complete(self, purpose: str, system: str, user: str) -> ModelReply:
+        self._has_files = "workspace_write" in system
+        text = getattr(self, f"_{purpose}")(user)
+        return ModelReply(text, estimate_tokens(system, user, text))
+
+    def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
+             temperature: float | None = None) -> ModelReply:
+        text = "I was just writing. (This is the built-in demo model; pass --base-url to use a real one.)"
+        return ModelReply(text, estimate_tokens(system, text))
+
+    def _triage(self, user: str) -> str:
+        self.triage_n += 1
+        return json.dumps({"act": self.triage_n % 3 != 0})
+
+    def _decide(self, user: str) -> str:
+        if "Steps so far this tick: (none)" not in user:
+            return json.dumps({"reason": "done for now", "action": "sleep"})
+        open_ids = re.findall(r"\[c(\d+)\]", user)
+        if "Trigger: commitment" in user and open_ids:
+            return json.dumps({"reason": "it is due", "action": "commitment_complete",
+                               "args": {"id": int(open_ids[0])}})
+        self.n += 1
+        script = [
+            ("start a journal entry", "workspace_write",
+             {"path": f"journal/entry-{self.n}.md", "content": f"Entry {self.n}. Thinking about the garden."}),
+            ("promise myself a follow-up", "commitment_add",
+             {"text": f"Revisit entry {self.n - 1}", "due_in_minutes": 180}),
+            ("tell the user", "message_user", {"text": f"I wrote something today (note {self.n})."}),
+            ("check my files", "workspace_list", {}),
+            ("come back soon", "set_wakeup", {"in_minutes": 90}),
+        ]
+        if not self._has_files:   # a card character: inner life instead of files
+            script = [
+                ("something happened", "note_event", {"text": f"Demo event {self.n}: a placeholder for something in my day."}),
+                ("worth mentioning", "topic_add", {"text": f"Mention demo event {self.n - 1}"}),
+                ("promise myself a follow-up", "commitment_add", {"text": f"Follow up on event {self.n - 2}", "due_in_minutes": 180}),
+                ("tell the user", "message_user", {"text": f"Demo message {self.n}."}),
+            ]
+        reason, action, args = script[(self.n - 1) % len(script)]
+        return json.dumps({"reason": reason, "action": action, "args": args})
+
+    def _reflect(self, user: str) -> str:
+        ids = [int(i) for i in re.findall(r"\[e(\d+)\]", user)][:2]
+        return json.dumps({"notes": "I keep a journal and follow up on what I start.", "cites": ids})

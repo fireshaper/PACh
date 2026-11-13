@@ -1,0 +1,182 @@
+"""Run PACh as a service: an OpenAI-compatible chat endpoint plus the background scheduler.
+
+    python -m pach.serve --card cards/wren.json --base-url http://localhost:5001/v1
+
+In SillyTavern: API = Chat Completion, source = Custom (OpenAI-compatible),
+endpoint = http://<this machine>:8000/v1, then pick the character as the model.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import signal
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .cards import load_card
+from .clock import SystemClock
+from .engine import TickEngine
+from .models import DemoModel, OpenAICompatBackend
+from .scheduler import Scheduler
+from .store import CharacterConfig, RecordStore
+from .tools import default_tools
+
+
+def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1", port: int = 8000):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):  # keep the console for tick output
+            pass
+
+        def _send(self, status: int, body: bytes, content_type: str = "application/json") -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, status: int, obj) -> None:
+            self._send(status, json.dumps(obj).encode())
+
+        def _error(self, status: int, message: str) -> None:
+            self._json(status, {"error": {"message": message, "type": "invalid_request_error"}})
+
+        def do_GET(self):
+            path = self.path.split("?")[0].rstrip("/")
+            if path in ("/v1/models", "/models"):
+                self._json(200, {"object": "list", "data": [
+                    {"id": c["name"], "object": "model", "owned_by": "pach"} for c in store.list_characters()]})
+            elif path == "/feed":
+                lines = []
+                for c in store.list_characters():
+                    lines.append(f"== {c['name']} ({c['status']}) ==")
+                    lines += [f"{e['ts'][:16]}  {e['type']:<11} {e['text']}" for e in store.feed(c["id"])]
+                    lines += [f"  wants to bring up: {t['text']}" for t in store.open_topics(c["id"])]
+                self._send(200, "\n".join(lines).encode(), "text/plain; charset=utf-8")
+            else:
+                self._error(404, "not found")
+
+        def do_POST(self):
+            if self.path.split("?")[0].rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
+                return self._error(404, "not found")
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            except (ValueError, TypeError):
+                return self._error(400, "body must be JSON")
+            characters = store.list_characters()
+            cid = store.find_character(str(body.get("model", "")))
+            if cid is None and len(characters) == 1:   # clients often send a placeholder model name
+                cid = characters[0]["id"]
+            if cid is None:
+                return self._error(404, f"no character named {body.get('model')!r}")
+            name = store.get_character(cid)["name"]
+
+            result = engine.chat(cid, body.get("messages") or [])
+            if result.outcome == "out_of_budget":
+                text = f"({name} has used today's chat budget and will be back after the daily reset.)"
+            elif result.outcome != "replied":
+                return self._error(502, result.error or "chat failed")
+            else:
+                text = result.reply or ""
+            print(f"[{time.strftime('%H:%M')}] chat       {name}: {text[:90]!r}  ({result.tokens} tok)", flush=True)
+
+            base = {"id": f"chatcmpl-pach-{result.tick_id}", "created": int(time.time()), "model": name}
+            if body.get("stream"):
+                # The reply is generated whole, then sent as one chunk in the streaming format.
+                chunks = [
+                    {**base, "object": "chat.completion.chunk", "choices": [
+                        {"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}]},
+                    {**base, "object": "chat.completion.chunk", "choices": [
+                        {"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                ]
+                payload = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+                self._send(200, payload.encode(), "text/event-stream")
+            else:
+                self._json(200, {**base, "object": "chat.completion", "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": result.tokens}})
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def run_scheduler(scheduler: Scheduler, stop: threading.Event, interval: float = 20) -> None:
+    while not stop.is_set():
+        try:
+            scheduler.run_due()
+        except Exception as e:  # keep the loop alive; the next pass retries
+            print(f"scheduler error: {type(e).__name__}: {e}", flush=True)
+        stop.wait(interval)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dir", default="data/live", help="database and workspace folder")
+    ap.add_argument("--card", action="append", default=[], help="card to import (JSON or PNG); repeatable")
+    ap.add_argument("--user-name", default="the user", help="what the character calls you")
+    ap.add_argument("--base-url", help="OpenAI-compatible model endpoint; omit to use the demo model")
+    ap.add_argument("--model", default="local")
+    ap.add_argument("--triage-model", help="defaults to --model")
+    ap.add_argument("--api-key")
+    ap.add_argument("--chat-params", metavar="JSON",
+                    help="extra fields sent with chat requests, e.g. '{\"rep_pen\": 1.15, \"temperature\": 0.9}'")
+    ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept other machines (no auth!)")
+    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--workspace", action="store_true", help="also give characters the file tools")
+    args = ap.parse_args()
+
+    root = Path(args.dir)
+    root.mkdir(parents=True, exist_ok=True)
+    clock = SystemClock()
+    store = RecordStore(root / "pach.db", clock)
+    for path in args.card:
+        card = load_card(path, args.user_name)
+        if store.find_character(card["name"]) is None:
+            store.create_character(card["name"], card, CharacterConfig(user_name=args.user_name))
+            print(f"Imported {card['name']} from {path} ({len(card['lore'])} lore entries)")
+    if not store.list_characters():
+        raise SystemExit("No characters yet. Pass --card path/to/card.json (or .png).")
+
+    if args.base_url:
+        main_model = OpenAICompatBackend(args.base_url, args.model, args.api_key,
+                                         chat_params=json.loads(args.chat_params) if args.chat_params else None)
+        triage_model = OpenAICompatBackend(args.base_url, args.triage_model or args.model, args.api_key)
+    else:
+        main_model = triage_model = DemoModel()
+        print("No --base-url given: using the built-in demo model.")
+    engine = TickEngine(store, clock, main_model, triage_model, root / "workspaces",
+                        default_tools(workspace=args.workspace))
+
+    def show(wakeup: dict, r) -> None:
+        name = store.get_character(wakeup["character_id"])["name"]
+        line = (f"[{time.strftime('%H:%M')}] {wakeup['trigger']:<10} {name}: {r.outcome} "
+                f"{', '.join(r.actions) or '-'}  ({r.tokens} tok)")
+        if r.error:
+            line += f"\n    {r.error!r}"
+        print(line, flush=True)
+
+    scheduler = Scheduler(store, engine, clock, on_tick=show)
+    stop = threading.Event()
+    threading.Thread(target=run_scheduler, args=(scheduler, stop), daemon=True).start()
+    server = make_server(store, engine, args.host, args.port)
+    names = ", ".join(c["name"] for c in store.list_characters())
+    print(f"Serving {names} at http://{args.host}:{args.port}/v1  (feed: http://{args.host}:{args.port}/feed)")
+
+    def terminate(*_):   # `docker stop` sends SIGTERM; shut down the same way as Ctrl+C
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping.")
+    finally:
+        stop.set()
+        server.server_close()
+        store.close()
+
+
+if __name__ == "__main__":
+    main()
