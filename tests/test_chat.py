@@ -222,6 +222,32 @@ class ChatTests(Base):
         self.assertIn("Rory starts a job in Arlow", self.system_prompt())
 
 
+    def test_reflection_survives_a_cut_off_reply_without_citations(self):
+        cid = self.wren()
+        self.engine.chat(cid, "I work at the bait shop in town now.")
+        self.store.add_event(cid, "life", "Polished the lens.")
+        self.script('{"notes": "Steady week.", "about_user": "Rory works at the bait shop in town.", '
+                    '"developments": ["The gear ca', purpose="reflect")
+        self.assertTrue(self.engine.reflect(cid))
+        self.assertEqual(self.store.get_relationship(cid, "user")["summary"], "Rory works at the bait shop in town.")
+        self.assertEqual(self.store.identity(cid)["notes"], "Steady week.")
+
+    def test_reworded_note_is_refused(self):
+        cid = self.wren()
+        first = ("The torn out pages in the 1911 logbook keep nagging at me. I can't stop thinking about what "
+                 "might have happened to Edmund Vane's son. Perhaps I should call the archive tomorrow and see "
+                 "if they have any information on the district inspector's copy of the logbooks.")
+        again = ("I can't stop thinking about the torn out pages in the 1911 logbook. The entry before reads "
+                 "'Glass falling. Vane's boy has not come back with the boat.' I wonder what happened to Edmund "
+                 "Vane's son. Perhaps I should call the archive tomorrow to see if their copy of the district "
+                 "inspector's logbook survives.")
+        other = "Bishop hauled out on the slip at low tide and would not move for the supply boat."
+        for note in (first, again, other):
+            self.script(act("note_event", text=note))
+            self.engine.tick(cid, "timer")
+        self.assertEqual([e["text"] for e in self.store.feed(cid) if e["type"] == "life"], [first, other])
+
+
 class ServerTests(Base):
     def setUp(self):
         super().setUp()

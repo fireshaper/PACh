@@ -51,7 +51,7 @@ def extract_json(text: str) -> dict | None:
 class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
-    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 500}
+    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900}
 
     def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 300,
                  json_mode: bool = False, chat_params: dict | None = None):

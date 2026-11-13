@@ -101,6 +101,18 @@ def _contained(new: str, old: str, threshold: float = 0.85) -> bool:
     return sum(b.size for b in blocks if b.size >= 20) / len(new) >= threshold
 
 
+_COMMON = set("""about after again also another been before being could from have into just keep more might much
+next only perhaps really should some still than that their them then there these they thing think this those
+through time what when where which while will with without would your""".split())
+
+
+def _same_subject(new: str, old: str, threshold: float = 0.6) -> bool:
+    """True if `new` is `old` reworded: most of its distinctive words already appear there."""
+    words = lambda s: {w for w in re.findall(r"[a-z0-9']{4,}", s.lower()) if w not in _COMMON}
+    mine = words(new)
+    return len(mine) >= 6 and len(mine & words(old)) / len(mine) >= threshold
+
+
 def workspace_read(ctx: ToolContext, args: dict) -> str:
     target = _resolve(ctx, str(args.get("path", "")))
     if not target.is_file():
@@ -134,8 +146,9 @@ def note_event(ctx: ToolContext, args: dict) -> str:
     if len(text) < 15:
         raise ToolError("text is required: a sentence or two about what happened or what you thought")
     recent = ctx.store.events_of_types(ctx.character_id, ("life",), 12)
-    if any(_contained(text, e["text"]) for e in recent):
-        raise ToolError("you already noted almost exactly this; note something new, or sleep")
+    if any(_contained(text, e["text"]) or _same_subject(text, e["text"]) for e in recent):
+        raise ToolError("you already noted this, in nearly the same words; note something that has "
+                        "actually happened since, about a different part of your life, or sleep")
     ctx.store.add_event(ctx.character_id, "life", text[:1500], ctx.tick_id, importance=0.5)
     return "noted"
 

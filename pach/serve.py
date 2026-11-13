@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .cards import load_card
 from .clock import SystemClock
-from .engine import TickEngine
+from .engine import TickEngine, _local
 from .models import DemoModel, OpenAICompatBackend
 from .scheduler import Scheduler
 from .store import CharacterConfig, RecordStore
@@ -54,7 +54,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 lines = []
                 for c in store.list_characters():
                     lines.append(f"== {c['name']} ({c['status']}) ==")
-                    lines += [f"{e['ts'][:16]}  {e['type']:<11} {e['text']}" for e in store.feed(c["id"])]
+                    lines += [f"{_local(e['ts']):%Y-%m-%d %H:%M}  {e['type']:<11} {e['text']}" for e in store.feed(c["id"])]
                     lines += [f"  wants to bring up: {t['text']}" for t in store.open_topics(c["id"])]
                 self._send(200, "\n".join(lines).encode(), "text/plain; charset=utf-8")
             else:
