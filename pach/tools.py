@@ -149,11 +149,14 @@ def note_event(ctx: ToolContext, args: dict) -> str:
     text = str(args.get("text", "")).strip()
     if len(text) < 15:
         raise ToolError("text is required: a sentence or two about what happened or what you thought")
+    # Asked for one to three sentences; a small model will write a page and wander off the facts.
+    text = " ".join(re.split(r"(?<=[.!?])\s+", text)[:4])[:600]
     recent = ctx.store.events_of_types(ctx.character_id, ("life",), 12)
-    if any(_contained(text, e["text"]) or _same_subject(text, e["text"]) for e in recent):
+    # A lower bar than elsewhere: a note that opens with the same sentences as an earlier one is that note again.
+    if any(_contained(text, e["text"], 0.4) or _same_subject(text, e["text"]) for e in recent):
         raise ToolError("you already noted this, in nearly the same words; note something that has "
                         "actually happened since, about a different part of your life, or sleep")
-    ctx.store.add_event(ctx.character_id, "life", text[:1500], ctx.tick_id, importance=0.5)
+    ctx.store.add_event(ctx.character_id, "life", text, ctx.tick_id, importance=0.5)
     return "noted"
 
 

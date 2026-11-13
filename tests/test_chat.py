@@ -241,6 +241,53 @@ class ChatTests(Base):
             server.server_close()
         self.assertIn("knows about Rory: Rory works at the bait shop in town.", feed)
 
+    def test_reflection_reads_a_reply_that_copies_the_question_layout(self):
+        cid = self.wren()
+        self.engine.chat(cid, "The bait shop was packed today.")
+        self.store.add_event(cid, "life", "Polished the lens.")
+        self.script("Your current notes: The lens is clean and the knee is no better.\n"
+                    "What you know about Rory so far: Rory works at a bait shop and it was busy.", purpose="reflect")
+        self.assertTrue(self.engine.reflect(cid))
+        self.assertEqual(self.store.identity(cid)["notes"], "The lens is clean and the knee is no better.")
+        self.assertIn("bait shop", self.store.get_relationship(cid, "user")["summary"])
+
+    def test_first_reply_after_a_gap_is_told_what_happened_meanwhile(self):
+        cid = self.wren()
+        self.store.add_event(cid, "life", "Tam brought the wrong paraffin again.")
+        self.engine.chat(cid, "Evening, Wren.")
+        self.clock.advance(timedelta(hours=5))
+        self.store.add_event(cid, "life", "Saw a pod of dolphins from the lantern room.")
+        self.clock.advance(timedelta(hours=1))
+        self.engine.chat(cid, "Just off work. How was your day?")
+        told, lately = self.system_prompt().split("## What has happened since you last spoke with Rory")[1].split(
+            "## What has been happening with you lately")
+        self.assertIn("dolphins", told)
+        self.assertIn("paraffin", lately)
+        self.engine.chat(cid, "Dolphins!")
+        self.assertNotIn("## What has happened since", self.system_prompt())
+
+    def test_note_that_opens_like_an_earlier_one_is_refused_and_long_notes_are_cut(self):
+        cid = self.wren()
+        start = ("I climbed the 112 steps to the top of the tower. The light was spinning smoothly, and the lens "
+                 "was clean. I decided to check the clockwork mechanism while I was up there. ")
+        first = start + "I felt a twinge in my left knee. I tightened a few bolts. The view was beautiful. Dolphins."
+        again = start + "The mechanism seemed fine, though one small gear looked worn and Bishop was on the slip."
+        for note in (first, again):
+            self.script(act("note_event", text=note))
+            self.engine.tick(cid, "timer")
+        life = [e["text"] for e in self.store.feed(cid) if e["type"] == "life"]
+        self.assertEqual(len(life), 1)
+        self.assertTrue(life[0].endswith("twinge in my left knee."))
+
+    def test_action_written_as_a_call_is_understood(self):
+        cid = self.wren()
+        self.script('# Wren Halloran\n# note_event({"text": "Walked the causeway at low tide and picked up '
+                    'sea glass (green, mostly)."})\n# sleep', act("sleep"))
+        before = len(self.model.calls)
+        self.assertEqual(self.engine.tick(cid, "timer").actions, ["note_event"])
+        self.assertEqual(len(self.model.calls) - before, 2)     # no retry was needed
+        self.assertIn("sea glass", self.store.feed(cid)[-1]["text"])
+
     def test_reworded_note_is_refused(self):
         cid = self.wren()
         first = ("The torn out pages in the 1911 logbook keep nagging at me. I can't stop thinking about what "

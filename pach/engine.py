@@ -108,6 +108,18 @@ def _unvisited(card: dict, recent: list[str]) -> str | None:
     return fresh[len(recent) % len(fresh)] if low < 0.3 else None
 
 
+def _call_form(text: str, names) -> dict | None:
+    """An action written the way finished steps are listed, `name({...})`, instead of as the JSON object."""
+    m = re.search(r"\b(" + "|".join(re.escape(n) for n in names) + r")\(\s*(?=\{)", text)
+    if not m:
+        return None
+    try:
+        args, _ = json.JSONDecoder().raw_decode(text[m.end():])
+    except json.JSONDecodeError:
+        return None
+    return {"reason": "", "action": m.group(1), "args": args} if isinstance(args, dict) else None
+
+
 def _salvage(text: str) -> dict:
     """Fields of a reflection whose JSON did not parse, usually because it was cut off mid-way."""
     out: dict = {}
@@ -121,6 +133,12 @@ def _salvage(text: str) -> dict:
     m = re.search(r'"cites"\s*:\s*\[([^\]]*)', text)
     if m:
         out["cites"] = re.findall(r"e?\d+", m.group(1))
+    if not out:
+        # Some replies copy the layout of the question instead: "Your current notes: ... What you know about ..."
+        for key, label in (("notes", r"Your (?:current |updated )?notes"), ("about_user", r"What you (?:now )?know about [^:\n]*")):
+            m = re.search(label + r":\s*(.+?)(?=\n\s*(?:What you|Events|Developments|Cites)\b|\n\s*\n|\Z)", text, re.S | re.I)
+            if m and len(m.group(1).strip()) >= 20:
+                out[key] = m.group(1).strip()
     return out
 
 
@@ -373,6 +391,16 @@ class TickEngine:
         parts += ["## Now", _local(self.clock.now()).strftime("%A %d %B %Y, %H:%M")
                   + (f". You last spoke with {user} {_ago(gap)} ago." if gap and gap > 1800 else "")]
         life = self.store.events_of_types(cid, ("life",), 6)
+        if gap and gap > 1800:
+            # What happened while they were apart is what she has to tell: the point of her having a day.
+            since = self.clock.now() - timedelta(seconds=gap)
+            news = [e for e in life if parse(e["ts"]) > since][-3:]
+            life = [e for e in life if e not in news]
+            if news:
+                parts += [f"## What has happened since you last spoke with {user}",
+                          f"{user} has not heard any of this yet. Tell them about one of these in your reply, "
+                          "in a sentence or two, the way you would tell a friend about your day.",
+                          "\n".join(f"- ({_local(e['ts']).strftime('%a %d %b, %H:%M')}) {e['text']}" for e in news)]
         if life:
             parts += ["## What has been happening with you lately",
                       "\n".join(f"- ({_local(e['ts']).strftime('%a %d %b, %H:%M')}) {e['text']}" for e in life)]
@@ -445,14 +473,18 @@ class TickEngine:
             text, used = self._call(self.main, "decide", system, user, cid, 1.0, tick_id, audit)
             tokens += used
 
-            decision = extract_json(text)
-            if not decision or not isinstance(decision.get("action"), str):
+            def read(reply: str) -> dict | None:
+                d = extract_json(reply)
+                return d if d and isinstance(d.get("action"), str) else _call_form(reply, usable)
+
+            decision = read(text)
+            if not decision:
                 # One retry: small models sometimes answer in prose the first time.
                 text, used = self._call(self.main, "decide", system, user + DECIDE_RETRY,
                                         cid, 1.0, tick_id, audit)
                 tokens += used
-                decision = extract_json(text)
-            if not decision or not isinstance(decision.get("action"), str):
+                decision = read(text)
+            if not decision:
                 self.store.add_event(cid, "observation", "Model reply could not be parsed; tick ended.",
                                      tick_id, importance=0.1, provenance="system")
                 result.error = text[:200]
@@ -629,7 +661,8 @@ class TickEngine:
         user = (f"Your current notes: {ident['notes'] or '(none yet)'}\n"
                 f"What you know about {cfg.user_name} so far: {(rel or {}).get('summary') or '(nothing yet)'}\n\n"
                 "Events since you last reflected:\n"
-                + "\n".join(f"[e{e['id']}] {e['type']} <{e['provenance']}>: {e['text'][:300]}" for e in window[-40:]))
+                + "\n".join(f"[e{e['id']}] {e['type']} <{e['provenance']}>: {e['text'][:300]}" for e in window[-40:])
+                + "\n\nNow answer with the JSON object only.")
         audit: list = []
         text, _ = self._call(self.main, "reflect",
                              REFLECT_SYSTEM.format(name=char["name"], user=cfg.user_name), user,
