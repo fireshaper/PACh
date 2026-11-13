@@ -56,6 +56,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     lines.append(f"== {c['name']} ({c['status']}) ==")
                     lines += [f"{_local(e['ts']):%Y-%m-%d %H:%M}  {e['type']:<11} {e['text']}" for e in store.feed(c["id"])]
                     lines += [f"  wants to bring up: {t['text']}" for t in store.open_topics(c["id"])]
+                    rel = store.get_relationship(c["id"], "user")
+                    who = store.get_character(c["id"])["config"].user_name
+                    lines.append(f"  knows about {who}: {(rel or {}).get('summary') or '(nothing saved yet)'}")
                 self._send(200, "\n".join(lines).encode(), "text/plain; charset=utf-8")
             else:
                 self._error(404, "not found")

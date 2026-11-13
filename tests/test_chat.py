@@ -231,6 +231,15 @@ class ChatTests(Base):
         self.assertTrue(self.engine.reflect(cid))
         self.assertEqual(self.store.get_relationship(cid, "user")["summary"], "Rory works at the bait shop in town.")
         self.assertEqual(self.store.identity(cid)["notes"], "Steady week.")
+        server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/feed") as resp:
+                feed = resp.read().decode()
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("knows about Rory: Rory works at the bait shop in town.", feed)
 
     def test_reworded_note_is_refused(self):
         cid = self.wren()
@@ -246,6 +255,19 @@ class ChatTests(Base):
             self.script(act("note_event", text=note))
             self.engine.tick(cid, "timer")
         self.assertEqual([e["text"] for e in self.store.feed(cid) if e["type"] == "life"], [first, other])
+
+    def test_wake_up_points_at_an_untouched_part_of_her_life_and_stops_after_two_refusals(self):
+        cid = self.wren()
+        note = "Spent the morning on the clockwork escapement; the brass gear still will not seat."
+        self.script(act("note_event", text=note))
+        self.engine.tick(cid, "timer")
+        self.script(*[act("note_event", text=note)] * 4)
+        before = len(self.model.calls)
+        self.engine.tick(cid, "timer")
+        self.assertEqual(len(self.model.calls) - before, 2)
+        prompt = self.model.calls[-1][2]
+        section = prompt.split("## A part of your life you have not written about lately\n")[1]
+        self.assertNotIn("clockwork", section.splitlines()[0])
 
 
 class ServerTests(Base):

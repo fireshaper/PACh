@@ -22,7 +22,7 @@ from . import cards
 from .clock import UTC, Clock, parse
 from .models import ModelBackend, ModelError, extract_json
 from .store import CharacterConfig, RecordStore
-from .tools import Tool, ToolContext, ToolError, _contained, default_tools
+from .tools import Tool, ToolContext, ToolError, _contained, _words, default_tools
 
 TRIAGED_TRIGGERS = {"heartbeat", "bus"}  # timers, due commitments and post-chat wakes always reach the main model
 
@@ -86,7 +86,26 @@ Reply with ONE JSON object and nothing else:
   "cites": [<ids of the events that support what you wrote>]}}
 Each of the two is a short summary, four sentences at most: where things stand, not a copy of the events.
 Only state what the listed events support, and only what {user} actually said about themselves.
-Keep what was already in your notes if it still holds; drop what has gone stale."""
+Keep what was already in your notes if it still holds; drop what has gone stale.
+Where two events disagree, the later one is how things stand now. Do not quote the events."""
+
+
+def _unvisited(card: dict, recent: list[str]) -> str | None:
+    """A piece of the character's background that their recent notes have not touched.
+
+    A small model shown its own notes keeps rewording them. Pointing it at one specific
+    untouched part of the card is what gets it to write about something else.
+    """
+    pieces = [e["content"] for e in card.get("lore", [])]
+    pieces += re.split(r"(?<=[.!?])\s+", card.get("description", ""))
+    pieces = [p.strip() for p in pieces if len(_words(p)) >= 5]
+    if not pieces or not recent:
+        return None
+    seen = _words(" ".join(recent))
+    scored = [(len(_words(p) & seen) / len(_words(p)), p) for p in pieces]
+    low = min(s for s, _ in scored)
+    fresh = [p for s, p in scored if s <= low + 0.05]
+    return fresh[len(recent) % len(fresh)] if low < 0.3 else None
 
 
 def _salvage(text: str) -> dict:
@@ -480,6 +499,9 @@ class TickEngine:
                     outcome = f"error: {e}"
             audit.append({"tool": action, "args": args, "result": outcome[:2000]})
             steps.append(f"- {action}({json.dumps(args)[:200]}) -> {outcome[:1000]}")
+            # A model that has been refused twice is going round in circles; more tries only cost time.
+            if sum(" -> error: " in s for s in steps) >= 2:
+                break
 
         # Thinking a conversation over always ends with updating what the character knows about the user.
         return self._finish(char, result, result.outcome, tokens, audit, force_reflect or trigger == "after_chat")
@@ -574,8 +596,14 @@ class TickEngine:
         inbox = self.store.take_unread_inbox(cid)
         if inbox:
             parts.append(f"## New messages from {user}\n" + "\n".join(f"- {m['text']}" for m in inbox))
+        actions = [e for e in actions if e["provenance"] != "system"]   # bookkeeping, not her doings
         if actions:
             parts.append("## Other things you did recently\n" + "\n".join(ev(e) for e in actions))
+        other = _unvisited(card, [e["text"] for e in life])
+        if other:
+            parts.append("## A part of your life you have not written about lately\n" + other
+                         + "\nIf you note anything this time, make it one small, concrete thing that happened "
+                           "to do with this, not another thought about what you have already noted.")
         return "\n".join(parts)
 
     def _decide_system(self, char: dict, tools: dict[str, Tool], cfg: CharacterConfig) -> str:

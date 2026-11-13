@@ -108,9 +108,13 @@ through time what when where which while will with without would your""".split()
 
 def _same_subject(new: str, old: str, threshold: float = 0.6) -> bool:
     """True if `new` is `old` reworded: most of its distinctive words already appear there."""
-    words = lambda s: {w for w in re.findall(r"[a-z0-9']{4,}", s.lower()) if w not in _COMMON}
-    mine = words(new)
-    return len(mine) >= 6 and len(mine & words(old)) / len(mine) >= threshold
+    mine = _words(new)
+    return len(mine) >= 6 and len(mine & _words(old)) / len(mine) >= threshold
+
+
+def _words(text: str) -> set[str]:
+    """The distinctive words of a text: four letters or more, minus the commonest."""
+    return {w for w in re.findall(r"[a-z0-9']{4,}", text.lower()) if w not in _COMMON}
 
 
 def workspace_read(ctx: ToolContext, args: dict) -> str:
