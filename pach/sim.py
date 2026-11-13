@@ -42,7 +42,7 @@ def main() -> None:
     ap.add_argument("--say", action="append", default=[], metavar="HOUR:TEXT",
                     help="have the user say TEXT at simulated HOUR, e.g. --say \"2:My sister had her baby\"")
     ap.add_argument("--json-mode", action="store_true",
-                    help="send response_format=json_object so the server constrains replies to JSON")
+                    help="send a JSON schema with each request so the server holds replies to that shape")
     args = ap.parse_args()
 
     root = Path(args.dir) if args.dir else Path(tempfile.mkdtemp(prefix="pach-sim-"))

@@ -9,6 +9,9 @@ services:
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       - "${PACH_PORT:-8000}:8000"   # no authentication: anyone who can reach this port can talk to the characters
+    environment:
+      # 1 = send a JSON schema with wake-up and reflection requests (KoboldCpp and llama.cpp honour it).
+      PACH_JSON_MODE: ${PACH_JSON_MODE:-0}
     volumes:
       # The characters' records. Set PACH_DATA to an absolute path outside the repository folder
       # when a tool (Komodo, a CI job) may delete and re-clone that folder.

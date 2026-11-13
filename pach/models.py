@@ -53,6 +53,19 @@ class OpenAICompatBackend:
 
     MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900}
 
+    # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
+    # not enough: KoboldCpp 1.123 with a roleplay model answers it with an empty array.
+    _TEXT, _LIST = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
+    SCHEMAS = {
+        "triage": {"type": "object", "properties": {"act": {"type": "boolean"}}, "required": ["act"]},
+        "decide": {"type": "object",
+                   "properties": {"reason": _TEXT, "action": _TEXT, "args": {"type": "object"}},
+                   "required": ["reason", "action", "args"]},
+        "reflect": {"type": "object",
+                    "properties": {"notes": _TEXT, "about_user": _TEXT, "developments": _LIST, "cites": _LIST},
+                    "required": ["notes", "about_user", "developments", "cites"]},
+    }
+
     def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 300,
                  json_mode: bool = False, chat_params: dict | None = None):
         self.chat_params = chat_params or {}  # extra request fields for chat replies, e.g. {"rep_pen": 1.15}
@@ -60,26 +73,26 @@ class OpenAICompatBackend:
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
-        self.json_mode = json_mode  # ask the server to constrain output to JSON, where supported
+        self.json_mode = json_mode  # have the server hold wake-up and reflection replies to their JSON shape
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:
         # Without a limit a rambling reply runs to the server's maximum, which on a slow machine
         # can outlast the timeout.
         return self._post([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                          self.MAX_TOKENS.get(purpose, 800), self.json_mode)
+                          self.MAX_TOKENS.get(purpose, 800), self.SCHEMAS.get(purpose) if self.json_mode else None)
 
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
              temperature: float | None = None) -> ModelReply:
-        return self._post([{"role": "system", "content": system}, *messages], max_tokens, False, temperature,
+        return self._post([{"role": "system", "content": system}, *messages], max_tokens, None, temperature,
                           self.chat_params)
 
-    def _post(self, messages: list[dict], max_tokens: int, json_mode: bool,
+    def _post(self, messages: list[dict], max_tokens: int, schema: dict | None,
               temperature: float | None = None, extra: dict | None = None) -> ModelReply:
         request = {**(extra or {}), "model": self.model, "messages": messages, "max_tokens": max_tokens}
         if temperature is not None:
             request["temperature"] = temperature
-        if json_mode:
-            request["response_format"] = {"type": "json_object"}
+        if schema:
+            request["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}}
         body = json.dumps(request).encode()
         headers = {"Content-Type": "application/json"}
         if self.api_key:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import threading
 import time
@@ -126,6 +127,10 @@ def main() -> None:
     ap.add_argument("--api-key")
     ap.add_argument("--chat-params", metavar="JSON",
                     help="extra fields sent with chat requests, e.g. '{\"rep_pen\": 1.15, \"temperature\": 0.9}'")
+    ap.add_argument("--json-mode", action="store_true",
+                    default=os.environ.get("PACH_JSON_MODE", "").lower() in ("1", "true", "yes"),
+                    help="have the server hold wake-up and reflection replies to their JSON shape "
+                         "(KoboldCpp, llama.cpp); also PACH_JSON_MODE=1")
     ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept other machines (no auth!)")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--workspace", action="store_true", help="also give characters the file tools")
@@ -144,9 +149,10 @@ def main() -> None:
         raise SystemExit("No characters yet. Pass --card path/to/card.json (or .png).")
 
     if args.base_url:
-        main_model = OpenAICompatBackend(args.base_url, args.model, args.api_key,
+        main_model = OpenAICompatBackend(args.base_url, args.model, args.api_key, json_mode=args.json_mode,
                                          chat_params=json.loads(args.chat_params) if args.chat_params else None)
-        triage_model = OpenAICompatBackend(args.base_url, args.triage_model or args.model, args.api_key)
+        triage_model = OpenAICompatBackend(args.base_url, args.triage_model or args.model, args.api_key,
+                                           json_mode=args.json_mode)
     else:
         main_model = triage_model = DemoModel()
         print("No --base-url given: using the built-in demo model.")
