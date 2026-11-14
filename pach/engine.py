@@ -429,6 +429,7 @@ class TickEngine:
         parts += ["## Now", _local(self.clock.now()).strftime("%A %d %B %Y, %H:%M")
                   + (f". You last spoke with {user} {_ago(gap)} ago." if gap and gap > 1800 else "")]
         life = self.store.events_of_types(cid, ("life",), 6)
+        news: list[dict] = []
         if gap and gap > 1800:
             # What happened while they were apart is what she has to tell: the point of her having a day.
             since = self.clock.now() - timedelta(seconds=gap)
@@ -459,6 +460,11 @@ class TickEngine:
             parts += ["## Things you remember", "\n".join(f"- {e['text'][:300]}" for e in memories)]
         # Last, where it carries most weight with small models.
         parts += ["## Before you answer", CHAT_HONESTY.format(user=user)]
+        if news:
+            # Said again at the very end: mid-prompt, a small model answers "all is well" and moves on.
+            parts.append(f"You and {user} have not spoken for {_ago(gap)}. After answering them, tell them one "
+                         "thing from the list of what has happened since: the actual thing you found, saw or "
+                         "did, in a sentence or two. Not a general remark that all is well.")
         return "\n".join(parts)
 
     def _background(self, char: dict, text: str) -> str:
@@ -477,7 +483,8 @@ class TickEngine:
         skip = memory.names(char["name"], char["config"].user_name)
         if verb == "memories":
             held = self.store.memories(cid)
-            return "(PACh: " + (f"{char['name']} holds {len(held)} lasting memories:\n" + "\n".join(
+            count = f"{len(held)} lasting {'memory' if len(held) == 1 else 'memories'}"
+            return "(PACh: " + (f"{char['name']} holds {count}:\n" + "\n".join(
                 f"{'* ' if h['pinned'] else '- '}{h['text']}" for h in held) if held else "no lasting memories yet.") + ")"
         if not rest:
             return f"(PACh: say what to {verb}, for example: !{verb} the ferry)"
@@ -579,6 +586,9 @@ class TickEngine:
             elif tool.max_per_tick is not None and result.actions.count(action) >= tool.max_per_tick:
                 outcome = (f"error: {action} is limited to {tool.max_per_tick} per wake-up and you have used that; "
                            "do something different or sleep")
+            elif action == "commitment_complete" and "commitment_add" in result.actions:
+                outcome = ("error: you only just made that commitment. It is done once you have actually done "
+                           "it, at a later wake-up; sleep now")
             elif sig in seen or once in seen:
                 outcome = "error: you already did this during this wake-up; do something different or sleep"
             elif not tool.repeatable and self._is_repeat(cid, sig, cfg):

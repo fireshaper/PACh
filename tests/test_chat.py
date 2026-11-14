@@ -263,6 +263,7 @@ class ChatTests(Base):
             "## What has been happening with you lately")
         self.assertIn("dolphins", told)
         self.assertIn("paraffin", lately)
+        self.assertIn("tell them one thing from the list", self.system_prompt().splitlines()[-1])
         self.engine.chat(cid, "Dolphins!")
         self.assertNotIn("## What has happened since", self.system_prompt())
 
@@ -357,6 +358,26 @@ class ChatTests(Base):
             self.script(act("note_event", text=note))
             self.engine.tick(cid, "timer")
         self.assertEqual([e["text"] for e in self.store.feed(cid) if e["type"] == "life"], [first, other])
+
+    def test_note_restating_her_own_chat_reply_is_refused(self):
+        cid = self.wren()
+        self.script("Everything is in good working order. The clockwork mechanism is still giving me trouble, "
+                    "but I'm hoping to have it sorted out soon.", purpose="chat")
+        self.engine.chat(cid, "Good morning! How is the lighthouse today?")
+        self.script(act("note_event", text="I explain that everything is in good working order and that the "
+                                           "clockwork mechanism is still giving me trouble, but I'm hoping to "
+                                           "have it sorted out soon"),
+                    act("note_event", text="Bishop hauled out on the slip at low tide and would not move."))
+        self.engine.tick(cid, "timer")
+        life = [e["text"] for e in self.store.feed(cid) if e["type"] == "life"]
+        self.assertEqual(life, ["Bishop hauled out on the slip at low tide and would not move."])
+
+    def test_commitment_is_not_made_and_marked_done_in_one_wake_up(self):
+        cid = self.wren()
+        self.script(act("commitment_add", text="Order the gear from the machinist", to="machinist"),
+                    act("commitment_complete", id="c1"))
+        self.assertEqual(self.engine.tick(cid, "timer").actions, ["commitment_add"])
+        self.assertEqual(len(self.store.open_commitments(cid)), 1)
 
     def test_wake_up_points_at_an_untouched_part_of_her_life_and_stops_after_two_refusals(self):
         cid = self.wren()

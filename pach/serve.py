@@ -69,7 +69,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 lines = []
                 for c in store.list_characters():
                     held = store.memories(c["id"])
-                    lines.append(f"== {c['name']}: {len(held)} lasting memories (* = pinned by you) ==")
+                    lines.append(f"== {c['name']}: {len(held)} lasting {'memory' if len(held) == 1 else 'memories'} "
+                                 "(* = pinned by you) ==")
                     lines += [f"{'*' if m['pinned'] else ' '} {_local(m['created_at']):%Y-%m-%d}  {m['text']}"
                               for m in held]
                 lines += ["", "In chat: !remember <fact>   !forget <word or phrase>   !memories"]
