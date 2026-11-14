@@ -65,6 +65,15 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     who = store.get_character(c["id"])["config"].user_name
                     lines.append(f"  knows about {who}: {(rel or {}).get('summary') or '(nothing saved yet)'}")
                 self._send(200, "\n".join(lines).encode(), "text/plain; charset=utf-8")
+            elif path == "/memories":
+                lines = []
+                for c in store.list_characters():
+                    held = store.memories(c["id"])
+                    lines.append(f"== {c['name']}: {len(held)} lasting memories (* = pinned by you) ==")
+                    lines += [f"{'*' if m['pinned'] else ' '} {_local(m['created_at']):%Y-%m-%d}  {m['text']}"
+                              for m in held]
+                lines += ["", "In chat: !remember <fact>   !forget <word or phrase>   !memories"]
+                self._send(200, "\n".join(lines).encode(), "text/plain; charset=utf-8")
             else:
                 self._error(404, "not found")
 
@@ -178,7 +187,8 @@ def main() -> None:
     threading.Thread(target=run_scheduler, args=(scheduler, stop), daemon=True).start()
     server = make_server(store, engine, args.host, args.port)
     names = ", ".join(c["name"] for c in store.list_characters())
-    print(f"Serving {names} at http://{args.host}:{args.port}/v1  (feed: http://{args.host}:{args.port}/feed)")
+    print(f"Serving {names} at http://{args.host}:{args.port}/v1  (feed: http://{args.host}:{args.port}/feed, "
+          f"memories: http://{args.host}:{args.port}/memories)")
 
     def terminate(*_):   # `docker stop` sends SIGTERM; shut down the same way as Ctrl+C
         raise KeyboardInterrupt

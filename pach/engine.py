@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import cards
+from . import cards, memory
 from .clock import UTC, Clock, parse
 from .models import ModelBackend, ModelError, extract_json
 from .store import CharacterConfig, RecordStore
@@ -85,6 +85,10 @@ Reply with ONE JSON object and nothing else:
                  "{user}". [] if nothing new>],
   "developments": [<new things in your own life that you told {user} about in conversation, one short
                    sentence each; [] if none>],
+  "memories": [<facts settled in this conversation that will still matter in a month: how something in your
+               world works, or something you and {user} did or arranged together. One sentence each, with the
+               specifics (names, days, times, places). Not moods, not small talk. Most conversations have
+               none: []>],
   "cites": [<ids of the events that support what you wrote>]}}
 Only state what the listed events support, and only what {user} actually said, not what you guess about them.
 Where two events disagree, the later one is how things stand now. Do not copy sentences from the events."""
@@ -126,11 +130,12 @@ def _merge_facts(known: list[str], learned: list[str], user: str, keep: int = 15
     The model is only asked what is new. Left to rewrite the whole summary it copies the old one,
     appends, and the oldest or the newest facts fall off whichever end gets trimmed.
     """
-    facts = list(known)
+    about_her = lambda s: bool(re.match(r"(?i)I(\s|')", s))        # "I look forward to it" is not about them
+    facts = [k for k in known if not about_her(k)]
     for fact in learned:
         fact = " ".join(fact.split()).strip(" -*")
         mine = _words(fact)
-        if len(mine) < 2 or re.match(r"(?i)I(\s|')", fact):       # "I look forward to it" is not about them
+        if len(mine) < 2 or about_her(fact):
             continue
         if any(len(mine & _words(k)) / len(mine) >= 0.7 for k in facts):
             continue
@@ -290,6 +295,11 @@ class TickEngine:
                    if isinstance(m, dict) and m.get("role") in ("user", "assistant") and _content(m).strip()]
         if not history or history[-1]["role"] != "user":
             return TickResult(None, "error", error="the conversation must end with a user message")
+        answer = self._command(char, history[-1]["content"])
+        if answer is not None:
+            return TickResult(None, "replied", reply=answer)
+        # Earlier commands and their answers stay in the client's transcript; she never sees them.
+        history = [m for m in history if not re.match(r"\s*(!(remember|forget|memories)\b|\(PACh:)", m["content"], re.I)]
         if self.remaining(cid, "chat", cfg) <= 0:
             return TickResult(None, "out_of_budget")
         said = history[-1]["content"]
@@ -402,7 +412,7 @@ class TickEngine:
         parts = [CHAT_SYSTEM.format(name=name, user=user), "## Who you are", cards.card_block(card) or name]
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
-        lore = cards.match_lore(card, " ".join(m["content"] for m in history[-4:]))
+        lore = self._background(char, " ".join(m["content"] for m in history[-4:]))
         if lore:
             parts += ["## Background that may be relevant", lore]
         if ident["notes"]:
@@ -445,6 +455,35 @@ class TickEngine:
         # Last, where it carries most weight with small models.
         parts += ["## Before you answer", CHAT_HONESTY.format(user=user)]
         return "\n".join(parts)
+
+    def _background(self, char: dict, text: str) -> str:
+        """Card lore and her own lasting memories whose words come up in `text`."""
+        skip = memory.names(char["name"], char["config"].user_name)
+        lines = [cards.match_lore(char["seed_card"], text)]
+        lines += [f"- {m}" for m in memory.recall(self.store, char["id"], text, skip)]
+        return "\n".join(line for line in lines if line)
+
+    def _command(self, char: dict, said: str) -> str | None:
+        """`!remember`, `!forget` and `!memories`: the user tending her memory. Never shown to her."""
+        m = re.match(r"\s*!(remember|forget|memories)\b[\s:]*(.*)", said, re.S | re.I)
+        if not m:
+            return None
+        cid, verb, rest = char["id"], m.group(1).lower(), m.group(2).strip()
+        skip = memory.names(char["name"], char["config"].user_name)
+        if verb == "memories":
+            held = self.store.memories(cid)
+            return "(PACh: " + (f"{char['name']} holds {len(held)} lasting memories:\n" + "\n".join(
+                f"{'* ' if h['pinned'] else '- '}{h['text']}" for h in held) if held else "no lasting memories yet.") + ")"
+        if not rest:
+            return f"(PACh: say what to {verb}, for example: !{verb} the ferry)"
+        if verb == "remember":
+            outcome = memory.save(self.store, cid, rest, skip, pinned=True)
+            return ("(PACh: too short to find again; add a few specific words.)" if outcome == "thin"
+                    else f"(PACh: {char['name']} will remember that" + (", in place of what she had.)"
+                                                                         if outcome == "replaced" else ".)"))
+        gone = memory.forget(self.store, cid, rest, skip)
+        return ("(PACh: forgotten:\n" + "\n".join(f"- {g}" for g in gone) + ")" if gone
+                else f"(PACh: nothing in her lasting memories mentions {rest!r}.)")
 
     # -- the autonomous tick ---------------------------------------------
     def _tick(self, cid: int, trigger: str, payload: dict) -> TickResult:
@@ -635,7 +674,7 @@ class TickEngine:
             "## Who you are",
             cards.card_block(card) or char["name"],
         ]
-        lore = cards.match_lore(card, " ".join(e["text"] for e in chats[-4:] + life[-3:]))
+        lore = self._background(char, " ".join(e["text"] for e in chats[-4:] + life[-3:]))
         if lore:
             parts += ["## Background that may be relevant", lore]
         # Her self-notes are left out here: they restate the notes listed below, and a small model
@@ -738,6 +777,21 @@ class TickEngine:
                     and not any(_contained(d, k, 0.4) or _same_subject(d, k) for k in known)):
                 self.store.add_event(cid, "life", d[:500], tick_id, importance=0.5, meta={"from": "chat"})
                 known.append(d)
+        # Lasting facts go into the lorebook she grows herself. Kept strict: two at most, and each
+        # has to be made of words that were actually said in the conversation.
+        spoken = " ".join(e["text"] for e in window if e["type"] == "chat")
+        skip = memory.names(char["name"], cfg.user_name)
+        heard = memory.stems(spoken, skip)
+        card_text = cards.card_block(char["seed_card"]) + " " + " ".join(
+            e["content"] for e in char["seed_card"].get("lore", []))
+        lasting = data.get("memories") if isinstance(data.get("memories"), list) else []
+        for fact in [str(f) for f in lasting][:2]:
+            mine = memory.stems(fact, skip)
+            if mine and len(mine & heard) / len(mine) >= 0.6:
+                outcome = memory.save(self.store, cid, fact, skip, card_text)
+                if outcome in ("saved", "replaced"):
+                    self.store.add_event(cid, "observation", f"Will remember: {' '.join(fact.split())}", tick_id,
+                                         importance=0.5, provenance="system")
         self.store.add_event(cid, "reflection", f"Updated self-notes (v{version}): {notes}", tick_id,
                              importance=0.6, meta={"cites": cites, "audit": audit})
         return True

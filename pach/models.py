@@ -62,8 +62,9 @@ class OpenAICompatBackend:
                    "properties": {"reason": _TEXT, "action": _TEXT, "args": {"type": "object"}},
                    "required": ["reason", "action", "args"]},
         "reflect": {"type": "object",
-                    "properties": {"notes": _TEXT, "about_user": _LIST, "developments": _LIST, "cites": _LIST},
-                    "required": ["notes", "about_user", "developments", "cites"]},
+                    "properties": {"notes": _TEXT, "about_user": _LIST, "developments": _LIST,
+                                   "memories": _LIST, "cites": _LIST},
+                    "required": ["notes", "about_user", "developments", "memories", "cites"]},
     }
 
     def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 300,

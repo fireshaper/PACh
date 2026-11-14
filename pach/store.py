@@ -103,6 +103,16 @@ CREATE TABLE IF NOT EXISTS topics (
     created_at TEXT NOT NULL,
     closed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    text TEXT NOT NULL,                 -- a lasting fact: the lorebook the character grows herself
+    pinned INTEGER NOT NULL DEFAULT 0,  -- added by the user; never replaced by a later reflection
+    status TEXT NOT NULL DEFAULT 'active',  -- active | replaced | forgotten
+    source TEXT NOT NULL DEFAULT 'reflection',  -- reflection | user
+    created_at TEXT NOT NULL,
+    closed_at TEXT
+);
 CREATE TABLE IF NOT EXISTS ticks (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
@@ -298,6 +308,18 @@ class RecordStore:
             (iso(cutoff),))
 
     # -- topics: things the character wants to bring up -------------------
+    # -- memories --------------------------------------------------------
+    def add_memory(self, cid: int, text: str, pinned: bool = False, source: str = "reflection") -> int:
+        return self._exec("INSERT INTO memories(character_id, text, pinned, source, created_at) VALUES (?,?,?,?,?)",
+                          (cid, text, int(pinned), source, self._now()))
+
+    def memories(self, cid: int) -> list[dict]:
+        return self._all("SELECT * FROM memories WHERE character_id=? AND status='active' ORDER BY id", (cid,))
+
+    def close_memory(self, cid: int, mid: int, status: str) -> None:
+        self._exec("UPDATE memories SET status=?, closed_at=? WHERE character_id=? AND id=? AND status='active'",
+                   (status, self._now(), cid, mid))
+
     def add_topic(self, cid: int, text: str, why: str = "") -> int:
         return self._exec("INSERT INTO topics(character_id, text, why, created_at) VALUES (?,?,?,?)",
                           (cid, text, why, self._now()))

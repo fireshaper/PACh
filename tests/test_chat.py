@@ -299,6 +299,44 @@ class ChatTests(Base):
         self.assertEqual(len(self.model.calls) - before, 0)   # no steps, no reflection
         self.engine._chat_waiting[cid] = 0
 
+    def test_lasting_memory_from_a_conversation_comes_back_when_its_subject_does(self):
+        cid = self.wren()
+        self.script("The ferry leaves Arlow at 8am, 1pm and 6pm. Take the one o'clock.", purpose="chat")
+        self.engine.chat(cid, "When does the ferry go?")
+        self.store.add_event(cid, "life", "Polished the lens.")
+        self.script(json.dumps({"notes": "A visit is coming.", "memories": [
+            "The ferry leaves Arlow at 8am, 1pm and 6pm.",          # said in the conversation
+            "Rory once sailed to Norway on a trawler."]}), purpose="reflect")   # never said
+        self.engine.reflect(cid)
+        self.assertEqual([m["text"] for m in self.store.memories(cid)], ["The ferry leaves Arlow at 8am, 1pm and 6pm."])
+        self.engine.chat(cid, "How is Bishop today?")
+        self.assertNotIn("leaves Arlow", self.system_prompt())
+        self.engine.chat(cid, [{"role": "user", "content": "Which ferries could I catch on Monday?"}])
+        self.assertIn("- The ferry leaves Arlow at 8am, 1pm and 6pm.", self.system_prompt())
+
+    def test_user_can_pin_list_and_forget_memories_without_her_seeing_the_commands(self):
+        cid = self.wren()
+        before = len(self.model.calls)
+        r = self.engine.chat(cid, "!remember Rory's cats are called Biscuit and Mo")
+        self.assertIn("will remember", r.reply)
+        self.assertIn("* Rory's cats are called Biscuit and Mo.", self.engine.chat(cid, "!memories").reply)
+        self.assertEqual(len(self.model.calls), before)                 # no model call, nothing logged as chat
+        self.assertFalse([e for e in self.store.feed(cid) if e["type"] == "chat"])
+        # A later reflection on the same subject does not overwrite what the user pinned.
+        self.engine.chat(cid, "The cats, Biscuit and Mo, knocked a plant over.")
+        self.store.add_event(cid, "life", "Polished the lens.")
+        self.script(json.dumps({"notes": "n", "memories": ["Rory's cats Biscuit and Mo are called menaces."]}),
+                    purpose="reflect")
+        self.engine.reflect(cid)
+        self.assertEqual(len(self.store.memories(cid)), 1)
+        self.engine.chat(cid, [{"role": "user", "content": "!remember Rory's cats are called Biscuit and Mo"},
+                               {"role": "assistant", "content": "(PACh: Wren will remember that.)"},
+                               {"role": "user", "content": "The cat was sick on the rug."}])
+        self.assertIn("called Biscuit and Mo", self.system_prompt())    # recalled on "cat"
+        self.assertNotIn("!remember", json.dumps(self.model.calls[-1][2:]))
+        self.assertIn("forgotten", self.engine.chat(cid, "!forget cats").reply)
+        self.assertEqual(self.store.memories(cid), [])
+
     def test_reworded_note_is_refused(self):
         cid = self.wren()
         first = ("The torn out pages in the 1911 logbook keep nagging at me. I can't stop thinking about what "
