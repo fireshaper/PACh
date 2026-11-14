@@ -185,6 +185,13 @@ def topic_drop(ctx: ToolContext, args: dict) -> str:
         tid = int(str(args.get("id", "")).lstrip("t"))
     except ValueError:
         raise ToolError("id is required")
+    # A small model reaches for this to say "I do mean to raise it", and loses the topic for good.
+    # One that has never come up in a chat stays, unless the list is full and room is needed.
+    topics = ctx.store.open_topics(ctx.character_id)
+    mine = next((t for t in topics if t["id"] == tid), None)
+    if mine and not mine["offered"] and len(topics) < ctx.config.max_open_topics:
+        raise ToolError(f"t{tid} stays on your list: you have not had the chance to raise it yet, and you "
+                        "will be reminded of it next time you talk. Nothing more to do about it; sleep")
     if not ctx.store.close_topic(ctx.character_id, tid, "dropped"):
         raise ToolError(f"no open topic t{tid}")
     return f"dropped t{tid}"

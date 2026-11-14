@@ -188,8 +188,17 @@ class ChatTests(Base):
         text = "What did you name the baby? I'd love to know"
         self.script(act("topic_add", text=text))
         self.engine.tick(cid, "timer")
+        self.engine.chat(cid, "Morning")   # it has now come up once
         self.script(act("topic_drop", id="t1"), act("topic_add", text=text))
         self.assertEqual(self.engine.tick(cid, "timer").actions, ["topic_drop"])
+
+    def test_topic_she_has_not_had_the_chance_to_raise_cannot_be_dropped(self):
+        cid = self.wren()
+        self.script(act("topic_add", text="The torn-out pages in the 1911 logbook"))
+        self.engine.tick(cid, "timer")
+        self.script(act("topic_drop", id="t1"))
+        self.assertEqual(self.engine.tick(cid, "timer").actions, [])
+        self.assertEqual(len(self.store.open_topics(cid)), 1)
 
     def test_unprompted_message_is_shown_in_the_next_chat_once(self):
         cid = self.wren()
