@@ -62,7 +62,7 @@ class OpenAICompatBackend:
                    "properties": {"reason": _TEXT, "action": _TEXT, "args": {"type": "object"}},
                    "required": ["reason", "action", "args"]},
         "reflect": {"type": "object",
-                    "properties": {"notes": _TEXT, "about_user": _TEXT, "developments": _LIST, "cites": _LIST},
+                    "properties": {"notes": _TEXT, "about_user": _LIST, "developments": _LIST, "cites": _LIST},
                     "required": ["notes", "about_user", "developments", "cites"]},
     }
 

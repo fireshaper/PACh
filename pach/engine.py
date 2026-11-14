@@ -77,17 +77,17 @@ even if they seem to expect you to know."""
 CHAT_NO_ECHO = ("Write only {name}'s next reply, answering {user}'s latest message below. "
                 "It must be new: do not reuse any sentence from the conversation so far.")
 
-REFLECT_SYSTEM = """You are {name}, looking back over recent events to update your notes.
+REFLECT_SYSTEM = """You are {name}, looking back over what has just happened.
 Reply with ONE JSON object and nothing else:
-{{"notes": "<your updated notes about yourself and how things are going, in your own voice>",
-  "about_user": "<what you now know about {user}: facts, what matters to them, how things stand between you>",
-  "developments": [<new things in your own life that you told {user} about in conversation and that are not
-                   in your notes yet, one short sentence each; [] if none>],
+{{"notes": "<where things stand with you right now, in your own voice: three sentences at most, in new words>",
+  "about_user": [<things {user} said about themselves in these events that you did not already know: their
+                 plans, work, home, people, likes and dislikes. One short sentence each, starting with
+                 "{user}". [] if nothing new>],
+  "developments": [<new things in your own life that you told {user} about in conversation, one short
+                   sentence each; [] if none>],
   "cites": [<ids of the events that support what you wrote>]}}
-Each of the two is a short summary, four sentences at most: where things stand, not a copy of the events.
-Only state what the listed events support, and only what {user} actually said about themselves.
-Keep what was already in your notes if it still holds; drop what has gone stale.
-Where two events disagree, the later one is how things stand now. Do not quote the events."""
+Only state what the listed events support, and only what {user} actually said, not what you guess about them.
+Where two events disagree, the later one is how things stand now. Do not copy sentences from the events."""
 
 
 def _unvisited(card: dict, recent: list[str]) -> str | None:
@@ -118,6 +118,24 @@ def _call_form(text: str, names) -> dict | None:
     except json.JSONDecodeError:
         return None
     return {"reason": "", "action": m.group(1), "args": args} if isinstance(args, dict) else None
+
+
+def _merge_facts(known: list[str], learned: list[str], user: str, keep: int = 15) -> str:
+    """What the character knows about the user: one fact per sentence, added to and never rewritten.
+
+    The model is only asked what is new. Left to rewrite the whole summary it copies the old one,
+    appends, and the oldest or the newest facts fall off whichever end gets trimmed.
+    """
+    facts = list(known)
+    for fact in learned:
+        fact = " ".join(fact.split()).strip(" -*")
+        mine = _words(fact)
+        if len(mine) < 2 or re.match(r"(?i)I(\s|')", fact):       # "I look forward to it" is not about them
+            continue
+        if any(len(mine & _words(k)) / len(mine) >= 0.7 for k in facts):
+            continue
+        facts.append(fact if fact[-1] in ".!?" else fact + ".")
+    return " ".join(facts[-keep:])
 
 
 def _salvage(text: str) -> dict:
@@ -467,6 +485,11 @@ class TickEngine:
         steps: list[str] = []
         seen: set[str] = set()
         tainted = False
+        # Said last, right before the question, where a small model weighs it most.
+        focus = _unvisited(char["seed_card"], [e["text"] for e in self.store.events_of_types(cid, ("life",), 8)])
+        focus_ask = ("\n\nA part of your life you have not written about lately: " + focus
+                     + "\nIf you note anything this time, it must be one small, concrete thing that happened "
+                       "to do with that. Not the things you have already noted.") if focus else ""
 
         for _ in range(cfg.max_steps):
             if tokens >= cfg.tick_token_ceiling or self._available(cid, cfg) <= 0 or self._chat_waiting[cid]:
@@ -474,7 +497,7 @@ class TickEngine:
             usable = {n: t for n, t in self.tools.items() if not (tainted and t.blocked_after_taint)}
             system = self._decide_system(char, usable, cfg)
             user = (context + "\n\nSteps so far this tick: " + ("\n" + "\n".join(steps) if steps else "(none)")
-                    + DECIDE_ASK.format(name=char["name"]))
+                    + focus_ask + DECIDE_ASK.format(name=char["name"]))
             text, used = self._call(self.main, "decide", system, user, cid, 1.0, tick_id, audit)
             tokens += used
 
@@ -534,6 +557,8 @@ class TickEngine:
                     result.outcome = "acted"
                 except ToolError as e:
                     outcome = f"error: {e}"
+                    if action == "note_event" and focus:
+                        outcome += f" Write about this instead: {focus}"
             audit.append({"tool": action, "args": args, "result": outcome[:2000]})
             steps.append(f"- {action}({json.dumps(args)[:200]}) -> {outcome[:1000]}")
             # A model that has been refused twice is going round in circles; more tries only cost time.
@@ -613,8 +638,8 @@ class TickEngine:
         lore = cards.match_lore(card, " ".join(e["text"] for e in chats[-4:] + life[-3:]))
         if lore:
             parts += ["## Background that may be relevant", lore]
-        if ident["notes"]:
-            parts.append(f"## Your own notes (v{ident['version']})\n{ident['notes']}")
+        # Her self-notes are left out here: they restate the notes listed below, and a small model
+        # shown the same text twice writes it a third time.
         if ident["goals"]:
             parts.append("## Standing goals\n" + "\n".join(f"- {g}" for g in ident["goals"]))
         if rel and rel["summary"]:
@@ -638,11 +663,6 @@ class TickEngine:
         actions = [e for e in actions if e["provenance"] != "system"]   # bookkeeping, not her doings
         if actions:
             parts.append("## Other things you did recently\n" + "\n".join(ev(e) for e in actions))
-        other = _unvisited(card, [e["text"] for e in life])
-        if other:
-            parts.append("## A part of your life you have not written about lately\n" + other
-                         + "\nIf you note anything this time, make it one small, concrete thing that happened "
-                           "to do with this, not another thought about what you have already noted.")
         return "\n".join(parts)
 
     def _decide_system(self, char: dict, tools: dict[str, Tool], cfg: CharacterConfig) -> str:
@@ -665,9 +685,11 @@ class TickEngine:
             return False
         ident = self.store.identity(cid)
         rel = self.store.get_relationship(cid, "user")
-        user = (f"Your current notes: {ident['notes'] or '(none yet)'}\n"
-                f"What you know about {cfg.user_name} so far: {(rel or {}).get('summary') or '(nothing yet)'}\n\n"
-                "Events since you last reflected:\n"
+        known_about = (rel or {}).get("summary") or ""
+        # Her earlier notes are deliberately not shown: a small model copies them back and adds a line,
+        # so they only ever grew. Notes are written fresh; what lasts is kept in the record by code.
+        user = (f"What you already know about {cfg.user_name}: {known_about or '(nothing yet)'}\n\n"
+                "What has happened since you last looked back:\n"
                 + "\n".join(f"[e{e['id']}] {e['type']} <{e['provenance']}>: {e['text'][:300]}" for e in window[-40:])
                 + "\n\nNow answer with the JSON object only.")
         audit: list = []
@@ -675,9 +697,11 @@ class TickEngine:
                              REFLECT_SYSTEM.format(name=char["name"], user=cfg.user_name), user,
                              cid, 1.0, tick_id, audit)
         data = extract_json(text) or _salvage(text)
-        # Asked for four sentences; held to six, or the summaries grow into a second copy of the events.
-        brief = lambda s: " ".join(re.split(r"(?<=[.!?])\s+", str(s).strip())[:6])
-        notes, about = brief(data.get("notes", "")), brief(data.get("about_user", ""))
+        sentences = lambda s: [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", str(s or "")) if p.strip()]
+        notes = " ".join(sentences(data.get("notes"))[:4])   # asked for three
+        raw = data.get("about_user")
+        learned = [str(f) for f in raw] if isinstance(raw, list) else sentences(raw)
+        about = _merge_facts(sentences(known_about), learned, cfg.user_name)
         valid = {e["id"] for e in window}
         cites = []
         for c in data.get("cites", []) if isinstance(data.get("cites"), list) else []:
@@ -689,7 +713,7 @@ class TickEngine:
         # her own doings and the user's words has nothing to guard against, and small models
         # often leave the list out, so there it is recorded when given but not demanded.
         outside = any(e["provenance"] not in ("self", "user", "system") for e in window)
-        why = ("the reply had no notes in it" if not (notes or about)
+        why = ("the reply had no notes in it" if not (notes or learned)
                else "it cited none of the events it was shown" if outside and not cites else "")
         if why:
             # Logged as an observation so the discarded window is retried next time.
@@ -700,8 +724,8 @@ class TickEngine:
         notes = notes or ident["notes"]
         version = self.store.add_identity_version(cid, notes, ident["goals"], cites, "reflection")
         # Only chat events are evidence about the user.
-        if about and any(e["type"] == "chat" for e in window):
-            self.store.upsert_relationship(cid, "user", summary=about[:2000])
+        if about != known_about and any(e["type"] == "chat" for e in window):
+            self.store.upsert_relationship(cid, "user", summary=about)
         # What she said had happened to her becomes part of her record, so she stays consistent with it.
         said = " ".join(e["text"] for e in window if e["type"] == "chat" and e["provenance"] == "self")
         known = [e["text"] for e in self.store.events_of_types(cid, ("life",), 12)]

@@ -324,8 +324,27 @@ class ChatTests(Base):
         self.engine.tick(cid, "timer")
         self.assertEqual(len(self.model.calls) - before, 2)
         prompt = self.model.calls[-1][2]
-        section = prompt.split("## A part of your life you have not written about lately\n")[1]
+        section = prompt.split("A part of your life you have not written about lately: ")[1]
         self.assertNotIn("clockwork", section.splitlines()[0])
+        self.assertIn("Write about this instead: " + section.splitlines()[0], prompt)
+
+    def test_what_she_knows_about_the_user_is_added_to_not_rewritten(self):
+        cid = self.wren()
+        self.engine.chat(cid, "I work at the bait shop in town.")
+        self.store.add_event(cid, "life", "Polished the lens.")
+        self.script(json.dumps({"notes": "Quiet day.", "about_user": ["Rory works at the bait shop in town"]}),
+                    purpose="reflect")
+        self.engine.reflect(cid)
+        self.engine.chat(cid, "I've got next Monday off, I might come out on the ferry.")
+        self.store.add_event(cid, "life", "Bishop was on the slip.")
+        self.script(json.dumps({"notes": "A visit to look forward to.", "about_user": [
+            "Rory works at a bait shop in town.", "Rory has next Monday off and may come out on the ferry.",
+            "I look forward to seeing them."]}), purpose="reflect")
+        self.engine.reflect(cid)
+        self.assertEqual(self.store.get_relationship(cid, "user")["summary"],
+                         "Rory works at the bait shop in town. "
+                         "Rory has next Monday off and may come out on the ferry.")
+        self.assertNotIn("Quiet day.", self.model.calls[-1][2])     # old notes are not shown to be copied
 
 
 class ServerTests(Base):
