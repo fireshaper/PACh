@@ -73,7 +73,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                                  "(* = pinned by you) ==")
                     lines += [f"{'*' if m['pinned'] else ' '} {_local(m['created_at']):%Y-%m-%d}  {m['text']}"
                               for m in held]
-                lines += ["", "In chat: !remember <fact>   !forget <word or phrase>   !memories"]
+                lines += ["", "In chat: !remember <fact>   !forget <word or phrase>   !memories   !reflection"]
                 self._send(200, "\n".join(lines).encode(), "text/plain; charset=utf-8")
             else:
                 self._error(404, "not found")

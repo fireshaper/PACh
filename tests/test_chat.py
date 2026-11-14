@@ -192,6 +192,20 @@ class ChatTests(Base):
         self.script(act("topic_drop", id="t1"), act("topic_add", text=text))
         self.assertEqual(self.engine.tick(cid, "timer").actions, ["topic_drop"])
 
+    def test_user_can_see_the_last_reflection_and_unknown_commands_never_reach_her(self):
+        cid = self.wren()
+        self.assertIn("not looked back", self.engine.chat(cid, "!reflection").reply)
+        self.engine.chat(cid, "I brought one of my homemade pickles.")
+        self.store.add_event(cid, "life", "Polished the lens.")
+        answer = json.dumps({"notes": "Quiet day.", "about_user": [], "cites": []})
+        self.script(answer, purpose="reflect")
+        self.assertTrue(self.engine.reflect(cid))
+        before = len(self.model.calls)
+        self.assertIn(answer, self.engine.chat(cid, "!reflection").reply)
+        self.assertIn("no command !relfection", self.engine.chat(cid, "!relfection").reply)
+        self.assertEqual(len(self.model.calls), before)
+        self.assertFalse(any("!re" in e["text"] for e in self.store.feed(cid)))
+
     def test_topic_she_has_not_had_the_chance_to_raise_cannot_be_dropped(self):
         cid = self.wren()
         self.script(act("topic_add", text="The torn-out pages in the 1911 logbook"))

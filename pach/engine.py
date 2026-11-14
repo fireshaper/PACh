@@ -304,7 +304,7 @@ class TickEngine:
         if answer is not None:
             return TickResult(None, "replied", reply=answer)
         # Earlier commands and their answers stay in the client's transcript; she never sees them.
-        history = [m for m in history if not re.match(r"\s*(!(remember|forget|memories)\b|\(PACh:)", m["content"], re.I)]
+        history = [m for m in history if not re.match(r"\s*(![a-z]+\b|\(PACh:)", m["content"], re.I)]
         if self.remaining(cid, "chat", cfg) <= 0:
             return TickResult(None, "out_of_budget")
         said = history[-1]["content"]
@@ -476,11 +476,21 @@ class TickEngine:
 
     def _command(self, char: dict, said: str) -> str | None:
         """`!remember`, `!forget` and `!memories`: the user tending her memory. Never shown to her."""
-        m = re.match(r"\s*!(remember|forget|memories)\b[\s:]*(.*)", said, re.S | re.I)
+        m = re.match(r"\s*!([a-z]+)\b[\s:]*(.*)", said, re.S | re.I)
         if not m:
             return None
         cid, verb, rest = char["id"], m.group(1).lower(), m.group(2).strip()
         skip = memory.names(char["name"], char["config"].user_name)
+        if verb in ("reflection", "reflections"):
+            # What the model actually answered the last time she looked back, before any of it was filtered.
+            last = self.store.events_of_types(cid, ("reflection",), 1)
+            audit = (last[0]["meta"].get("audit") or [{}]) if last else [{}]
+            raw = str(audit[0].get("response") or "").strip()
+            return ("(PACh: last looked back " + _local(last[0]["ts"]).strftime("%a %d %b, %H:%M")
+                    + ". The model answered:\n" + (raw or "(not recorded)") + ")") if last else \
+                "(PACh: she has not looked back over anything yet.)"
+        if verb not in ("remember", "forget", "memories"):
+            return f"(PACh: no command !{verb}. There are: !remember <fact>, !forget <word>, !memories, !reflection)"
         if verb == "memories":
             held = self.store.memories(cid)
             count = f"{len(held)} lasting {'memory' if len(held) == 1 else 'memories'}"
