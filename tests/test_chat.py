@@ -334,6 +334,12 @@ class ChatTests(Base):
                                {"role": "user", "content": "The cat was sick on the rug."}])
         self.assertIn("called Biscuit and Mo", self.system_prompt())    # recalled on "cat"
         self.assertNotIn("!remember", json.dumps(self.model.calls[-1][2:]))
+        # SillyTavern's Auto-Continue asks for more after a short reply; that is not an error.
+        before = len(self.model.calls)
+        more = self.engine.chat(cid, [{"role": "user", "content": "!memories"},
+                                      {"role": "assistant", "content": "(PACh: Wren holds 1 lasting memories)"},
+                                      {"role": "system", "content": "[Continue your last message]"}])
+        self.assertEqual((more.outcome, more.reply, len(self.model.calls)), ("replied", "", before))
         self.assertIn("forgotten", self.engine.chat(cid, "!forget cats").reply)
         self.assertEqual(self.store.memories(cid), [])
 

@@ -293,8 +293,13 @@ class TickEngine:
         # The client owns the transcript; identity comes from our record, so its system prompt is dropped.
         history = [{"role": m["role"], "content": _content(m)} for m in messages
                    if isinstance(m, dict) and m.get("role") in ("user", "assistant") and _content(m).strip()]
-        if not history or history[-1]["role"] != "user":
-            return TickResult(None, "error", error="the conversation must end with a user message")
+        if not history:
+            return TickResult(None, "error", error="the conversation has no messages")
+        if history[-1]["role"] != "user":
+            # A "continue" request: the client wants more of the reply it already has (SillyTavern
+            # sends one by itself after a short reply when Auto-Continue is on). Replies here are
+            # whole, so there is nothing to add; an error would show up as a failed message.
+            return TickResult(None, "replied", reply="")
         answer = self._command(char, history[-1]["content"])
         if answer is not None:
             return TickResult(None, "replied", reply=answer)
