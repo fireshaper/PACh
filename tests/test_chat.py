@@ -215,6 +215,28 @@ class ChatTests(Base):
                                    "Flynn loves the chips from Brandon's shop."], "Flynn")
         self.assertEqual(out, " ".join(known) + " Flynn loves the chips from Brandon's shop.")
 
+    def test_what_the_user_said_is_kept_as_a_fact_about_them_wherever_the_model_files_it(self):
+        cid = self.wren()
+        self.store.upsert_relationship(cid, "user", summary="Rory works at a bait shop in town.")
+        self.script("That sounds like a delicious lunch. I'm envious of your tuna sandwich and those salt and "
+                    "pepper chips, and your homemade pickles sound wonderful too.", purpose="chat")
+        self.engine.chat(cid, "I brought a tuna sandwich on white bread and some of those amazing chips from "
+                              "Brandon's shop, the salt and pepper ones. Oh and one of my homemade pickles.")
+        self.script(json.dumps({
+            "notes": "I am looking forward to Monday.",
+            "about_user": ["Rory works at a bait shop in town", "Rory seems to get along well at their new job"],
+            "memories": ["I called out a greeting to the grey seal and he responded with a flipper wave",
+                         "I plan to visit the lighthouse on Monday to help Wren with the 1911 logbook mystery",
+                         "I brought a tuna sandwich on white bread, some amazing salt and pepper chips from "
+                         "Brandon's shop, and one of my homemade pickles for lunch"]}), purpose="reflect")
+        self.assertTrue(self.engine.reflect(cid))
+        self.assertNotIn("bait shop", self.model.calls[-1][2])     # what she already knows is not shown
+        self.assertEqual(self.store.get_relationship(cid, "user")["summary"],
+                         "Rory works at a bait shop in town. Rory brought a tuna sandwich on white bread, some "
+                         "amazing salt and pepper chips from Brandon's shop, and one of their homemade pickles "
+                         "for lunch.")
+        self.assertEqual(self.store.memories(cid), [])
+
     def test_topic_she_has_not_had_the_chance_to_raise_cannot_be_dropped(self):
         cid = self.wren()
         self.script(act("topic_add", text="The torn-out pages in the 1911 logbook"))

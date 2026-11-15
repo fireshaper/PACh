@@ -80,15 +80,15 @@ CHAT_NO_ECHO = ("Write only {name}'s next reply, answering {user}'s latest messa
 REFLECT_SYSTEM = """You are {name}, looking back over what has just happened.
 Reply with ONE JSON object and nothing else:
 {{"notes": "<where things stand with you right now, written as "I ...", never as "{name} ...": three sentences at most, in new words>",
-  "about_user": [<things {user} said about themselves in these events that you did not already know: their
-                 plans, work, home, people, likes and dislikes. One short sentence each, starting with
-                 "{user}". [] if nothing new>],
+  "about_user": [<things {user} told you about themselves in these events: what they did, made, ate or like,
+                 their plans, work, home and people. One short sentence each, starting with "{user}".
+                 [] if they said nothing about themselves>],
   "developments": [<new things in your own life that you told {user} about in conversation, one short
                    sentence each; [] if none>],
   "memories": [<facts settled in this conversation that will still matter in a month: how something in your
                world works, or something you and {user} did or arranged together. One sentence each, with the
-               specifics (names, days, times, places). Not moods, not small talk. Most conversations have
-               none: []>],
+               specifics (names, days, times, places), using names and never "I". Not moods, not small talk.
+               Most conversations have none: []>],
   "cites": [<ids of the events that support what you wrote>]}}
 Only state what the listed events support, and only what {user} actually said, not what you guess about them.
 Where two events disagree, the later one is how things stand now. Do not copy sentences from the events."""
@@ -147,6 +147,17 @@ def _merge_facts(known: list[str], learned: list[str], user: str, keep: int = 15
             continue
         facts.append(fact if fact[-1] in ".!?" else fact + ".")
     return " ".join(facts[-keep:])
+
+
+def _as_user(fact: str, user: str) -> str:
+    """Something the user said, written down in their voice ("I brought my pickles"), turned to be about them."""
+    fact = re.sub(r"^\s*I'm\b", f"{user} is", fact)
+    fact = re.sub(r"^\s*I've\b", f"{user} has", fact)
+    fact = re.sub(r"^\s*I\b", user, fact)
+    fact = re.sub(r"^\s*My\b", f"{user}'s", fact)
+    for word, other in (("my", "their"), ("me", "them"), ("I", "they"), ("mine", "theirs"), ("myself", "themself")):
+        fact = re.sub(rf"\b{word}\b", other, fact)
+    return fact
 
 
 def _salvage(text: str) -> dict:
@@ -756,10 +767,10 @@ class TickEngine:
         ident = self.store.identity(cid)
         rel = self.store.get_relationship(cid, "user")
         known_about = (rel or {}).get("summary") or ""
-        # Her earlier notes are deliberately not shown: a small model copies them back and adds a line,
-        # so they only ever grew. Notes are written fresh; what lasts is kept in the record by code.
-        user = (f"What you already know about {cfg.user_name}: {known_about or '(nothing yet)'}\n\n"
-                "What has happened since you last looked back:\n"
+        # Her earlier notes and what she already knows about the user are deliberately not shown: a small
+        # model copies them back as its answer and reports nothing new. Notes are written fresh; what
+        # lasts is kept in the record by code, which also drops anything already known.
+        user = ("What has happened since you last looked back:\n"
                 + "\n".join(f"[e{e['id']}] {e['type']} <{e['provenance']}>: {e['text'][:300]}" for e in window[-40:])
                 + "\n\nNow answer with the JSON object only.")
         audit: list = []
@@ -771,6 +782,21 @@ class TickEngine:
         notes = " ".join(sentences(data.get("notes"))[:4])   # asked for three
         raw = data.get("about_user")
         learned = [str(f) for f in raw] if isinstance(raw, list) else sentences(raw)
+        lasting = [str(f) for f in data["memories"]] if isinstance(data.get("memories"), list) else []
+        # The model files things under the wrong heading and in the wrong voice: what the user said about
+        # themselves turns up under "memories" as "I brought a sandwich". Whose words an item is made of
+        # decides where it goes, and a fact about the user has to be made of what the user said.
+        skip = memory.names(char["name"], cfg.user_name)
+        lines = lambda who: memory.stems(" ".join(
+            e["text"] for e in window if e["type"] == "chat" and e["provenance"] == who), skip)
+        theirs, hers = lines("user"), lines("self")
+        share = lambda s, pool: len(memory.stems(s, skip) & pool) / max(len(memory.stems(s, skip)), 1)
+        first_person = lambda s: bool(re.match(r"(?i)\s*(I|my)\b", s))
+        said_by_user = [f for f in lasting if first_person(f) and share(f, theirs) >= 0.5
+                        and share(f, theirs) > share(f, hers)]
+        lasting = [f for f in lasting if f not in said_by_user]
+        learned = [_as_user(f, cfg.user_name) if first_person(f) else f for f in learned + said_by_user]
+        learned = [f for f in learned if share(f, theirs) >= 0.5]
         about = _merge_facts(sentences(known_about), learned, cfg.user_name)
         valid = {e["id"] for e in window}
         cites = []
@@ -811,12 +837,10 @@ class TickEngine:
         # Lasting facts go into the lorebook she grows herself. Kept strict: two at most, and each
         # has to be made of words that were actually said in the conversation.
         spoken = " ".join(e["text"] for e in window if e["type"] == "chat")
-        skip = memory.names(char["name"], cfg.user_name)
         heard = memory.stems(spoken, skip)
         card_text = cards.card_block(char["seed_card"]) + " " + " ".join(
             e["content"] for e in char["seed_card"].get("lore", []))
-        lasting = data.get("memories") if isinstance(data.get("memories"), list) else []
-        for fact in [str(f) for f in lasting][:2]:
+        for fact in lasting[:2]:
             mine = memory.stems(fact, skip)
             if mine and len(mine & heard) / len(mine) >= 0.6:
                 outcome = memory.save(self.store, cid, fact, skip, card_text)
