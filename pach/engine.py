@@ -67,7 +67,10 @@ Everything below is what you know and what has been going on with you. Draw on i
 person would; do not recite it. Answer what {user} just said. Never repeat an earlier message, yours or theirs.
 About your own life, stay consistent with what is written below.
 Keep it short, like a real exchange of messages: usually two to five sentences. Do not give an update on
-your projects in every reply; mention one only when {user} asks or there is actual news since you last said."""
+your projects in every reply; mention one only when {user} asks or there is actual news since you last said.
+A note in square brackets at the start of {user}'s message, such as [3 hours later], only tells you how long
+it has been. Never write such a note yourself. Your reply is one message, sent now; do not write what
+you would say later."""
 
 CHAT_HONESTY = """If {user} asks what they told you, or refers to something about themselves (their job, home, family,
 plans), check: is it written above or in the conversation? If it is, use it. If it is not, they never told
@@ -247,6 +250,23 @@ def _drop_recycled(text: str, own_earlier: list[str]) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(paragraphs)).strip()
 
 
+_TIME_SKIP = re.compile(r"\[[^\]\n]{0,40}\blater\]", re.I)
+
+
+def _one_moment(text: str) -> str:
+    """Keep only the part of a reply that belongs to now.
+
+    The user's message can carry a "[3 hours later]" note. Models copy it: they finish the reply,
+    write "[12 hours later]" themselves and carry on with a message from a morning that has not
+    happened. A copied note at the very start is dropped; anything from a later one on is cut.
+    """
+    text = text.strip()
+    lead = _TIME_SKIP.match(text)
+    if lead:
+        text = text[lead.end():].lstrip()
+    return _TIME_SKIP.split(text)[0].rstrip()
+
+
 class TickEngine:
     def __init__(self, store: RecordStore, clock: Clock, main_model: ModelBackend,
                  triage_model: ModelBackend, workspace_root: str | Path,
@@ -369,7 +389,9 @@ class TickEngine:
 
         def clean(raw: str) -> str:
             raw = raw.strip()
-            return raw[len(char["name"]) + 1:].strip() if raw.lower().startswith(char["name"].lower() + ":") else raw
+            if raw.lower().startswith(char["name"].lower() + ":"):
+                raw = raw[len(char["name"]) + 1:]
+            return _one_moment(raw)
 
         earlier = opening + [m["content"] for m in window[-6:]]
         own_turns = opening + [m["content"] for m in window if m["role"] == "assistant"]
