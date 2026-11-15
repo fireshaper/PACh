@@ -349,6 +349,30 @@ class ChatTests(Base):
             server.server_close()
         self.assertIn("knows about Rory: Rory works at the bait shop in town.", feed)
 
+    def test_dashboard_page_and_its_data(self):
+        cid = self.wren()
+        self.store.add_event(cid, "life", "Polished the lens.", meta={"audit": "long"})
+        self.store.add_memory(cid, "Rory keeps bees", pinned=True, source="user")
+        self.store.add_topic(cid, "Ask about the bees")
+        server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            with urllib.request.urlopen(base + "/") as resp:
+                self.assertIn("text/html", resp.headers["Content-Type"])
+                self.assertIn("api/state", resp.read().decode())
+            with urllib.request.urlopen(base + "/api/state") as resp:
+                state = json.load(resp)
+        finally:
+            server.shutdown()
+            server.server_close()
+        wren = state["characters"][0]
+        self.assertEqual((wren["name"], wren["user"]), ("Wren", "Rory"))
+        self.assertEqual(wren["events"][-1]["text"], "Polished the lens.")
+        self.assertNotIn("meta", wren["events"][-1])       # audits are large and stay out of the page
+        self.assertEqual([(m["text"], m["pinned"]) for m in wren["memories"]], [("Rory keeps bees", 1)])
+        self.assertEqual([t["text"] for t in wren["topics"]], ["Ask about the bees"])
+
     def test_reflection_reads_a_reply_that_copies_the_question_layout(self):
         cid = self.wren()
         self.engine.chat(cid, "The bait shop was packed today.")

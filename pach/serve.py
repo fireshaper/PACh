@@ -55,6 +55,12 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if path in ("/v1/models", "/models"):
                 self._json(200, {"object": "list", "data": [
                     {"id": c["name"], "object": "model", "owned_by": "pach"} for c in store.list_characters()]})
+            elif path in ("", "/ui"):
+                # Read on every request, so the page can be edited without a restart.
+                self._send(200, Path(__file__).with_name("dashboard.html").read_bytes(), "text/html; charset=utf-8")
+            elif path == "/api/state":
+                self._json(200, {"now": store._now(),
+                                 "characters": [store.overview(c["id"]) for c in store.list_characters()]})
             elif path == "/feed":
                 lines = []
                 for c in store.list_characters():
@@ -190,8 +196,8 @@ def main() -> None:
     threading.Thread(target=run_scheduler, args=(scheduler, stop), daemon=True).start()
     server = make_server(store, engine, args.host, args.port)
     names = ", ".join(c["name"] for c in store.list_characters())
-    print(f"Serving {names} at http://{args.host}:{args.port}/v1  (feed: http://{args.host}:{args.port}/feed, "
-          f"memories: http://{args.host}:{args.port}/memories)")
+    print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
+          f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")
 
     def terminate(*_):   # `docker stop` sends SIGTERM; shut down the same way as Ctrl+C
         raise KeyboardInterrupt

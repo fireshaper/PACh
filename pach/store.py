@@ -523,6 +523,37 @@ class RecordStore:
             (cid,))
         return row["n"]
 
+    # -- the dashboard ---------------------------------------------------
+    def overview(self, cid: int, events: int = 400) -> dict:
+        """Everything the dashboard page shows for one character, as plain JSON-ready values."""
+        char = self.get_character(cid)
+        cfg, card, ident = char["config"], char["seed_card"], self.identity(cid)
+        rel = self.get_relationship(cid, "user") or {}
+        nxt = self._one("SELECT due_at, trigger FROM wakeups WHERE character_id=? AND fired_at IS NULL"
+                        " ORDER BY due_at LIMIT 1", (cid,))
+        rows = self._all("SELECT id, ts, type, text, provenance FROM events WHERE character_id=?"
+                         " ORDER BY id DESC LIMIT ?", (cid, events))
+        pick = lambda row, keys: {k: row[k] for k in keys}
+        return {
+            "id": cid, "name": char["name"], "status": char["status"], "user": cfg.user_name,
+            "created_at": char["created_at"],
+            "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario")},
+                     "lore": [{"keys": e.get("keys") or [], "content": e.get("content") or ""}
+                              for e in card.get("lore", [])]},
+            "identity": pick(ident, ("version", "notes", "goals", "created_at")),
+            "about_user": {"summary": rel.get("summary") or "", "last_contact": rel.get("last_contact")},
+            "budget": {"auto": {"spent": self.spent(cid, "auto"), "cap": cfg.daily_tokens_auto},
+                       "chat": {"spent": self.spent(cid, "chat"), "cap": cfg.daily_tokens_chat},
+                       "messages": {"spent": self.initiated_messages_today(cid), "cap": cfg.daily_message_cap}},
+            "next_wakeup": nxt,
+            "topics": [pick(t, ("id", "text", "why", "offered", "created_at")) for t in self.open_topics(cid)],
+            "commitments": [pick(c, ("id", "text", "to_party", "due_at", "created_at"))
+                            for c in self.open_commitments(cid)],
+            "memories": [pick(m, ("id", "text", "pinned", "source", "created_at")) for m in self.memories(cid)],
+            "events": rows[::-1],
+            "events_total": self._one("SELECT COUNT(*) AS n FROM events WHERE character_id=?", (cid,))["n"],
+        }
+
     # -- feed ------------------------------------------------------------
     def feed(self, cid: int, after_event_id: int = 0) -> list[dict]:
         return self.events_after(cid, after_event_id)

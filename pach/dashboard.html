@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PACh</title>
+<style>
+:root {
+  --bg: #f4f1ea; --panel: #fffdf8; --line: #e2dccf; --ink: #26231d; --soft: #6f695d; --faint: #a39c8e;
+  --accent: hsl(var(--hue, 200) 45% 38%); --tint: hsl(var(--hue, 200) 45% 93%);
+  --good: #3f8f5b; --warn: #b9812a; --bad: #b34a3c; --mine: #e9e4d8;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16171a; --panel: #1f2125; --line: #32353b; --ink: #e8e5de; --soft: #a19c92; --faint: #6f6b64;
+    --accent: hsl(var(--hue, 200) 55% 68%); --tint: hsl(var(--hue, 200) 30% 20%); --mine: #2b2e34;
+    --good: #6cc089; --warn: #dba850; --bad: #e07b6c;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
+button, input { font: inherit; color: inherit; }
+.app { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 100vh; }
+
+/* who */
+.side { border-right: 1px solid var(--line); padding: 20px 12px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+.brand { font: 600 13px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--soft); padding: 0 8px 14px; }
+.who { display: flex; gap: 10px; align-items: center; width: 100%; padding: 9px 8px; border: 0; border-radius: 10px;
+  background: none; text-align: left; cursor: pointer; }
+.who:hover { background: var(--panel); }
+.who.on { background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
+.face { flex: none; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--tint); color: var(--accent); font: 600 16px var(--serif); }
+.who b { display: block; font-weight: 600; }
+.who small { display: block; color: var(--soft); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.who > span:not(.face) { min-width: 0; flex: 1; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
+.dot.paused { background: var(--faint); } .dot.out_of_budget { background: var(--warn); }
+.foot { color: var(--faint); font-size: 12px; padding: 16px 8px 0; }
+.foot.bad { color: var(--bad); }
+
+/* one character */
+.main { padding: 26px 32px 80px; max-width: 980px; width: 100%; }
+.head { display: flex; gap: 16px; align-items: center; }
+.head .face { width: 60px; height: 60px; font-size: 26px; }
+h1 { font: 600 28px/1.1 var(--serif); margin: 0 0 4px; }
+.sub { color: var(--soft); font-size: 13px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 20px 0 6px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.stat label { display: block; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--soft); }
+.stat div { font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.stat small { color: var(--soft); font-weight: 400; }
+.bar { height: 4px; border-radius: 2px; background: var(--line); margin-top: 7px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+.bar i.hot { background: var(--warn); }
+
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-top: 22px; overflow-x: auto; }
+.tab { border: 0; background: none; padding: 9px 14px; cursor: pointer; color: var(--soft); border-bottom: 2px solid transparent;
+  margin-bottom: -1px; white-space: nowrap; }
+.tab.on { color: var(--ink); border-color: var(--accent); font-weight: 600; }
+.tab span { color: var(--faint); font-weight: 400; margin-left: 5px; font-size: 12px; }
+
+.tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 16px 0 6px; }
+.chip { border: 1px solid var(--line); background: none; border-radius: 999px; padding: 4px 12px; cursor: pointer;
+  font-size: 13px; color: var(--soft); }
+.chip.on { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.find { flex: 1; min-width: 120px; border: 1px solid var(--line); background: var(--panel); border-radius: 999px;
+  padding: 5px 14px; outline: none; }
+.find:focus { border-color: var(--accent); }
+
+/* feed */
+.day { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--soft); margin: 26px 0 10px;
+  display: flex; gap: 12px; align-items: center; }
+.day::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.ev { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 10px; margin: 8px 0; }
+.ev time { color: var(--faint); font-size: 12px; padding-top: 4px; font-variant-numeric: tabular-nums; text-align: right; }
+.said { max-width: 640px; width: fit-content; padding: 9px 14px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.said.hers { background: var(--tint); border-top-left-radius: 4px; font-family: var(--serif); font-size: 16px; }
+.said.yours { background: var(--mine); border-top-right-radius: 4px; margin-left: auto; }
+.said label, .life label, .note label { display: block; font: 600 11px var(--sans); letter-spacing: .08em; text-transform: uppercase;
+  color: var(--soft); margin-bottom: 2px; }
+.life { border-left: 3px solid var(--accent); padding: 2px 0 2px 14px; font: 16px/1.55 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; }
+.note { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note.keep { border-color: var(--accent); }
+.act { color: var(--soft); font-size: 13px; overflow-wrap: anywhere; padding-top: 3px; }
+.act code { font: 12px var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px;
+  color: var(--ink); margin-right: 6px; }
+.act .args { display: block; font: 12px var(--mono); color: var(--faint); margin-top: 2px; white-space: pre-wrap; }
+.sys { color: var(--faint); font-size: 13px; font-style: italic; padding-top: 3px; overflow-wrap: anywhere; }
+.more { color: var(--faint); font-size: 13px; text-align: center; margin: 24px 0; }
+
+/* lists */
+h2 { font: 600 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--soft); margin: 28px 0 10px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font: 16px/1.5 var(--serif);
+  overflow-wrap: anywhere; }
+.card.pin { border-color: var(--accent); }
+.card small { display: block; font: 12px var(--sans); color: var(--soft); margin-top: 8px; }
+.card small b { color: var(--accent); }
+.rows { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.row { padding: 11px 16px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.row:first-child { border-top: 0; }
+.row small { display: block; color: var(--soft); font-size: 12px; margin-top: 2px; }
+.prose { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px;
+  font: 16px/1.6 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; }
+.none { color: var(--faint); font-style: italic; padding: 6px 0; }
+.hint { color: var(--soft); font-size: 13px; margin-top: 22px; }
+.hint code { font: 12px var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
+
+@media (max-width: 760px) {
+  .app { display: block; }
+  .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 12px;
+    display: flex; gap: 6px; overflow-x: auto; align-items: center; }
+  .brand, .foot { display: none; }
+  .who { width: auto; flex: none; padding: 6px 12px 6px 6px; }
+  .who small { display: none; }
+  .main { padding: 18px 16px 60px; }
+  .ev { grid-template-columns: 38px minmax(0, 1fr); gap: 8px; }
+  h1 { font-size: 24px; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <nav class="side" id="side"></nav>
+  <main class="main" id="main"><p class="none">Loading…</p></main>
+</div>
+<script>
+'use strict';
+const REFRESH_MS = 15000;
+let state = null, lastBody = '', failed = false;
+let sel = null, tab = 'feed', kind = 'all', query = '';
+let newestFirst = true;
+try { newestFirst = localStorage.getItem('pach.order') !== 'old'; } catch {}
+
+/** Build an element. Text always goes in as text, never as markup. */
+function el(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === 'class') node.className = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) node.append(kid);
+  return node;
+}
+
+const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+const hue = (name) => [...name].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 360, 7);
+const pad = (n) => String(n).padStart(2, '0');
+const clock = (iso) => { const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const dayKey = (iso) => new Date(iso).toDateString();
+const num = (n) => Number(n).toLocaleString();
+const sentences = (text) => text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+
+function dayName(iso) {
+  const d = new Date(iso), today = new Date();
+  const days = Math.round((new Date(today.toDateString()) - new Date(d.toDateString())) / 864e5);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long',
+    year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
+}
+
+function span(ms) {
+  const m = Math.round(Math.abs(ms) / 60000);
+  if (m < 1) return 'under a minute';
+  if (m < 60) return `${m} min`;
+  if (m < 60 * 36) return `${Math.round(m / 60)} h`;
+  return `${Math.round(m / 1440)} days`;
+}
+const ago = (iso) => (iso ? `${span(Date.now() - new Date(iso))} ago` : 'never');
+function until(iso) {
+  const ms = new Date(iso) - Date.now();
+  return ms <= 0 ? 'due now' : `in ${span(ms)}`;
+}
+
+const current = () => state.characters.find((c) => slug(c.name) === sel) || state.characters[0];
+
+/** What kind of feed line an event is, for the filter and for how it is drawn. */
+function kindOf(e) {
+  if (e.type === 'chat') return 'chat';
+  if (e.type === 'life') return 'life';
+  if (e.type === 'action') return 'action';
+  if (e.type === 'reflection' || e.text.startsWith('Will remember:')) return 'mind';
+  return 'system';
+}
+const KINDS = [['all', 'Everything'], ['chat', 'Conversation'], ['life', 'Own life'], ['mind', 'Reflection'],
+  ['action', 'Actions'], ['system', 'System']];
+
+function face(c) { return el('span', { class: 'face' }, c.name.slice(0, 1).toUpperCase()); }
+
+function drawSide() {
+  const side = document.getElementById('side');
+  const me = current();
+  side.replaceChildren(
+    el('div', { class: 'brand' }, 'PACh'),
+    ...state.characters.map((c) => {
+      const last = c.events[c.events.length - 1];
+      return el('button', { class: `who${c === me ? ' on' : ''}`, style: `--hue:${hue(c.name)}`,
+        onclick: () => { location.hash = `${slug(c.name)}/${tab}`; } },
+        face(c),
+        el('span', {}, el('b', {}, c.name), el('small', {}, last ? `${ago(last.ts)} · ${last.text}` : 'nothing yet')),
+        el('i', { class: `dot ${c.status}`, title: c.status.replace(/_/g, ' ') }));
+    }),
+    el('div', { class: `foot${failed ? ' bad' : ''}` },
+      failed ? 'PACh is not answering. Trying again…' : `Updated ${clock(new Date().toISOString())}`));
+}
+
+function stat(label, value, note, share) {
+  return el('div', { class: 'stat' }, el('label', {}, label),
+    el('div', {}, value, note ? el('small', {}, ` ${note}`) : null),
+    share === undefined ? null
+      : el('div', { class: 'bar' }, el('i', { class: share > 0.85 ? 'hot' : '', style: `width:${Math.min(100, share * 100)}%` })));
+}
+
+function drawHead(c) {
+  const b = c.budget, w = c.next_wakeup;
+  const share = (x) => (x.cap ? x.spent / x.cap : 0);
+  const status = { active: 'Awake on schedule', paused: 'Paused', out_of_budget: 'Out of budget until the reset' }[c.status] || c.status;
+  return [
+    el('div', { class: 'head' }, face(c),
+      el('div', {}, el('h1', {}, c.name),
+        el('div', { class: 'sub' }, `${status} · with you since ${new Date(c.created_at).toLocaleDateString(undefined,
+          { day: 'numeric', month: 'long', year: 'numeric' })} · ${num(c.events_total)} events on record`))),
+    el('div', { class: 'stats' },
+      stat('Next wake-up', w ? until(w.due_at) : 'none set', w ? `${clock(w.due_at)}, ${w.trigger}` : ''),
+      stat('Last spoke with you', ago(c.about_user.last_contact)),
+      stat('Own time today', `${Math.round(share(b.auto) * 100)}%`, `${num(b.auto.spent)} tokens`, share(b.auto)),
+      stat('Chat today', `${Math.round(share(b.chat) * 100)}%`, `${num(b.chat.spent)} tokens`, share(b.chat)),
+      stat('Messages started', `${b.messages.spent} of ${b.messages.cap}`, 'today', share(b.messages))),
+  ];
+}
+
+function drawTabs(c) {
+  const tabs = [['feed', 'Feed', c.events.length], ['memories', 'Memories', c.memories.length],
+    ['mind', `On ${c.name}'s mind`, c.topics.length + c.commitments.length], ['card', 'Card', null]];
+  return el('div', { class: 'tabs' }, tabs.map(([id, label, n]) =>
+    el('button', { class: `tab${tab === id ? ' on' : ''}`, onclick: () => { location.hash = `${slug(c.name)}/${id}`; } },
+      label, n === null ? null : el('span', {}, String(n)))));
+}
+
+function drawTools() {
+  const box = el('div', { class: 'tools', id: 'tools' });
+  if (tab === 'feed') {
+    box.append(...KINDS.map(([id, label]) => el('button', { class: `chip${kind === id ? ' on' : ''}`,
+      onclick: () => { kind = id; drawMain(); } }, label)));
+  }
+  if (tab === 'feed' || tab === 'memories') {
+    box.append(el('input', { class: 'find', id: 'find', type: 'search', value: query,
+      placeholder: tab === 'feed' ? 'Find in the feed' : 'Find in the memories',
+      oninput: (ev) => { query = ev.target.value; drawBody(); } }));
+  }
+  if (tab === 'feed') {
+    box.append(el('button', { class: 'chip', title: 'Change the order',
+      onclick: () => { newestFirst = !newestFirst; try { localStorage.setItem('pach.order', newestFirst ? 'new' : 'old'); } catch {} drawMain(); } },
+      newestFirst ? 'Newest first' : 'Oldest first'));
+  }
+  return box;
+}
+
+function drawEvent(e, c) {
+  const k = kindOf(e);
+  let body;
+  if (k === 'chat') {
+    const yours = e.provenance === 'user';
+    const text = e.text.replace(/^[^:\n]{1,40}:\s?/, '');
+    body = el('div', { class: `said ${yours ? 'yours' : 'hers'}` }, el('label', {}, yours ? c.user : c.name), text);
+  } else if (k === 'life') {
+    body = el('div', { class: 'life' }, e.text);
+  } else if (k === 'mind') {
+    const keep = e.text.startsWith('Will remember:');
+    body = el('div', { class: `note${keep ? ' keep' : ''}` },
+      el('label', {}, keep ? 'Will remember' : 'Looked back over things'),
+      e.text.replace(/^Will remember:\s*/, '').replace(/^Updated self-notes \(v\d+\):\s*/, ''));
+  } else if (k === 'action') {
+    const m = /^(\w+)\(([\s\S]*)\) because ([\s\S]*)$/.exec(e.text);
+    if (!m) body = el('div', { class: 'act' }, e.text);
+    else {
+      let args = m[2];
+      try {
+        const parsed = JSON.parse(m[2]);
+        args = Object.entries(parsed).map(([key, v]) => `${key}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
+      } catch {}
+      body = el('div', { class: 'act' }, el('code', {}, m[1].replace(/_/g, ' ')), m[3],
+        args && args !== '{}' ? el('span', { class: 'args' }, args) : null);
+    }
+  } else {
+    body = el('div', { class: 'sys' }, e.text);
+  }
+  return el('div', { class: 'ev' }, el('time', { title: new Date(e.ts).toLocaleString() }, clock(e.ts)), body);
+}
+
+function drawFeed(c) {
+  const q = query.trim().toLowerCase();
+  let events = c.events.filter((e) => (kind === 'all' || kindOf(e) === kind) && (!q || e.text.toLowerCase().includes(q)));
+  if (!events.length) return [el('p', { class: 'none' }, q || kind !== 'all' ? 'Nothing matches.' : 'Nothing has happened yet.')];
+  // Days run in the chosen order; inside a day the lines do too.
+  if (newestFirst) events = events.slice().reverse();
+  const out = [];
+  let day = null;
+  for (const e of events) {
+    if (dayKey(e.ts) !== day) { day = dayKey(e.ts); out.push(el('div', { class: 'day' }, dayName(e.ts))); }
+    out.push(drawEvent(e, c));
+  }
+  if (c.events_total > c.events.length) {
+    out.push(el('p', { class: 'more' }, `Showing the latest ${num(c.events.length)} of ${num(c.events_total)} events.`));
+  }
+  return out;
+}
+
+function drawMemories(c) {
+  const q = query.trim().toLowerCase();
+  const held = c.memories.filter((m) => !q || m.text.toLowerCase().includes(q)).slice().reverse();
+  const out = [];
+  if (!held.length) out.push(el('p', { class: 'none' }, q ? 'Nothing matches.' : `${c.name} holds no lasting memories yet.`));
+  else {
+    out.push(el('div', { class: 'cards' }, held.map((m) => el('div', { class: `card${m.pinned ? ' pin' : ''}` }, m.text,
+      el('small', {}, m.pinned ? el('b', {}, 'Pinned by you · ') : null,
+        new Date(m.created_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }))))));
+  }
+  out.push(el('p', { class: 'hint' }, 'To change these, type in the chat: ',
+    el('code', {}, '!remember <fact>'), ' ', el('code', {}, '!forget <word or phrase>')));
+  return out;
+}
+
+function rows(items, empty) {
+  return items.length ? el('div', { class: 'rows' }, items) : el('p', { class: 'none' }, empty);
+}
+
+function drawMind(c) {
+  const known = sentences(c.about_user.summary);
+  return [
+    el('h2', {}, `Wants to bring up with ${c.user}`),
+    rows(c.topics.map((t) => el('div', { class: 'row' }, t.text,
+      el('small', {}, [t.why ? `Because ${t.why}` : null, `added ${ago(t.created_at)}`,
+        t.offered ? `offered in ${t.offered} repl${t.offered === 1 ? 'y' : 'ies'}` : 'not offered yet']
+        .filter(Boolean).join(' · ')))), 'Nothing waiting.'),
+    el('h2', {}, 'Means to do'),
+    rows(c.commitments.map((k) => el('div', { class: 'row' }, k.text,
+      el('small', {}, [k.to_party && k.to_party !== 'self' ? `owed to ${k.to_party}` : null,
+        k.due_at ? `due ${until(k.due_at)} (${new Date(k.due_at).toLocaleString(undefined,
+          { weekday: 'short', hour: '2-digit', minute: '2-digit' })})` : 'no due time', `made ${ago(k.created_at)}`]
+        .filter(Boolean).join(' · ')))), 'No open commitments.'),
+    el('h2', {}, `Knows about ${c.user}`),
+    rows(known.map((s) => el('div', { class: 'row' }, s)), 'Nothing saved yet.'),
+    el('h2', {}, `${c.name}'s own notes${c.identity.version > 1 ? ` (version ${c.identity.version}, ${ago(c.identity.created_at)})` : ''}`),
+    c.identity.notes ? el('div', { class: 'prose' }, c.identity.notes) : el('p', { class: 'none' }, 'None written yet.'),
+    c.identity.goals.length ? el('h2', {}, 'Goals') : null,
+    c.identity.goals.length ? rows(c.identity.goals.map((g) => el('div', { class: 'row' }, g)), '') : null,
+  ];
+}
+
+function drawCard(c) {
+  const part = (title, text) => (text ? [el('h2', {}, title), el('div', { class: 'prose' }, text)] : []);
+  return [
+    ...part('Description', c.card.description), ...part('Personality', c.card.personality), ...part('Scenario', c.card.scenario),
+    el('h2', {}, `Lorebook (${c.card.lore.length})`),
+    rows(c.card.lore.map((e) => el('div', { class: 'row' }, e.content,
+      e.keys.length ? el('small', {}, `Comes up with: ${e.keys.join(', ')}`) : el('small', {}, 'Always in view'))), 'The card has no lorebook.'),
+    el('p', { class: 'hint' }, `The card is what ${c.name} started from. It is never rewritten; what changes is on the other tabs.`),
+  ];
+}
+
+function drawBody() {
+  const c = current();
+  const parts = { feed: drawFeed, memories: drawMemories, mind: drawMind, card: drawCard }[tab](c);
+  document.getElementById('body').replaceChildren(...parts.flat().filter(Boolean));
+}
+
+function drawMain() {
+  const c = current();
+  document.documentElement.style.setProperty('--hue', hue(c.name));
+  document.title = `${c.name} · PACh`;
+  const typing = document.activeElement && document.activeElement.id === 'find';
+  const main = document.getElementById('main');
+  main.replaceChildren(...drawHead(c), drawTabs(c), drawTools(), el('div', { id: 'body' }));
+  drawBody();
+  if (typing) {
+    const find = document.getElementById('find');
+    if (find) { find.focus(); find.setSelectionRange(find.value.length, find.value.length); }
+  }
+}
+
+function draw() {
+  if (!state) return;
+  if (!state.characters.length) {
+    document.getElementById('main').replaceChildren(el('p', { class: 'none' }, 'PACh has no characters yet.'));
+    return;
+  }
+  drawSide();
+  drawMain();
+}
+
+function readHash() {
+  const [who, what] = location.hash.replace(/^#/, '').split('/');
+  const before = `${sel}/${tab}`;
+  sel = who || sel;
+  tab = ['feed', 'memories', 'mind', 'card'].includes(what) ? what : 'feed';
+  if (`${sel}/${tab}` !== before) query = '';
+}
+
+async function refresh() {
+  try {
+    const response = await fetch('api/state', { cache: 'no-store' });
+    if (!response.ok) throw new Error(response.status);
+    const body = await response.text();
+    failed = false;
+    const same = body.replace(/"now": ?"[^"]*"/, '');     // the time alone is no reason to redraw
+    if (same !== lastBody) {
+      lastBody = same;
+      state = JSON.parse(body);
+      const y = window.scrollY;
+      draw();
+      window.scrollTo(0, y);
+      return;
+    }
+  } catch { failed = true; }
+  if (state && state.characters.length) drawSide();     // keeps "x min ago" moving
+}
+
+window.addEventListener('hashchange', () => { readHash(); draw(); window.scrollTo(0, 0); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
+readHash();
+refresh();
+setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, REFRESH_MS);
+</script>
+</body>
+</html>
