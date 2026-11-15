@@ -89,6 +89,9 @@ Reply with ONE JSON object and nothing else:
                world works, or something you and {user} did or arranged together. One sentence each, with the
                specifics (names, days, times, places), using names and never "I". Not moods, not small talk.
                Most conversations have none: []>],
+  "changed": [<at most one thing in your own life that these events changed for good: something you finished,
+              opened, broke, received, decided or found out, with what it was. One or two sentences. Not
+              routine, not weather, not a plan, a hope or something you wonder about. Usually none: []>],
   "cites": [<ids of the events that support what you wrote>]}}
 Only state what the listed events support, and only what {user} actually said, not what you guess about them.
 Where two events disagree, the later one is how things stand now. Do not copy sentences from the events."""
@@ -845,6 +848,19 @@ class TickEngine:
             if mine and len(mine & heard) / len(mine) >= 0.6:
                 outcome = memory.save(self.store, cid, fact, skip, card_text)
                 if outcome in ("saved", "replaced"):
+                    self.store.add_event(cid, "observation", f"Will remember: {' '.join(fact.split())}", tick_id,
+                                         importance=0.5, provenance="system")
+        # Her own life moves on too, and the card never does: once she has opened the letter, the note
+        # saying so scrolls out of view and the card's unopened letter is all that is left. One lasting
+        # change per look-back is kept, and only if her own notes from this stretch say it happened.
+        # Not checked against the card: a change is usually about something the card describes.
+        lived = memory.stems(" ".join(e["text"] for e in window if e["type"] == "life"), skip)
+        changed = [str(c) for c in data["changed"]] if isinstance(data.get("changed"), list) else []
+        for fact in changed[:1]:
+            mine = memory.stems(fact, skip)
+            wish = re.search(r"(?i)\b(wonder\w*|plan\w*|hop(e|es|ing)|looking forward|need to|want to|might|perhaps)\b", fact)
+            if len(mine) >= 4 and not wish and len(mine & lived) / len(mine) >= 0.6:
+                if memory.save(self.store, cid, fact, skip) in ("saved", "replaced"):
                     self.store.add_event(cid, "observation", f"Will remember: {' '.join(fact.split())}", tick_id,
                                          importance=0.5, provenance="system")
         self.store.add_event(cid, "reflection", f"Updated self-notes (v{version}): {notes}", tick_id,

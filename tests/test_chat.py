@@ -237,6 +237,31 @@ class ChatTests(Base):
                          "for lunch.")
         self.assertEqual(self.store.memories(cid), [])
 
+    def test_a_lasting_change_in_her_own_life_is_remembered_after_the_note_has_scrolled_away(self):
+        cid = self.wren()
+        self.store.add_event(cid, "life", "I finally opened the letter from my brother Callum. He writes that he "
+                                          "has been unwell and regrets how we left things at the funeral.")
+        self.store.add_event(cid, "life", "Walked the island at ebb tide and watched the gulls.")
+        self.script(json.dumps({"notes": "I have read it at last.", "changed": [
+            "I opened Callum's letter. He is unwell and regrets how we left things at the funeral.",
+            "I walked the island."]}), purpose="reflect")
+        self.assertTrue(self.engine.reflect(cid))
+        self.assertEqual([m["text"] for m in self.store.memories(cid)],
+                         ["I opened Callum's letter. He is unwell and regrets how we left things at the funeral."])
+        self.assertTrue(any(e["text"].startswith("Will remember: I opened") for e in self.store.feed(cid)))
+        for i in range(8):   # a week of other notes pushes the letter out of view
+            self.store.add_event(cid, "life", f"Trimmed wick number {i} and logged the barometer.")
+        self.engine.chat(cid, "Did you ever hear from Callum?")
+        self.assertIn("- I opened Callum's letter. He is unwell", self.system_prompt())
+        # A hope or a plan is not a change, and neither is something her notes do not say happened.
+        for claim in ("I hope to finish the clockwork gear restoration before winter storms arrive.",
+                      "I found a hidden compartment with gold coins under the lantern room floor."):
+            self.store.add_event(cid, "life", "Spent the afternoon on the clockwork gear restoration.")
+            self.store.add_event(cid, "life", "Cleaned the lantern room floor and windows.")
+            self.script(json.dumps({"notes": "Busy.", "changed": [claim]}), purpose="reflect")
+            self.engine.reflect(cid)
+        self.assertEqual(len(self.store.memories(cid)), 1)
+
     def test_topic_she_has_not_had_the_chance_to_raise_cannot_be_dropped(self):
         cid = self.wren()
         self.script(act("topic_add", text="The torn-out pages in the 1911 logbook"))
