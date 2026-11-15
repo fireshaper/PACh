@@ -206,6 +206,15 @@ class ChatTests(Base):
         self.assertEqual(len(self.model.calls), before)
         self.assertFalse(any("!re" in e["text"] for e in self.store.feed(cid)))
 
+    def test_fact_about_the_user_already_known_in_other_words_is_not_added_again(self):
+        from pach.engine import _merge_facts
+        known = ["Flynn works at a bait shop in town and enjoys fishing.",
+                 "They don't make much money, but they seem to enjoy the work.",
+                 "Flynn seems to get along well at their new job."]
+        out = _merge_facts(known, ["Flynn doesn't make much money.", "Flynn seems to enjoy their new job.",
+                                   "Flynn loves the chips from Brandon's shop."], "Flynn")
+        self.assertEqual(out, " ".join(known) + " Flynn loves the chips from Brandon's shop.")
+
     def test_topic_she_has_not_had_the_chance_to_raise_cannot_be_dropped(self):
         cid = self.wren()
         self.script(act("topic_add", text="The torn-out pages in the 1911 logbook"))

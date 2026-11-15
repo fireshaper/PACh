@@ -79,7 +79,7 @@ CHAT_NO_ECHO = ("Write only {name}'s next reply, answering {user}'s latest messa
 
 REFLECT_SYSTEM = """You are {name}, looking back over what has just happened.
 Reply with ONE JSON object and nothing else:
-{{"notes": "<where things stand with you right now, in your own voice: three sentences at most, in new words>",
+{{"notes": "<where things stand with you right now, written as "I ...", never as "{name} ...": three sentences at most, in new words>",
   "about_user": [<things {user} said about themselves in these events that you did not already know: their
                  plans, work, home, people, likes and dislikes. One short sentence each, starting with
                  "{user}". [] if nothing new>],
@@ -132,12 +132,18 @@ def _merge_facts(known: list[str], learned: list[str], user: str, keep: int = 15
     """
     about_her = lambda s: bool(re.match(r"(?i)I(\s|')", s))        # "I look forward to it" is not about them
     facts = [k for k in known if not about_her(k)]
+    # Compared by word stems, without the name and without "doesn't"/"don't": "Flynn doesn't make much
+    # money" is "They don't make much money" again.
+    skip = memory.names(user)
+    core = lambda s: {w for w in memory.stems(s, skip) if "'" not in w}
     for fact in learned:
         fact = " ".join(fact.split()).strip(" -*")
-        mine = _words(fact)
-        if len(mine) < 2 or about_her(fact):
+        mine = core(fact)
+        if len(_words(fact)) < 2 or not mine or about_her(fact):
             continue
-        if any(len(mine & _words(k)) / len(mine) >= 0.7 for k in facts):
+        # Already said in one sentence, or pieced together from several.
+        if any(len(mine & core(k)) / len(mine) >= 0.7 for k in facts) or \
+                len(mine & core(" ".join(facts))) / len(mine) >= 0.85:
             continue
         facts.append(fact if fact[-1] in ".!?" else fact + ".")
     return " ".join(facts[-keep:])
