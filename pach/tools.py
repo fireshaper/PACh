@@ -156,6 +156,12 @@ def note_event(ctx: ToolContext, args: dict) -> str:
     if any(_contained(text, e["text"], 0.4) or _same_subject(text, e["text"]) for e in recent):
         raise ToolError("you already noted this, in nearly the same words; note something that has "
                         "actually happened since, about a different part of your life, or sleep")
+    # Reworded further, the same subject still comes round every few hours (the tomato plant thriving,
+    # then twice as tall, then drooping). A lower bar for the notes just before this one.
+    mine = _words(text)
+    if len(mine) >= 6 and any(len(mine & _words(e["text"])) / len(mine) >= 0.4 for e in recent[-6:]):
+        raise ToolError("you wrote about this only a little while ago; note something from a different "
+                        "part of your life, or sleep")
     # After a conversation a small model "notes" what it just said in it. That is not a new event.
     said = [e["text"] for e in ctx.store.events_of_types(ctx.character_id, ("chat",), 6) if e["provenance"] == "self"]
     if any(_contained(text, s, 0.4) or _same_subject(text, s) for s in said):

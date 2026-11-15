@@ -135,6 +135,61 @@ class ChatTests(Base):
         self.assertIn("[2 hours later] Checking in before bed.", messages)
         self.assertNotIn("Things you remember", system)   # nothing older than the transcript yet
 
+    def test_yesterdays_conversation_is_shown_as_finished_not_as_turns_to_answer(self):
+        cid = self.wren()
+        history = [{"role": "user", "content": "What cards do you have out there?"}]
+        self.script("The old deck with the ships on the backs, same as ever.", purpose="chat")
+        history.append({"role": "assistant", "content": self.engine.chat(cid, history).reply})
+        history.append({"role": "user", "content": "Seen any seals lately?"})
+        self.script("Bishop was on the slip at dawn, scarred muzzle and all.", purpose="chat")
+        history.append({"role": "assistant", "content": self.engine.chat(cid, history).reply})
+        self.clock.advance(timedelta(hours=16))
+        history.append({"role": "user", "content": "Sorry for the silence, I was cleaning all day."})
+        self.script("Cleaning. The old deck with the ships on the backs, same as ever. Mind the dust.", purpose="chat")
+        reply = self.engine.chat(cid, history).reply
+        _, system, messages = self.model.calls[-1]
+        self.assertEqual(json.loads(messages), [
+            {"role": "user", "content": "[16 hours later] Sorry for the silence, I was cleaning all day."}])
+        last = system.split("## Your last conversation with Rory, which ended 16 hours ago")[1].split("## Now")[0]
+        self.assertIn("Rory: What cards do you have out there?", last)
+        self.assertIn("Wren: Bishop was on the slip at dawn", last)
+        self.assertIn("Do not answer any of it again", last)
+        self.assertEqual(reply, "Cleaning. Mind the dust.")          # what she said yesterday is not said again
+        # The next message is part of today's conversation; yesterday's stays finished.
+        history += [{"role": "assistant", "content": reply}, {"role": "user", "content": "Dust everywhere."}]
+        self.engine.chat(cid, history)
+        _, system, messages = self.model.calls[-1]
+        self.assertIn("Sorry for the silence", messages)
+        self.assertNotIn("What cards", messages)
+        self.assertIn("Rory: What cards do you have out there?", system)
+
+    def test_a_message_she_sent_meanwhile_belongs_to_the_conversation_now(self):
+        cid = self.wren()
+        history = [{"role": "user", "content": "Night, Wren."}]
+        history.append({"role": "assistant", "content": self.engine.chat(cid, history).reply or "Night."})
+        self.clock.advance(timedelta(hours=9))
+        self.store.add_message(cid, "out", "initiated", "The letter was from Callum.")
+        history += [{"role": "assistant", "content": "The letter was from Callum."},
+                    {"role": "user", "content": "What did he say?"}]
+        self.engine.chat(cid, history)
+        system = self.model.calls[-1][1]
+        self.assertIn('Just before this, you said to Rory:\n"The letter was from Callum."', system)
+        self.assertNotIn("Callum", system.split("## Your last conversation")[1].split("## Now")[0])
+
+    def test_life_notes_do_not_keep_returning_to_one_subject(self):
+        cid = self.wren()
+        notes = ["I spent the afternoon tending to my tomato plant. I fertilized the soil and adjusted the lamp to "
+                 "give it more light. Several new leaves are sprouting and I hope to see fruit soon.",
+                 "Tam brought the mail boat in late and the paraffin was the wrong grade again.",
+                 "I checked on my tomato plant this afternoon. The leaves were droopy and the soil dry, so I watered "
+                 "it and moved the lamp closer to give it more light. Still hoping for fruit soon."]
+        for note in notes:
+            self.script(act("note_event", text=note))
+            self.engine.tick(cid, "timer")
+        life = [e["text"] for e in self.store.feed(cid) if e["type"] == "life"]
+        self.assertEqual(len(life), 2)
+        self.assertIn("paraffin", life[1])
+
     def test_repeat_then_continue_keeps_only_the_new_part(self):
         cid = self.wren()
         before = "The clockwork was a mistake. I took it apart and now it will not go back together."

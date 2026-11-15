@@ -369,9 +369,16 @@ class TickEngine:
 
         topics = self.store.open_topics(cid)[-2:]
         unseen = self.store.take_undelivered_initiated(cid)
-        system = self._chat_system(char, history, topics, unseen, gap)
+        # The client sends its whole transcript, yesterday's conversation included. Given all of it as
+        # turns, a small model answers yesterday's questions again alongside today's. Only the
+        # conversation going on now is sent as turns; the one before it is shown as finished.
+        start, since = self._this_conversation(cid, history)
+        before = _tidy(history[:start])[-12:]
+        while before and sum(len(m["content"]) for m in before) > 5000:
+            before.pop(0)
+        system = self._chat_system(char, history, topics, unseen, gap, (before, since) if before else None)
         window, size = [], 0
-        for m in reversed(history):           # most recent messages that fit
+        for m in reversed(history[start:]):   # most recent messages that fit
             size += len(m["content"])
             if window and size > 12_000:
                 break
@@ -399,7 +406,7 @@ class TickEngine:
             return _one_moment(raw)
 
         earlier = opening + [m["content"] for m in window[-6:]]
-        own_turns = opening + [m["content"] for m in window if m["role"] == "assistant"]
+        own_turns = opening + [m["content"] for m in before + window if m["role"] == "assistant"]
 
         def without_repeat(candidate: str) -> str:
             """Drop an earlier message repeated at the start; what follows it is usually the real reply."""
@@ -455,8 +462,38 @@ class TickEngine:
                               "responses": attempts, "tokens": tokens}])
         return TickResult(tick_id, "replied", tokens, reply=text)
 
+    def _this_conversation(self, cid: int, history: list[dict]) -> tuple[int, float]:
+        """Where the conversation going on now starts in the client's transcript, and how many seconds
+        ago the one before it ended. (0, 0) when the transcript is all one conversation.
+
+        The transcript carries no times; the record does. The user's messages since the last long
+        silence are counted there, and that many are counted back from the end of the transcript.
+        """
+        chats = self.store.events_of_types(cid, ("chat",), 80)
+        turns = 0
+        for i in range(len(chats) - 1, 0, -1):
+            turns += chats[i]["provenance"] == "user"
+            # Three hours: a break for dinner is still the same conversation.
+            if (parse(chats[i]["ts"]) - parse(chats[i - 1]["ts"])).total_seconds() > 3 * 3600:
+                ended = chats[i - 1]["ts"]
+                break
+        else:
+            return 0, 0
+        start = len(history)
+        while turns and start:
+            start -= 1
+            turns -= history[start]["role"] == "user"
+        if turns:
+            return 0, 0                       # the transcript is shorter than the record: a new chat
+        # A message she sent on her own in between is what the user is now answering: it belongs to now.
+        squash = lambda s: " ".join(s.split())
+        sent = {squash(m["text"]) for m in self.store.outbox(cid) if m["kind"] == "initiated" and m["ts"] > ended}
+        while start and history[start - 1]["role"] == "assistant" and squash(history[start - 1]["content"]) in sent:
+            start -= 1
+        return start, (self.clock.now() - parse(ended)).total_seconds()
+
     def _chat_system(self, char: dict, history: list[dict], topics: list[dict], unseen: list[dict],
-                     gap: float | None) -> str:
+                     gap: float | None, before: tuple[list[dict], float] | None = None) -> str:
         cid, cfg, card = char["id"], char["config"], char["seed_card"]
         name, user = char["name"], cfg.user_name
         ident = self.store.identity(cid)
@@ -473,6 +510,12 @@ class TickEngine:
         parts += [f"## Everything you know about {user} beyond this conversation",
                   (rel["summary"] if rel and rel["summary"] else "Nothing yet.")
                   + f" That is all of it. Anything else about {user} is something you have not been told."]
+        if before:
+            parts += [f"## Your last conversation with {user}, which ended {_ago(before[1])} ago",
+                      "\n".join(f"{name if m['role'] == 'assistant' else user}: {m['content']}" for m in before[0]),
+                      "That conversation is over. Everything in it was asked and answered then. Do not answer "
+                      "any of it again and do not say again what you said in it. It is here so that what you "
+                      "say now agrees with it."]
         parts += ["## Now", _local(self.clock.now()).strftime("%A %d %B %Y, %H:%M")
                   + (f". You last spoke with {user} {_ago(gap)} ago." if gap and gap > 1800 else "")]
         life = self.store.events_of_types(cid, ("life",), 6)
@@ -874,6 +917,10 @@ class TickEngine:
         developments = data.get("developments") if isinstance(data.get("developments"), list) else []
         told = _words(said)
         for d in [str(d).strip() for d in developments][:3]:
+            # "I told Flynn I have the old deck" is the telling; the fact is "I have the old deck".
+            d = re.sub(rf"(?i)^I (?:told|said to|mentioned to|explained to) (?:{re.escape(cfg.user_name)}|them|him|her)"
+                       r"(?: that)?,? (?=\S)", "", d)
+            d = d[:1].upper() + d[1:]
             mine = _words(d)
             # Only what she actually said in conversation counts; models also offer her old notes back.
             if (len(d) >= 15 and mine and len(mine & told) / len(mine) >= 0.5
@@ -902,7 +949,9 @@ class TickEngine:
         for fact in changed[:1]:
             mine = memory.stems(fact, skip)
             wish = re.search(r"(?i)\b(wonder\w*|plan\w*|hop(e|es|ing)|looking forward|need to|want to|might|perhaps)\b", fact)
-            if len(mine) >= 4 and not wish and len(mine & lived) / len(mine) >= 0.6:
+            # Made only of the card's own words, it is her background said again, not a change to it.
+            old = len(mine & memory.stems(card_text, skip)) / len(mine) >= 0.8 if mine else True
+            if len(mine) >= 4 and not wish and not old and len(mine & lived) / len(mine) >= 0.6:
                 if memory.save(self.store, cid, fact, skip) in ("saved", "replaced"):
                     self.store.add_event(cid, "observation", f"Will remember: {' '.join(fact.split())}", tick_id,
                                          importance=0.5, provenance="system")
