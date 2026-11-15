@@ -298,6 +298,14 @@ class TickEngine:
         """Reply to the user. `messages` is the conversation so far, ending with their message."""
         if isinstance(messages, str):
             messages = [{"role": "user", "content": messages}]
+        # Commands never reach the model, so they neither wait for a running wake-up nor interrupt it.
+        # The SillyTavern extension sends `!pending` every minute.
+        spoken = [m for m in messages if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+                  and _content(m).strip()]
+        if spoken and spoken[-1]["role"] == "user":
+            answer = self._command(self.store.get_character(character_id), _content(spoken[-1]))
+            if answer is not None:
+                return TickResult(None, "replied", reply=answer)
         # A wake-up can run for minutes on a slow model. Someone talking to her comes first: a running
         # wake-up sees this and stops after its current step.
         self._chat_waiting[character_id] += 1
@@ -340,9 +348,6 @@ class TickEngine:
             # sends one by itself after a short reply when Auto-Continue is on). Replies here are
             # whole, so there is nothing to add; an error would show up as a failed message.
             return TickResult(None, "replied", reply="")
-        answer = self._command(char, history[-1]["content"])
-        if answer is not None:
-            return TickResult(None, "replied", reply=answer)
         # Earlier commands and their answers stay in the client's transcript; she never sees them.
         history = [m for m in history if not re.match(r"\s*(![a-z]+\b|\(PACh:)", m["content"], re.I)]
         if self.remaining(cid, "chat", cfg) <= 0:
@@ -531,6 +536,22 @@ class TickEngine:
             return ("(PACh: last looked back " + _local(last[0]["ts"]).strftime("%a %d %b, %H:%M")
                     + ". The model answered:\n" + (raw or "(not recorded)") + ")") if last else \
                 "(PACh: she has not looked back over anything yet.)"
+        if verb == "pending":
+            # For the SillyTavern extension, not for people. Two things a chat client can be missing:
+            # messages she started on her own, and the reply to the user's latest message if the
+            # client went away (a phone browser put to sleep) before it arrived.
+            chats = self.store.events_of_types(cid, ("chat",), 2)
+            last = None
+            if len(chats) == 2 and chats[0]["provenance"] == "user" and chats[1]["provenance"] == "self":
+                cut = lambda e, who: e["text"][len(who) + 2:] if e["text"].startswith(who + ": ") else e["text"]
+                last = {"user": cut(chats[0], char["config"].user_name), "reply": cut(chats[1], char["name"]),
+                        "ts": chats[1]["ts"],
+                        "age": int((self.clock.now() - parse(chats[1]["ts"])).total_seconds())}
+            return "(PACh:pending " + json.dumps({"character": char["name"], "last": last,
+                                                  "messages": self.store.undelivered(cid)}) + ")"
+        if verb == "delivered":
+            ids = [int(n) for n in re.findall(r"\d+", rest)]
+            return f"(PACh:ok {self.store.mark_delivered(cid, ids)})"
         if verb not in ("remember", "forget", "memories"):
             return f"(PACh: no command !{verb}. There are: !remember <fact>, !forget <word>, !memories, !reflection)"
         if verb == "memories":

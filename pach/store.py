@@ -165,6 +165,12 @@ class RecordStore:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
+        # Added later: when a message she started was handed to the user's chat client. Everything
+        # sent before this existed counts as delivered, so an old record does not arrive all at once.
+        if "delivered_at" not in {r[1] for r in self._db.execute("PRAGMA table_info(messages)")}:
+            self._db.execute("ALTER TABLE messages ADD COLUMN delivered_at TEXT")
+            self._db.execute("UPDATE messages SET delivered_at=ts")
+            self._db.commit()
 
     def close(self) -> None:
         self._db.close()
@@ -376,6 +382,23 @@ class RecordStore:
         return self._exec(
             "INSERT INTO messages(character_id, direction, kind, text, ts, read_at) VALUES (?,?,?,?,?,?)",
             (cid, direction, kind, text, now, now if read else None))
+
+    def undelivered(self, cid: int) -> list[dict]:
+        """Messages she started that the user's chat client has not yet confirmed showing."""
+        return self._all(
+            "SELECT id, text, ts FROM messages WHERE character_id=? AND direction='out' AND kind='initiated'"
+            " AND delivered_at IS NULL ORDER BY id", (cid,))
+
+    def mark_delivered(self, cid: int, ids: list[int]) -> int:
+        done = 0
+        for mid in ids:
+            with self._lock:
+                cur = self._db.execute(
+                    "UPDATE messages SET delivered_at=? WHERE id=? AND character_id=? AND delivered_at IS NULL",
+                    (self._now(), mid, cid))
+                self._db.commit()
+                done += cur.rowcount
+        return done
 
     def take_unread_inbox(self, cid: int) -> list[dict]:
         rows = self._all(

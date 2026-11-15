@@ -206,6 +206,35 @@ class ChatTests(Base):
         self.assertEqual(len(self.model.calls), before)
         self.assertFalse(any("!re" in e["text"] for e in self.store.feed(cid)))
 
+    def test_chat_client_can_collect_what_it_missed(self):
+        cid = self.wren()
+
+        def pending():
+            reply = self.engine.chat(cid, [{"role": "user", "content": "!pending"}]).reply
+            self.assertTrue(reply.startswith("(PACh:pending "))
+            return json.loads(reply[len("(PACh:pending "):-1])
+
+        self.assertEqual(pending(), {"character": "Wren", "last": None, "messages": []})
+        self.script(act("message_user", text="The gear came. Forty-one teeth, not forty-two."))
+        self.engine.tick(cid, "timer")
+        self.script("Bishop is on the slip (again).", purpose="chat")
+        self.engine.chat(cid, "How is the seal?")
+        self.clock.advance(timedelta(seconds=30))
+        before = len(self.model.calls)
+        got = pending()
+        self.assertEqual([m["text"] for m in got["messages"]], ["The gear came. Forty-one teeth, not forty-two."])
+        self.assertEqual((got["last"]["user"], got["last"]["reply"], got["last"]["age"]),
+                         ("How is the seal?", "Bishop is on the slip (again).", 30))
+        ids = ",".join(str(m["id"]) for m in got["messages"])
+        self.assertEqual(self.engine.chat(cid, f"!delivered {ids}").reply, "(PACh:ok 1)")
+        self.assertEqual(pending()["messages"], [])
+        self.assertEqual(len(self.model.calls), before)                    # none of this reaches the model
+        self.assertFalse(any("!pending" in e["text"] or "!delivered" in e["text"] for e in self.store.feed(cid)))
+        # Asking does not wait for a running wake-up, and does not interrupt it.
+        with self.engine._locks[cid]:
+            self.assertEqual(pending()["messages"], [])
+            self.assertEqual(self.engine._chat_waiting[cid], 0)
+
     def test_fact_about_the_user_already_known_in_other_words_is_not_added_again(self):
         from pach.engine import _merge_facts
         known = ["Flynn works at a bait shop in town and enjoys fishing.",

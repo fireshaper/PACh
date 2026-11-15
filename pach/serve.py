@@ -102,7 +102,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._error(502, result.error or "chat failed")
             else:
                 text = result.reply or ""
-            print(f"[{time.strftime('%H:%M')}] chat       {name}: {text[:90]!r}  ({result.tokens} tok)", flush=True)
+            if not text.startswith(("(PACh:pending", "(PACh:ok")):   # the extension asks every minute
+                print(f"[{time.strftime('%H:%M')}] chat       {name}: {text[:90]!r}  ({result.tokens} tok)",
+                      flush=True)
 
             base = {"id": f"chatcmpl-pach-{result.tick_id}", "created": int(time.time()), "model": name}
             if body.get("stream"):
