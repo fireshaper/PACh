@@ -27,6 +27,7 @@ class Base(unittest.TestCase):
         self.engine = TickEngine(self.store, self.clock, self.model, self.model, self.root / "ws", self.tools)
         self.engine.sleep_hours = None     # the test clock's hour depends on the machine's zone; see NightTests
         self.engine.arc_days = None        # story arcs change what a wake-up is about; see ArcTests
+        self.engine.moods = self.engine.rhythm = False    # each adds model calls; see MoodTests and RhythmTests
         self.sched = Scheduler(self.store, self.engine, self.clock)
 
     def tearDown(self):
@@ -39,6 +40,121 @@ class Base(unittest.TestCase):
 
     def script(self, *replies, purpose="decide"):
         self.model.replies.setdefault(purpose, []).extend(replies)
+
+
+class MoodTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.engine.moods = True
+
+    def prompt(self):
+        return self.model.calls[-1][1]
+
+    def test_what_happens_leaves_a_mood_that_colours_replies_and_fades(self):
+        cid = self.make()
+        self.script(act("note_event", text="A gull struck the lantern glass. One pane is cracked."))
+        self.script('{"mood": "I feel rattled by the cracked pane."}', purpose="mood")
+        self.engine.tick(cid, "timer")
+        self.assertEqual([c[0] for c in self.model.calls], ["decide", "decide", "mood"])
+        asked = self.model.calls[-1][2]
+        self.assertIn("How you felt before: nothing in particular", asked)
+        self.assertIn("- A gull struck the lantern glass.", asked)
+        self.assertEqual(self.store.mood(cid)["text"], "rattled by the cracked pane")
+        self.assertIn("Mood: rattled by the cracked pane", [e["text"] for e in self.store.feed(cid)])
+        self.assertEqual(self.store.overview(cid)["mood"]["text"], "rattled by the cracked pane")
+        self.engine.chat(cid, "Evening.")
+        self.assertIn("## How you feel right now\nRattled by the cracked pane.\nLet it colour", self.prompt())
+        # The same answer again is not news, and an answer that is no mood changes nothing.
+        self.script(act("note_event", text="Tam rowed out with a new pane and we set it before dark."))
+        self.script('{"mood": "Rattled by the cracked pane"}', purpose="mood")
+        self.engine.tick(cid, "timer")
+        self.assertIn("How you felt before: rattled by the cracked pane", self.model.calls[-1][2])
+        self.assertIn("## How you feel right now\nRattled by the cracked pane.", self.model.calls[-2][2])
+        self.script(act("note_event", text="The supply boat left a crate of tinned peaches on the slip."))
+        self.script('{"mood": "' + "word " * 20 + '"}', purpose="mood")
+        self.engine.tick(cid, "timer")
+        self.assertEqual([e["text"] for e in self.store.feed(cid)].count("Mood: rattled by the cracked pane"), 1)
+        self.assertEqual(self.store.mood(cid)["text"], "rattled by the cracked pane")
+        # A few hours on it has passed.
+        self.clock.advance(timedelta(hours=9))
+        self.assertIsNone(self.store.mood(cid))
+        self.engine.chat(cid, "Morning.")
+        self.assertNotIn("How you feel right now", self.prompt())
+
+    def test_a_wake_up_where_nothing_happened_asks_nothing_and_a_conversation_does(self):
+        cid = self.make()
+        self.engine.tick(cid, "timer")
+        self.assertNotIn("mood", [c[0] for c in self.model.calls])
+        self.engine.chat(cid, "I passed my exam!")
+        self.script('{"mood": "glad for Rory about the exam"}', purpose="mood")
+        self.engine.tick(cid, "after_chat")
+        asked = next(c for c in self.model.calls if c[0] == "mood")[2]
+        self.assertIn("I passed my exam!", asked)
+        self.assertEqual(self.store.mood(cid)["text"], "glad for Rory about the exam")
+
+    def test_a_night_of_sleep_clears_it(self):
+        cid = self.make()
+        self.store.set_mood(cid, "worn out")
+        self.engine._sleeping.add(cid)
+        self.engine.tick(cid, "timer")
+        self.assertIsNone(self.store.mood(cid))
+
+
+class RhythmTests(Base):
+    DAY = json.dumps({"day": [
+        {"from": 7, "doing": "Lighting the stove and breakfast."}, {"from": 9, "doing": "mending nets on the slip"},
+        {"from": 9, "doing": "something else"}, {"from": 3, "doing": "walking the shore"},
+        {"from": "13:00", "doing": "soup, then the logbooks"}, {"from": 20, "doing": "the radio and a book"},
+        {"from": 15}, "nonsense"]})
+
+    def setUp(self):
+        super().setUp()
+        self.engine.rhythm = True
+        local = self.clock.now().astimezone()
+        self.clock.advance(timedelta(hours=(10 - local.hour) % 24 or 24))      # ten in the morning, wherever this runs
+
+    def test_her_ordinary_day_is_asked_once_and_tells_her_what_part_of_it_this_is(self):
+        cid = self.make()
+        self.script(self.DAY, purpose="rhythm")
+        self.engine.tick(cid, "timer")
+        self.assertEqual([c[0] for c in self.model.calls], ["rhythm", "decide"])
+        self.assertIn("from getting up at 07:00 to going to bed at 23:00", self.model.calls[0][1])
+        self.assertEqual([(p["from_hour"], p["doing"]) for p in self.store.rhythm(cid)],
+                         [(7, "Lighting the stove and breakfast"), (9, "mending nets on the slip"),
+                          (13, "soup, then the logbooks"), (20, "the radio and a book")])
+        self.assertIn("An ordinary day: 07:00 Lighting the stove and breakfast; 09:00 mending nets on the slip; "
+                      "13:00 soup, then the logbooks; 20:00 the radio and a book",
+                      [e["text"] for e in self.store.feed(cid)])
+        self.assertIn("\nYour usual routine at this hour: mending nets on the slip.\n", self.model.calls[-1][2])
+        self.engine.tick(cid, "timer")
+        self.assertEqual([c[0] for c in self.model.calls].count("rhythm"), 1)
+        self.engine.chat(cid, "Busy?")
+        self.assertIn("Your usual routine at this hour: mending nets on the slip. It is what the user's message",
+                      self.model.calls[-1][1])
+        self.clock.advance(timedelta(hours=4))
+        self.assertEqual(self.engine.usual(cid), "soup, then the logbooks")
+        self.assertEqual(len(self.store.overview(cid)["rhythm"]), 4)
+        self.clock.advance(timedelta(hours=14))           # four in the morning: no part of her day
+        self.assertIsNone(self.engine.usual(cid))
+
+    def test_an_answer_that_is_no_day_is_asked_for_again_the_next_day(self):
+        cid = self.make()
+        self.script('{"day": [{"from": 8, "doing": "work"}]}', purpose="rhythm")
+        self.engine.tick(cid, "timer")
+        self.engine.tick(cid, "timer")
+        self.assertEqual(self.store.rhythm(cid), [])
+        self.assertIsNone(self.engine.usual(cid))
+        self.assertEqual([c[0] for c in self.model.calls].count("rhythm"), 1)
+        self.clock.advance(timedelta(days=1))
+        self.engine.tick(cid, "timer")
+        self.assertEqual([c[0] for c in self.model.calls].count("rhythm"), 2)
+
+    def test_the_day_follows_the_hours_she_sleeps(self):
+        cid = self.make()
+        self.engine.sleep_hours = (23, 6)
+        self.script(self.DAY, purpose="rhythm")
+        self.engine.tick(cid, "timer")
+        self.assertIn("from getting up at 06:00 to going to bed at 23:00", self.model.calls[0][1])
 
 
 class ClockTests(unittest.TestCase):

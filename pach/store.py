@@ -6,11 +6,11 @@ import json
 import sqlite3
 import threading
 from dataclasses import asdict, dataclass, fields
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .clock import Clock, iso
+from .clock import Clock, iso, parse
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS characters (
@@ -131,6 +131,18 @@ CREATE TABLE IF NOT EXISTS arcs (
     next_at TEXT,                       -- when it next moves
     created_at TEXT NOT NULL,
     closed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS moods (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    text TEXT NOT NULL,                 -- how she feels and what about; '' once it has passed
+    ts TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rhythm (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    from_hour INTEGER NOT NULL,         -- local hour this part of her ordinary day begins
+    doing TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ticks (
     id INTEGER PRIMARY KEY,
@@ -569,6 +581,23 @@ class RecordStore:
             fields["next_at"] = iso(fields["next_at"])
         self._exec(f"UPDATE arcs SET {', '.join(k + '=?' for k in fields)} WHERE id=?", (*fields.values(), arc_id))
 
+    # -- mood: how she feels right now. It fades by itself ---------------
+    def set_mood(self, cid: int, text: str) -> None:
+        self._exec("INSERT INTO moods(character_id, text, ts) VALUES (?,?,?)", (cid, text, self._now()))
+
+    def mood(self, cid: int, lasts: timedelta = timedelta(hours=8)) -> dict | None:
+        row = self._one("SELECT text, ts FROM moods WHERE character_id=? ORDER BY id DESC LIMIT 1", (cid,))
+        return row if row and row["text"] and self.clock.now() - parse(row["ts"]) < lasts else None
+
+    # -- rhythm: the parts of her ordinary day, in order -----------------
+    def set_rhythm(self, cid: int, parts: list[tuple[int, str]]) -> None:
+        self._exec("DELETE FROM rhythm WHERE character_id=?", (cid,))
+        for hour, doing in parts:
+            self._exec("INSERT INTO rhythm(character_id, from_hour, doing) VALUES (?,?,?)", (cid, hour, doing))
+
+    def rhythm(self, cid: int) -> list[dict]:
+        return self._all("SELECT from_hour, doing FROM rhythm WHERE character_id=? ORDER BY id", (cid,))
+
     # -- the dashboard ---------------------------------------------------
     def overview(self, cid: int, events: int = 400) -> dict:
         """Everything the dashboard page shows for one character, as plain JSON-ready values."""
@@ -599,6 +628,8 @@ class RecordStore:
             "told": [pick(t, ("id", "text", "ts")) for t in self.told(cid, 40)],
             "arcs": [pick(a, ("id", "title", "stands", "beats", "status", "next_at", "created_at", "closed_at"))
                      for a in self.arcs(cid) if a["status"] != "seed"],
+            "mood": self.mood(cid),
+            "rhythm": self.rhythm(cid),
             "events": rows[::-1],
             "events_total": self._one("SELECT COUNT(*) AS n FROM events WHERE character_id=?", (cid,))["n"],
         }

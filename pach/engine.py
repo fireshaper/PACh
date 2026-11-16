@@ -100,6 +100,21 @@ ARC_NEW = ("\n\nToday something new begins in your life that will take you some 
            "other than: {titles}.\nRecord how it starts with note_event: the concrete thing that happened today. "
            "Then sleep.")
 
+# Mood: how what has just happened leaves her feeling. It colours replies and fades in a few hours.
+MOOD_SYSTEM = """You are {name}. Say how you feel right now, after what has just happened to you.
+Reply with ONE JSON object and nothing else:
+{{"mood": "<the feeling and what it is about, in three to eight words>"}}
+An everyday feeling in proportion to what happened: a small thing changes a mood a little. If nothing
+here would change how you felt before, give that again."""
+
+# Rhythm: the shape of an ordinary day, taken from the card once, so that what she notes and says at
+# two in the afternoon belongs to two in the afternoon.
+RHYTHM_SYSTEM = """You are {name}. Lay out an ordinary day of yours, from getting up at {up} to going to bed at {bed}.
+Reply with ONE JSON object and nothing else:
+{{"day": [{{"from": <the hour this part begins, 0 to 23>, "doing": "<what you are usually doing then, in a few words>"}}]}}
+Five to eight parts, in order, the first beginning at {up_hour}. Work, meals, chores and time to yourself, as
+they fit who you are and where you live as written below. Only the routine: nothing that happens just once."""
+
 # Sentences of a reply that say something about her own life: these are kept, so that she says the same
 # thing next month. Not questions, and not what she only might do.
 _FIRST_PERSON = re.compile(r"(?i)\b(I|I'm|I've|I'd|I'll|my|mine|we|we've|we're|our)\b")
@@ -343,6 +358,9 @@ class TickEngine:
         # Story arcs: each moves a step every so many days, drawn between these two. None turns them off.
         self.arc_days: tuple[float, float] | None = (2, 4)
         self._arcs_asked: dict[int, object] = {}     # the day the model was last asked to list her threads
+        self.moods = True                  # ask how she feels after something has happened
+        self.rhythm = True                 # ask once for her ordinary day, and tell her what part of it this is
+        self._rhythm_asked: dict[int, object] = {}
 
     # -- public ----------------------------------------------------------
     def tick(self, character_id: int, trigger: str, payload: dict | None = None) -> TickResult:
@@ -680,6 +698,11 @@ class TickEngine:
         parts += ["## Now", _clock_line(self.clock.now())
                   + (f". You last spoke with {user} {_ago(gap)} ago." if gap and gap > 1800 else "")
                   + (f" You were asleep; {user}'s message has woken you." if woken else "")]
+        usual = None if woken else self.usual(cid)
+        if usual:
+            parts.append(f"Your usual routine at this hour: {usual}. It is what {user}'s message finds you in the "
+                         "middle of; mention it only if it fits.")
+        parts += self._mood_block(cid, user)
         life = self.store.events_of_types(cid, ("life",), 6)
         news: list[dict] = []
         if gap and gap > 1800:
@@ -808,6 +831,8 @@ class TickEngine:
         risen = wake is None and trigger != "after_chat" and cid in self._sleeping
         if risen:
             self._sleeping.discard(cid)
+            if self.store.mood(cid):
+                self.store.set_mood(cid, "")     # slept on
 
         tick_id = self.store.start_tick(cid, trigger)
         audit: list = []
@@ -821,6 +846,9 @@ class TickEngine:
             tokens += self._list_arcs(char, tick_id, audit)
             arc = next((a for a in self.store.arcs(cid) if a["status"] in ("open", "seed")
                         and parse(a["next_at"]) <= now), None)
+
+        if self.rhythm and trigger not in ("night", "after_chat"):
+            tokens += self._ask_rhythm(char, tick_id, audit)
 
         # Triage: a cheap model decides whether a low-signal wake is worth the main model.
         if trigger in TRIAGED_TRIGGERS and not arc:
@@ -945,8 +973,97 @@ class TickEngine:
                 self.store.add_topic(cid, f"What woke you in the night: {text[:300]}", "it woke you")
         if arc:
             self._move_arc(char, arc, noted[0] if noted else None, tick_id)
+        if self.moods and not self._chat_waiting[cid] and self._available(cid, cfg) > 0:
+            happened = [e["text"] for e in self.store.events_of_types(cid, ("chat",), 6)] if trigger == "after_chat" else []
+            if happened + noted:
+                tokens += self._feel(char, happened + noted, tick_id, audit)
         # Thinking a conversation over always ends with updating what the character knows about the user.
         return self._finish(char, result, result.outcome, tokens, audit, force_reflect or trigger == "after_chat")
+
+    # -- mood and rhythm ---------------------------------------------------
+    def _feel(self, char: dict, happened: list[str], tick_id: int, audit: list) -> int:
+        """Ask how what has just happened leaves her feeling, and keep the answer. Returns tokens used."""
+        cid = char["id"]
+        before = self.store.mood(cid)
+        user = (f"Now: {_clock_line(self.clock.now())}\n"
+                f"How you felt before: {before['text'] if before else 'nothing in particular'}\n"
+                "What has just happened:\n" + "\n".join(f"- {h[:400]}" for h in happened)
+                + "\n\nNow answer with the JSON object only.")
+        try:
+            text, used = self._call(self.main, "mood", MOOD_SYSTEM.format(name=char["name"]), user,
+                                    cid, 1.0, tick_id, audit)
+        except ModelError:
+            return 0                      # the wake-up itself went through; her mood stays as it was
+        mood = " ".join(str((extract_json(text) or {}).get("mood") or "").split())
+        mood = re.sub(r"(?i)^(I am|I'm|I feel|feeling|I am feeling|I'm feeling)\s+", "", mood).strip(" .\"'")
+        if not (1 <= len(mood.split()) <= 12 and len(mood) <= 90):
+            return used
+        if not re.match(r"I\b", mood):
+            mood = mood[0].lower() + mood[1:]
+        self.store.set_mood(cid, mood)
+        if not before or before["text"].lower() != mood.lower():
+            self.store.add_event(cid, "observation", f"Mood: {mood}", tick_id, importance=0.2, provenance="system")
+        return used
+
+    def _mood_block(self, cid: int, chat_with: str | None = None) -> list[str]:
+        mood = self.store.mood(cid) if self.moods else None
+        if not mood:
+            return []
+        lines = ["## How you feel right now", mood["text"][0].upper() + mood["text"][1:] + "."]
+        if chat_with:
+            lines.append("Let it colour how you speak and what you feel like talking about, the way a mood "
+                         f"does. Do not announce it or explain it unless {chat_with} asks how you are.")
+        return lines
+
+    def _waking(self) -> tuple[int, int]:
+        """The hour she gets up and the hour she goes to bed."""
+        if self.sleep_hours and self.sleep_hours[0] != self.sleep_hours[1]:
+            return self.sleep_hours[1], self.sleep_hours[0]
+        return 7, 23
+
+    def _ask_rhythm(self, char: dict, tick_id: int, audit: list) -> int:
+        """The first time, ask the model for the shape of her ordinary day. Returns tokens used."""
+        cid, card = char["id"], char["seed_card"]
+        today = _local(self.clock.now()).date()
+        if self.store.rhythm(cid) or self._rhythm_asked.get(cid) == today:
+            return 0
+        self._rhythm_asked[cid] = today        # an answer that cannot be used is asked for again tomorrow
+        up, bed = self._waking()
+        span = (bed - up) % 24
+        source = cards.card_block(card) + "\n" + "\n".join(e["content"] for e in card.get("lore", []))
+        text, used = self._call(
+            self.main, "rhythm",
+            RHYTHM_SYSTEM.format(name=char["name"], up=f"{up:02d}:00", bed=f"{bed:02d}:00", up_hour=up),
+            "## Who you are\n" + source + "\n\nNow answer with the JSON object only.", cid, 1.0, tick_id, audit)
+        day = (extract_json(text) or {}).get("day")
+        parts: dict[int, str] = {}
+        for p in day if isinstance(day, list) else []:
+            hour = re.match(r"\s*(\d{1,2})", str(p.get("from", ""))) if isinstance(p, dict) else None
+            doing = " ".join(str(p.get("doing", "")).split()).strip(" .") if isinstance(p, dict) else ""
+            # Only her waking hours, and one entry for each.
+            if hour and 3 <= len(doing) <= 120 and (int(hour.group(1)) % 24 - up) % 24 < span:
+                parts.setdefault(int(hour.group(1)) % 24, doing)
+        if len(parts) < 3:
+            return used
+        ordered = sorted(parts.items(), key=lambda p: (p[0] - up) % 24)[:10]
+        self.store.set_rhythm(cid, ordered)
+        self.store.add_event(cid, "observation", "An ordinary day: " + "; ".join(f"{h:02d}:00 {d}" for h, d in ordered),
+                             tick_id, importance=0.3, provenance="system")
+        return used
+
+    def usual(self, cid: int) -> str | None:
+        """What she is usually doing at this hour of an ordinary day."""
+        part = self.usual_part(cid)
+        return part["doing"] if part else None
+
+    def usual_part(self, cid: int) -> dict | None:
+        parts = self.store.rhythm(cid) if self.rhythm else []
+        up, bed = self._waking()
+        at = (_local(self.clock.now()).hour - up) % 24
+        if at >= (bed - up) % 24:
+            return None
+        begun = [p for p in parts if (p["from_hour"] - up) % 24 <= at]
+        return begun[-1] if begun else None
 
     def _arc_pause(self) -> timedelta:
         return timedelta(days=self.rng.uniform(*self.arc_days))
@@ -1072,7 +1189,8 @@ class TickEngine:
                "night": "something has woken you in the night",
                "timer": "the wake-up you set"}.get(trigger, trigger)
         parts = [
-            f"Now: {_clock_line(self.clock.now())}; {self._since_last(cid)}",
+            f"Now: {_clock_line(self.clock.now())}; {self._since_last(cid)}"
+            + (f"\nYour usual routine at this hour: {self.usual(cid)}." if self.usual(cid) and trigger != "night" else ""),
             f"Trigger: {trigger} ({why}) {json.dumps(payload) if payload else ''}".rstrip(),
             "## Who you are",
             cards.card_block(card) or char["name"],
@@ -1083,6 +1201,7 @@ class TickEngine:
         # Her self-notes are left out here: they restate the notes listed below, and a small model
         # shown the same text twice writes it a third time.
         parts += self._arcs_block(cid)
+        parts += self._mood_block(cid)
         if ident["goals"]:
             parts.append("## Standing goals\n" + "\n".join(f"- {g}" for g in ident["goals"]))
         if rel and rel["summary"]:

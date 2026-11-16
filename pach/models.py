@@ -51,7 +51,7 @@ def extract_json(text: str) -> dict | None:
 class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
-    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500}
+    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500}
 
     # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
     # not enough: KoboldCpp 1.123 with a roleplay model answers it with an empty array.
@@ -70,6 +70,12 @@ class OpenAICompatBackend:
                      "type": "object", "properties": {"title": _TEXT, "stands": _TEXT},
                      "required": ["title", "stands"]}}},
                  "required": ["threads"]},
+        "mood": {"type": "object", "properties": {"mood": _TEXT}, "required": ["mood"]},
+        "rhythm": {"type": "object",
+                   "properties": {"day": {"type": "array", "items": {
+                       "type": "object", "properties": {"from": {"type": "integer"}, "doing": _TEXT},
+                       "required": ["from", "doing"]}}},
+                   "required": ["day"]},
     }
 
     def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 300,
@@ -128,6 +134,8 @@ class ScriptedModel:
         "decide": '{"reason": "nothing to do", "action": "sleep"}',
         "reflect": '{"notes": "", "cites": []}',
         "arcs": '{"threads": []}',
+        "mood": '{"mood": ""}',
+        "rhythm": '{"day": []}',
     }
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:
@@ -196,6 +204,16 @@ class DemoModel:
 
     def _arcs(self, user: str) -> str:
         return json.dumps({"threads": []})
+
+    def _mood(self, user: str) -> str:
+        return json.dumps({"mood": "content with the day so far"})
+
+    def _rhythm(self, user: str) -> str:
+        return json.dumps({"day": [{"from": 7, "doing": "getting up and having breakfast"},
+                                   {"from": 9, "doing": "the day's work"},
+                                   {"from": 13, "doing": "a midday meal"},
+                                   {"from": 14, "doing": "the day's work"},
+                                   {"from": 19, "doing": "supper and time to myself"}]})
 
     def _reflect(self, user: str) -> str:
         ids = [int(i) for i in re.findall(r"\[e(\d+)\]", user)][:2]

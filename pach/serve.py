@@ -63,6 +63,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 for person in people:
                     wake = engine.asleep_until(person["id"]) if engine else None
                     person["asleep_until"] = wake.isoformat() if wake else None
+                    person["usual"] = engine.usual_part(person["id"]) if engine and not wake else None
                 self._json(200, {"now": store._now(), "characters": people})
             elif path == "/feed":
                 lines = []
@@ -166,6 +167,10 @@ def main() -> None:
     ap.add_argument("--arc-days", default="2-4", metavar="FROM-TO",
                     help="each unfinished thing in a character's life moves a step every so many days "
                          "(default 2-4); 'off' to leave their lives as the card has them")
+    ap.add_argument("--no-mood", action="store_true",
+                    help="do not ask characters how they feel after something has happened")
+    ap.add_argument("--no-rhythm", action="store_true",
+                    help="do not give characters an ordinary day (what they are usually doing at each hour)")
     ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept other machines (no auth!)")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--workspace", action="store_true", help="also give characters the file tools")
@@ -196,6 +201,7 @@ def main() -> None:
 
     engine.sleep_hours = None if args.sleep == "off" else tuple(int(h) % 24 for h in args.sleep.split("-"))[:2]
     engine.night_event_chance = args.night_events
+    engine.moods, engine.rhythm = not args.no_mood, not args.no_rhythm
     engine.arc_days = None if args.arc_days == "off" else tuple(float(d) for d in args.arc_days.split("-"))[:2]
 
     def show(wakeup: dict, r) -> None:

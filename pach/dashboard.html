@@ -227,7 +227,7 @@ function drawHead(c) {
   return [
     el('div', { class: 'head' }, face(c),
       el('div', {}, el('h1', {}, c.name),
-        el('div', { class: 'sub' }, `${status} · with you since ${new Date(c.created_at).toLocaleDateString(undefined,
+        el('div', { class: 'sub' }, `${status}${c.mood && !c.asleep_until ? ` · feeling ${c.mood.text}` : ''} · with you since ${new Date(c.created_at).toLocaleDateString(undefined,
           { day: 'numeric', month: 'long', year: 'numeric' })} · ${num(c.events_total)} events on record`))),
     el('div', { class: 'stats' },
       c.asleep_until ? stat('Asleep', `until ${clock(c.asleep_until)}`, '')
@@ -339,7 +339,15 @@ function drawMind(c) {
   const known = sentences(c.about_user.summary);
   const going = c.arcs.filter((a) => a.status === 'open');
   const settled = c.arcs.filter((a) => a.status === 'resolved').slice(-5).reverse();
+  const hour = (h) => `${String(h).padStart(2, '0')}:00`;
   return [
+    el('h2', {}, `How ${c.name} feels`),
+    c.mood ? rows([el('div', { class: 'row' }, c.mood.text[0].toUpperCase() + c.mood.text.slice(1),
+      el('small', {}, `since ${ago(c.mood.ts)} · fades after a few hours or a night's sleep`))], '')
+      : el('p', { class: 'none' }, 'Nothing in particular right now.'),
+    el('h2', {}, 'An ordinary day'),
+    rows(c.rhythm.map((p) => el('div', { class: 'row' }, el('b', {}, hour(p.from_hour)), ` ${p.doing}`,
+      c.usual && p.from_hour === c.usual.from_hour ? el('small', {}, 'around now') : null)), 'Not worked out yet.'),
     el('h2', {}, `Going on in ${c.name}'s life`),
     rows(going.map((a) => el('div', { class: 'row' }, el('b', {}, a.title), el('div', {}, a.stands),
       el('small', {}, `${a.beats} development${a.beats === 1 ? '' : 's'} so far · moves again ${until(a.next_at)}`))),
