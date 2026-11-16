@@ -788,6 +788,49 @@ class VisitTests(Base):
         self.assertIn("do not write what Rory said or did", asked)
 
 
+class SpeakingForTheUserTests(Base):
+    """Her notes about her own day cannot say what the user did."""
+
+    wren = ChatTests.wren
+    CLIMB = ("I lead Rory out of the cottage and up the path towards the lighthouse. Rory is patient and "
+             "offers a steadying hand on the winding staircase.")
+
+    def notes(self, cid):
+        return [e["text"] for e in self.store.events_of_types(cid, ("life",), 20)]
+
+    def test_a_note_that_has_the_absent_user_there_is_refused(self):
+        cid = self.wren()
+        self.script(act("note_event", text=self.CLIMB),
+                    act("note_event", text="Rory listens intently, asking questions about the old mechanism."))
+        self.engine.tick(cid, "timer")
+        self.assertEqual(self.notes(cid), [])
+        self.assertIn("Rory is not with you", self.model.calls[-1][2])
+        # Thinking of them, or writing to them, is her own doing.
+        self.script(act("note_event", text="Found the gear catalogue Rory's letter mentioned and marked two pages."))
+        self.engine.tick(cid, "timer")
+        self.assertEqual(len(self.notes(cid)), 1)
+
+    def test_while_the_user_is_there_her_notes_leave_them_out_altogether(self):
+        cid = self.wren()
+        self.engine.chat(cid, "!here")
+        self.script(act("note_event", text="We sat by the stove with the tea and went through the tackle boxes."),
+                    act("topic_add", text="Take Rory up the tower to see the view"))
+        self.engine.tick(cid, "timer")
+        self.assertEqual(self.notes(cid), ["Rory arrived to visit in person."])
+        self.assertIn("happens in your conversation with them", self.model.calls[-1][2])
+        self.assertEqual([t["text"] for t in self.store.open_topics(cid)], ["Take Rory up the tower to see the view"])
+        self.script(act("note_event", text="Banked the stove and brought in peat before the light went."))
+        self.engine.tick(cid, "timer")
+        self.assertEqual(len(self.notes(cid)), 2)
+
+    def test_forget_takes_a_wrong_note_off_her_record(self):
+        cid = self.wren()
+        self.store.add_event(cid, "life", self.CLIMB)
+        self.store.add_event(cid, "life", "Trimmed the wick.")
+        self.assertIn("(noted) I lead Rory out", self.engine.chat(cid, "!forget steadying hand").reply)
+        self.assertEqual(self.notes(cid), ["Trimmed the wick."])
+
+
 class ServerTests(Base):
     def setUp(self):
         super().setUp()

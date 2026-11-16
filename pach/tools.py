@@ -27,6 +27,7 @@ class ToolContext:
     workspace: Path
     story: bool = False   # this wake-up moves one of her story arcs on: the subject is meant to come up again
     card: str = ""        # what the card says about her, so a note cannot be the card said back
+    visit: str = "away"   # away | coming | here: whether the user is with her in person
 
 
 @dataclass
@@ -134,6 +135,29 @@ def _restates(text: str, source: str) -> bool:
     return total > 0 and known / total >= 0.6
 
 
+def _speaks_for(text: str, user: str, here: bool) -> str | None:
+    """Why a note cannot stand, if it has the user doing or saying things. None if it is hers alone.
+
+    Left to herself after "come in, have some tea", a small model carries the scene on alone: shows the
+    user round, climbs the tower with them, has them ask questions. Only the user can say what they did.
+    """
+    name = re.escape(user)
+    if here:
+        if re.search(rf"(?i)\b{name}\b|\b(?:we|us|our|together)\b", text):
+            return (f"{user} is here, and what the two of you do happens in your conversation with them, not in "
+                    f"your notes: you cannot write what {user} said or did. If there is something you want to do "
+                    "with them, queue it as a thing to bring up; otherwise note something that is yours alone, or sleep")
+        return None
+    doing = re.search(rf"\b{name}\b(?!')\s+(?:and I\b|(?:is|was|has|had|will|would|can|could|also|then|just)\b"
+                      rf"|[a-z]+(?:s|ed)\b)", text)
+    done_to = re.search(rf"(?i)\b(?:with|greet\w*|lead\w*|led|show(?:s|ed|ing)?|took|take|taking|hand(?:s|ed|ing)?"
+                        rf"|invit\w*|offer(?:s|ed|ing)?|pour\w*|welcom\w*|join\w*) {name}\b", text)
+    if doing or done_to:
+        return (f"{user} is not with you, so you cannot have done that with them, and you cannot write what "
+                f"{user} said or did. Note something from your own day, or sleep")
+    return None
+
+
 def _words(text: str) -> set[str]:
     """The distinctive words of a text: four letters or more, minus the commonest."""
     return {w for w in re.findall(r"[a-z0-9']{4,}", text.lower()) if w not in _COMMON}
@@ -173,6 +197,9 @@ def note_event(ctx: ToolContext, args: dict) -> str:
         raise ToolError("text is required: a sentence or two about what happened or what you thought")
     # Asked for one to three sentences; a small model will write a page and wander off the facts.
     text = " ".join(re.split(r"(?<=[.!?])\s+", text)[:4])[:600]
+    why = _speaks_for(text, ctx.config.user_name, ctx.visit == "here")
+    if why:
+        raise ToolError(why)
     # Asked what has happened, a small model reads a line of its card back ("I received a sealed
     # crate in hold three"). That is how things already were, not something new.
     if _restates(text, ctx.card):

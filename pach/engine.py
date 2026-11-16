@@ -1011,8 +1011,12 @@ class TickEngine:
             if rest.strip() and rest.strip().lower() in t["text"].lower():
                 self.store.delete_told(cid, t["id"])
                 gone.append(f'(said) {t["text"]}')
+        for e in self.store.events_of_types(cid, ("life",), 60):     # and her notes about her day
+            if rest.strip() and rest.strip().lower() in e["text"].lower():
+                self.store.delete_life_note(cid, e["id"])
+                gone.append(f'(noted) {e["text"]}')
         return ("(PACh: forgotten:\n" + "\n".join(f"- {g}" for g in gone) + ")" if gone
-                else f"(PACh: nothing in her lasting memories mentions {rest!r}.)")
+                else f"(PACh: nothing in her memories or notes mentions {rest!r}.)")
 
     # -- the autonomous tick ---------------------------------------------
     def _tick(self, cid: int, trigger: str, payload: dict) -> TickResult:
@@ -1158,7 +1162,8 @@ class TickEngine:
             else:
                 ctx = ToolContext(self.store, self.clock, cid, cfg, tick_id, self.workspace_root / str(cid),
                                   story=bool(arc), card=cards.card_block(char["seed_card"]) + " " + " ".join(
-                                      e["content"] for e in char["seed_card"].get("lore", [])))
+                                      e["content"] for e in char["seed_card"].get("lore", [])),
+                                  visit=self.where(cid)["state"])
                 try:
                     outcome = tool.fn(ctx, args)
                     seen.update(s for s in (sig, once) if s)
