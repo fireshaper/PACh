@@ -405,7 +405,7 @@ class ChatTests(Base):
         for i in range(8):   # a week of other notes pushes the letter out of view
             self.store.add_event(cid, "life", f"Trimmed wick number {i} and logged the barometer.")
         self.engine.chat(cid, "Did you ever hear from Callum?")
-        self.assertIn("- I opened Callum's letter. He is unwell", self.system_prompt())
+        self.assertIn("- (01 Jan) I opened Callum's letter. He is unwell", self.system_prompt())
         # A hope or a plan is not a change, and neither is something her notes do not say happened.
         for claim in ("I hope to finish the clockwork gear restoration before winter storms arrive.",
                       "I found a hidden compartment with gold coins under the lantern room floor."):
@@ -569,7 +569,35 @@ class ChatTests(Base):
         self.engine.chat(cid, "How is Bishop today?")
         self.assertNotIn("leaves Arlow", self.system_prompt())
         self.engine.chat(cid, [{"role": "user", "content": "Which ferries could I catch on Monday?"}])
-        self.assertIn("- The ferry leaves Arlow at 8am, 1pm and 6pm.", self.system_prompt())
+        self.assertIn("- (01 Jan) The ferry leaves Arlow at 8am, 1pm and 6pm.", self.system_prompt())
+
+    def test_a_passing_situation_is_not_kept_and_a_feeling_is_trimmed_from_what_is(self):
+        cid = self.wren()
+        self.script("Safe travels. The tea will be ready.", purpose="chat")
+        self.engine.chat(cid, "I'm on the ferry to Skerry now with new fishing gear to test out. "
+                              "Let's fish off the north rocks on Saturday.")
+        self.store.add_event(cid, "life", "Fitted the last gear and the old clockwork mechanism turned: the repair is finished.")
+        self.script(json.dumps({"notes": "A visit is coming.", "memories": [
+            "Rory is on their way to Skerry, bringing new fishing gear to test out, which I'm excited to see",
+            "Rory and Wren will fish off the north rocks on Saturday, which I'm looking forward to"],
+            "changed": ["I've just finished the repair of the old clockwork mechanism, and I'm feeling satisfied "
+                        "with the results"]}), purpose="reflect")
+        self.engine.reflect(cid)
+        self.assertEqual([m["text"] for m in self.store.memories(cid)],
+                         ["Rory and Wren will fish off the north rocks on Saturday.",
+                          "I've finished the repair of the old clockwork mechanism."])
+        feed = " ".join(e["text"] for e in self.store.feed(cid))
+        self.assertNotIn("on their way", feed.split("Will remember", 1)[1])
+
+    def test_settling_a_memory(self):
+        from pach.memory import settle
+        self.assertIsNone(settle("The ferry is currently an hour late."))
+        self.assertIsNone(settle("Rory's coming over in about an hour"))
+        # With a day named it is an arrangement, and a lasting state is not a passing one.
+        keep = ["Tam Orrin is coming on the Thursday boat with news of Callum.",
+                "The lamp is still waiting on a part from the mainland.",
+                "I decided to keep the logbook, and I am not sorry."]
+        self.assertEqual([settle(k) for k in keep], keep)
 
     def test_user_can_pin_list_and_forget_memories_without_her_seeing_the_commands(self):
         cid = self.wren()

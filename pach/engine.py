@@ -746,7 +746,10 @@ class TickEngine:
         """Card lore and her own lasting memories whose words come up in `text`."""
         skip = memory.names(char["name"], char["config"].user_name)
         lines = [cards.match_lore(char["seed_card"], text)]
-        lines += [f"- {m}" for m in memory.recall(self.store, char["id"], text, skip)]
+        # What she saved herself carries its day, so "has finished" reads as then and not as now.
+        # What the user pinned is how things are, whenever it was said.
+        lines += [f"- {m['text']}" if m["pinned"] else f"- ({_local(m['created_at']).strftime('%d %b')}) {m['text']}"
+                  for m in memory.recall(self.store, char["id"], text, skip)]
         return "\n".join(line for line in lines if line)
 
     def _command(self, char: dict, said: str) -> str | None:
@@ -1325,7 +1328,8 @@ class TickEngine:
         heard = memory.stems(spoken, skip)
         card_text = cards.card_block(char["seed_card"]) + " " + " ".join(
             e["content"] for e in char["seed_card"].get("lore", []))
-        for fact in lasting[:2]:
+        # Settled before the count, so a passing situation does not use up one of the two places.
+        for fact in [f for f in map(memory.settle, lasting) if f][:2]:
             mine = memory.stems(fact, skip)
             if mine and len(mine & heard) / len(mine) >= 0.6:
                 outcome = memory.save(self.store, cid, fact, skip, card_text)
@@ -1338,7 +1342,7 @@ class TickEngine:
         # Not checked against the card: a change is usually about something the card describes.
         lived = memory.stems(" ".join(e["text"] for e in window if e["type"] == "life"), skip)
         changed = [str(c) for c in data["changed"]] if isinstance(data.get("changed"), list) else []
-        for fact in changed[:1]:
+        for fact in [f for f in map(memory.settle, changed) if f][:1]:
             mine = memory.stems(fact, skip)
             wish = re.search(r"(?i)\b(wonder\w*|plan\w*|hop(e|es|ing)|looking forward|need to|want to|might|perhaps)\b", fact)
             # Made only of the card's own words, it is her background said again, not a change to it.
