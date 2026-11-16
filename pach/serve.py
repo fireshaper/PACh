@@ -118,8 +118,20 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                   f"({before} -> {after} entries)", flush=True)
             self._json(200, {"before": before, "after": after, "file": Path(file).name})
 
+        def _pause(self, cid: str, paused: bool) -> None:
+            """The dashboard's pause button. Like the lore button, it takes nothing from the request."""
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if not engine or not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            if engine.set_paused(int(cid), paused):
+                name = store.get_character(int(cid))["name"]
+                print(f"[{time.strftime('%H:%M')}] dashboard  {name} {'paused' if paused else 'resumed'}", flush=True)
+            self._json(200, {"status": store.get_character(int(cid))["status"]})
+
         def do_POST(self):
             path = self.path.split("?")[0].rstrip("/")
+            if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):
+                return self._pause(path.split("/")[3], path.endswith("/pause"))
             if path.startswith("/api/characters/") and path.endswith("/refresh-lore"):
                 return self._refresh_lore(path.split("/")[3])
             if path not in ("/v1/chat/completions", "/chat/completions"):

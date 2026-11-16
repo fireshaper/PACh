@@ -448,6 +448,17 @@ class TickEngine:
                 tick_id = self.store.close_open_tick(character_id, "error", {"error": str(e)})
                 return TickResult(tick_id, "error", error=str(e))
 
+    def set_paused(self, cid: int, paused: bool) -> bool:
+        """Pause or resume a character, from the chat command or the dashboard. False if nothing changed."""
+        if (self.store.get_character(cid)["status"] == "paused") == paused:
+            return False
+        self.store.set_status(cid, "paused" if paused else "active")
+        self.store.add_event(cid, "observation", "Paused." if paused else "Resumed.", importance=0.2,
+                             provenance="system")
+        if not paused:
+            self.store.replace_heartbeat(cid, self.clock.now())     # the wake-ups she had were used up
+        return True
+
     # -- night -----------------------------------------------------------
     def asleep_until(self, cid: int) -> datetime | None:
         """When she will wake, if she is asleep now: it is night and nobody has spoken to her for an hour."""
@@ -976,6 +987,15 @@ class TickEngine:
         if verb == "delivered":
             ids = [int(n) for n in re.findall(r"\d+", rest)]
             return f"(PACh:ok {self.store.mark_delivered(cid, ids)})"
+        if verb in ("pause", "resume"):
+            # Paused, she has no time of her own: no wake-ups, no notes, no messages, no looking back, and
+            # nothing asked of the model. She still answers when spoken to.
+            name = char["name"]
+            if not self.set_paused(cid, verb == "pause") and verb == "resume":
+                return f"(PACh: {name} is not paused.)"
+            return (f"(PACh: {name} is paused: no wake-ups and nothing asked of the model until !resume. "
+                    "She will still answer you, but will not think the conversation over or remember it "
+                    "afterwards.)" if verb == "pause" else f"(PACh: {name} is awake again.)")
         if verb in ("here", "coming", "away", "where"):
             if not self.visits:
                 return "(PACh: visits are turned off.)"
@@ -993,7 +1013,7 @@ class TickEngine:
                 f"{user} is not with {char['name']}. !coming 1 hour, or !here.") + ")"
         if verb not in ("remember", "forget", "memories"):
             return (f"(PACh: no command !{verb}. There are: !remember <fact>, !forget <word>, !memories, "
-                    "!reflection, !here, !coming <how long>, !away, !where)")
+                    "!reflection, !here, !coming <how long>, !away, !where, !pause, !resume)")
         if verb == "memories":
             held = self.store.memories(cid)
             count = f"{len(held)} lasting {'memory' if len(held) == 1 else 'memories'}"

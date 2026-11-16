@@ -47,6 +47,7 @@ button, input { font: inherit; color: inherit; }
 .main { padding: 26px 32px 80px; max-width: 980px; width: 100%; }
 .head { display: flex; gap: 16px; align-items: center; }
 .head .face { width: 60px; height: 60px; font-size: 26px; }
+.head .pause { margin-left: auto; flex: none; }
 h1 { font: 600 28px/1.1 var(--serif); margin: 0 0 4px; }
 .sub { color: var(--soft); font-size: 13px; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 20px 0 6px; }
@@ -227,6 +228,11 @@ function visit(c) {
   return ` · ${c.user} is on the way${p.due_at ? `, expected ${clock(p.due_at)}` : ''}`;
 }
 
+async function setPaused(c, paused) {
+  try { await fetch(`api/characters/${c.id}/${paused ? 'pause' : 'resume'}`, { method: 'POST' }); } catch { /* shown as unchanged */ }
+  refresh();
+}
+
 function drawHead(c) {
   const b = c.budget, w = c.next_wakeup;
   const share = (x) => (x.cap ? x.spent / x.cap : 0);
@@ -236,9 +242,14 @@ function drawHead(c) {
     el('div', { class: 'head' }, face(c),
       el('div', {}, el('h1', {}, c.name),
         el('div', { class: 'sub' }, `${status}${c.mood && !c.asleep_until ? ` · feeling ${c.mood.text}` : ''}${visit(c)} · with you since ${new Date(c.created_at).toLocaleDateString(undefined,
-          { day: 'numeric', month: 'long', year: 'numeric' })} · ${num(c.events_total)} events on record`))),
+          { day: 'numeric', month: 'long', year: 'numeric' })} · ${num(c.events_total)} events on record`)),
+      el('button', { class: `chip pause${c.status === 'paused' ? ' on' : ''}`, onclick: () => setPaused(c, c.status !== 'paused'),
+        title: c.status === 'paused' ? `Wake ${c.name} again`
+          : `No wake-ups, notes or messages, and nothing asked of the model, until resumed. ${c.name} still answers if you write.` },
+      c.status === 'paused' ? 'Resume' : 'Pause')),
     el('div', { class: 'stats' },
-      c.asleep_until ? stat('Asleep', `until ${clock(c.asleep_until)}`, '')
+      c.status === 'paused' ? stat('Next wake-up', 'none', 'paused')
+        : c.asleep_until ? stat('Asleep', `until ${clock(c.asleep_until)}`, '')
         : stat('Next wake-up', w ? until(w.due_at) : 'none set', w ? `${clock(w.due_at)}, ${w.trigger}` : ''),
       stat('Last spoke with you', ago(c.about_user.last_contact)),
       stat('Own time today', `${Math.round(share(b.auto) * 100)}%`, `${num(b.auto.spent)} tokens`, share(b.auto)),

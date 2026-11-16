@@ -831,6 +831,57 @@ class SpeakingForTheUserTests(Base):
         self.assertEqual(self.notes(cid), ["Trimmed the wick."])
 
 
+class PauseTests(Base):
+    wren = ChatTests.wren
+
+    def test_a_paused_character_has_no_time_of_her_own_until_resumed(self):
+        cid = self.wren()
+        self.assertIn("is not paused", self.engine.chat(cid, "!resume").reply)
+        self.assertIn("is paused", self.engine.chat(cid, "!pause").reply)
+        self.assertEqual(self.store.get_character(cid)["status"], "paused")
+        before = len(self.model.calls)
+        self.script(act("note_event", text="Trimmed the wick and logged the barometer."))
+        self.assertEqual(self.engine.tick(cid, "heartbeat").outcome, "paused")
+        self.sched.simulate(self.clock.now() + timedelta(hours=5))
+        self.assertEqual(len(self.model.calls), before)                      # nothing asked of the model
+        self.script("Still here.", purpose="chat")
+        self.assertEqual(self.engine.chat(cid, "Are you there?").reply, "Still here.")
+        self.assertIn("awake again", self.engine.chat(cid, "!resume").reply)
+        self.assertEqual(self.store.get_character(cid)["status"], "active")
+        self.sched.simulate(self.clock.now() + timedelta(minutes=5))
+        self.assertEqual([e["text"] for e in self.store.events_of_types(cid, ("life",), 5)],
+                         ["Trimmed the wick and logged the barometer."])
+
+
+    def test_the_dashboard_button_pauses_and_resumes(self):
+        cid = self.wren()
+        server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def press(who, what):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(
+                        f"{base}/api/characters/{who}/{what}", data=b"", method="POST"), timeout=10) as resp:
+                    return resp.status, json.load(resp).get("status")
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, None
+
+        try:
+            self.assertEqual(press(cid, "pause"), (200, "paused"))
+            self.assertEqual(press(cid, "pause"), (200, "paused"))            # pressing twice changes nothing
+            self.assertEqual(self.engine.tick(cid, "heartbeat").outcome, "paused")
+            self.assertEqual(press(cid, "resume"), (200, "active"))
+            self.assertEqual(press(999, "pause")[0], 404)
+            self.assertEqual(press("x", "resume")[0], 404)
+        finally:
+            server.shutdown()
+            server.server_close()
+        feed = [e["text"] for e in self.store.feed(cid)]
+        self.assertEqual((feed.count("Paused."), feed.count("Resumed.")), (1, 1))
+
+
 class ServerTests(Base):
     def setUp(self):
         super().setUp()
