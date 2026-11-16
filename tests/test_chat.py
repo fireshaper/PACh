@@ -7,7 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from pach.cards import load_card
-from pach.serve import make_server
+from pach.serve import import_cards, make_server
 from pach.store import CharacterConfig
 from tests.test_engine import Base, act
 
@@ -35,6 +35,30 @@ class CardTests(Base):
                          + text(b"ccv3", "Ada") + chunk(b"IEND", b""))
         card = load_card(path)
         self.assertEqual((card["name"], card["description"]), ("Ada", "Ada keeps bees."))
+
+
+    def test_refresh_lore_updates_an_existing_character_and_nothing_else(self):
+        def card(description, entries):
+            path = self.root / "ada.json"
+            path.write_text(json.dumps({"spec": "chara_card_v2", "data": {
+                "name": "Ada", "description": description, "character_book": {"entries": entries}}}))
+            return str(path)
+
+        hive = {"keys": ["hive"], "content": "Ada has four hives."}
+        import_cards(self.store, [card("Ada keeps bees.", [hive])], "Rory")
+        cid = self.store.find_character("Ada")
+        self.store.add_memory(cid, "Rory is allergic to bee stings.", pinned=True)
+
+        edited = card("Ada keeps goats.", [hive, {"keys": ["queen"], "content": "{{user}} named the queen Maud."}])
+        import_cards(self.store, [edited], "the user")                      # without the flag: untouched
+        self.assertEqual(len(self.store.get_character(cid)["seed_card"]["lore"]), 1)
+
+        import_cards(self.store, [edited], "the user", refresh_lore=True)
+        seed = self.store.get_character(cid)["seed_card"]
+        self.assertEqual([e["content"] for e in seed["lore"]], ["Ada has four hives.", "Rory named the queen Maud."])
+        self.assertEqual(seed["description"], "Ada keeps bees.")
+        self.assertEqual([m["text"] for m in self.store.memories(cid)], ["Rory is allergic to bee stings."])
+        self.assertEqual(len(self.store.list_characters()), 1)
 
 
 class ChatTests(Base):

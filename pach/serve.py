@@ -144,11 +144,31 @@ def run_scheduler(scheduler: Scheduler, stop: threading.Event, interval: float =
         stop.wait(interval)
 
 
+def import_cards(store: RecordStore, paths: list[str], user_name: str, refresh_lore: bool = False) -> None:
+    """Import each card whose character is new; with refresh_lore, update the lore of the others."""
+    for path in paths:
+        card = load_card(path, user_name)
+        cid = store.find_character(card["name"])
+        if cid is None:
+            store.create_character(card["name"], card, CharacterConfig(user_name=user_name))
+            print(f"Imported {card['name']} from {path} ({len(card['lore'])} lore entries)")
+        elif refresh_lore:
+            # Fill {{user}} with the name she already knows you by, not this run's --user-name.
+            lore = load_card(path, store.get_character(cid)["config"].user_name)["lore"]
+            before = store.replace_lore(cid, lore)
+            print(f"Refreshed {card['name']}'s lore from {path} ({before} -> {len(lore)} entries)")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dir", default="data/live", help="database and workspace folder")
     ap.add_argument("--card", action="append", default=[], help="card to import (JSON or PNG); repeatable")
     ap.add_argument("--user-name", default="the user", help="what the character calls you")
+    ap.add_argument("--refresh-lore", action="store_true",
+                    default=os.environ.get("PACH_REFRESH_LORE", "").lower() in ("1", "true", "yes"),
+                    help="for characters already imported, replace their lore entries with the ones in "
+                         "the --card file (memories, history and the description are kept); "
+                         "also PACH_REFRESH_LORE=1")
     ap.add_argument("--base-url", help="OpenAI-compatible model endpoint; omit to use the demo model")
     ap.add_argument("--model", default="local")
     ap.add_argument("--triage-model", help="defaults to --model")
@@ -180,11 +200,7 @@ def main() -> None:
     root.mkdir(parents=True, exist_ok=True)
     clock = SystemClock()
     store = RecordStore(root / "pach.db", clock)
-    for path in args.card:
-        card = load_card(path, args.user_name)
-        if store.find_character(card["name"]) is None:
-            store.create_character(card["name"], card, CharacterConfig(user_name=args.user_name))
-            print(f"Imported {card['name']} from {path} ({len(card['lore'])} lore entries)")
+    import_cards(store, args.card, args.user_name, args.refresh_lore)
     if not store.list_characters():
         raise SystemExit("No characters yet. Pass --card path/to/card.json (or .png).")
 

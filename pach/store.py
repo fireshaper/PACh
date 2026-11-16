@@ -16,7 +16,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS characters (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
-    seed_card TEXT NOT NULL,            -- imported card JSON; never rewritten
+    seed_card TEXT NOT NULL,            -- imported card JSON; only its lore is ever replaced
     config TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',  -- active | paused | out_of_budget
     created_at TEXT NOT NULL
@@ -244,6 +244,18 @@ class RecordStore:
         row["seed_card"] = json.loads(row["seed_card"])
         row["config"] = CharacterConfig.from_json(row["config"])
         return row
+
+    def replace_lore(self, cid: int, lore: list[dict]) -> int:
+        """Swap the card's lore entries for a newer set; returns how many there were before.
+
+        Only the lore changes. The description stays as imported: her story has moved on from it,
+        and what she remembers and has lived is kept elsewhere and is not touched.
+        """
+        card = self.get_character(cid)["seed_card"]
+        before = len(card.get("lore", []))
+        card["lore"] = lore
+        self._exec("UPDATE characters SET seed_card=? WHERE id=?", (json.dumps(card), cid))
+        return before
 
     def find_character(self, name: str) -> int | None:
         row = self._one("SELECT id FROM characters WHERE lower(name)=lower(?) ORDER BY id LIMIT 1", (name,))
