@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from pach.clock import SimClock
@@ -25,6 +25,7 @@ class Base(unittest.TestCase):
         self.model = ScriptedModel()
         self.tools = default_tools()
         self.engine = TickEngine(self.store, self.clock, self.model, self.model, self.root / "ws", self.tools)
+        self.engine.sleep_hours = None     # the test clock's hour depends on the machine's zone; see NightTests
         self.sched = Scheduler(self.store, self.engine, self.clock)
 
     def tearDown(self):
@@ -316,3 +317,109 @@ class SchedulerTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Dice:
+    """Stands in for the engine's random source: hands out the rolls it was given."""
+
+    def __init__(self, *rolls):
+        self.rolls = list(rolls)
+
+    def random(self):
+        return self.rolls.pop(0)
+
+    def choice(self, options):
+        return options[0]
+
+
+class NightTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.engine.sleep_hours = (0, 7)
+        self.engine.night_event_chance = 0
+
+    def at(self, day, hour, minute=0):
+        """Set the clock to an hour on this machine's own clock, which is the one sleep goes by."""
+        self.clock.set(datetime(2026, 1, day, hour, minute).astimezone())
+
+    def feed(self, cid, type):
+        return [e["text"] for e in self.store.feed(cid) if e["type"] == type]
+
+    def test_sleeps_through_the_night_without_calling_the_model_and_wakes_in_the_morning(self):
+        cid = self.make()
+        self.at(2, 1)
+        self.assertEqual(self.engine.tick(cid, "heartbeat").outcome, "asleep")
+        self.at(2, 6, 30)
+        self.assertEqual(self.engine.tick(cid, "heartbeat").outcome, "asleep")
+        self.assertEqual(self.model.calls, [])
+        self.assertEqual(self.feed(cid, "observation"), ["Asleep until 07:00."])
+        self.assertEqual(self.sched.next_due(), datetime(2026, 1, 2, 7).astimezone())   # not 07:30
+        self.at(2, 7)
+        self.script(act("sleep"))
+        self.assertEqual(self.engine.tick(cid, "timer").outcome, "idle")
+        self.assertIn("You have just woken up for the day.", self.model.calls[-1][2])
+        self.assertIn("07:00 (early morning)", self.model.calls[-1][2])
+
+    def test_a_timer_that_falls_in_the_night_waits_for_morning(self):
+        cid = self.make()
+        self.at(2, 3)
+        self.assertEqual(self.engine.tick(cid, "timer", {"note": "check the lamp"}).outcome, "asleep")
+        self.at(2, 7)
+        due = [(w["trigger"], w["payload"]) for w in self.store.due_wakeups(self.clock.now())]
+        self.assertIn(("timer", {"note": "check the lamp"}), due)
+
+    def test_talking_keeps_her_up_and_an_hour_of_quiet_lets_her_sleep(self):
+        cid = self.make()
+        self.at(2, 2)
+        self.engine.tick(cid, "heartbeat")
+        self.engine.chat(cid, "Are you up?")
+        self.assertIn("You were asleep; the user's message has woken you.", self.model.calls[-1][1])
+        self.at(2, 2, 30)
+        self.assertIsNone(self.engine.asleep_until(cid))
+        self.engine.chat(cid, "Still there?")
+        self.assertNotIn("has woken you", self.model.calls[-1][1])
+        self.at(2, 3, 31)
+        self.assertEqual(self.engine.tick(cid, "heartbeat").outcome, "asleep")
+        self.assertEqual(self.feed(cid, "observation"), ["Asleep until 07:00."] * 2)
+
+    def test_a_rare_night_event_wakes_her_and_is_queued_to_bring_up(self):
+        cid = self.make()
+        self.engine.night_event_chance = 0.5
+        self.engine.rng = Dice(0.1, 0.9)            # something wakes her; it is not serious
+        self.at(2, 3)
+        self.script(act("note_event", text="A gull struck the lantern glass. I went up; one pane is cracked."),
+                    act("message_user", text="A gull hit the glass."), act("sleep"))
+        r = self.engine.tick(cid, "heartbeat")
+        self.assertEqual(r.actions, ["note_event"])
+        self.assertIn("something has just woken you: a noise you could not place", self.model.calls[0][2])
+        self.assertNotIn("message_user", self.model.calls[0][1])
+        self.assertEqual(self.store.outbox(cid), [])
+        self.assertEqual([t["text"] for t in self.store.open_topics(cid)],
+                         ["What woke you in the night: A gull struck the lantern glass. I went up; one pane is cracked."])
+        # Once a night at most, and she goes back to sleep.
+        self.engine.rng = Dice(0.1, 0.1)
+        self.at(2, 4)
+        self.assertEqual(self.engine.tick(cid, "heartbeat").outcome, "asleep")
+
+    def test_a_serious_night_event_may_be_sent_to_the_user(self):
+        cid = self.make()
+        self.engine.night_event_chance = 0.5
+        self.engine.rng = Dice(0.1, 0.1)
+        self.at(2, 3)
+        self.script(act("note_event", text="The lamp went dark at three. I have the spare burning by hand."),
+                    act("message_user", text="The light failed tonight. Spare is lit."), act("sleep"))
+        self.engine.tick(cid, "heartbeat")
+        self.assertIn("should hear of it now", self.model.calls[0][2])
+        self.assertEqual([m["text"] for m in self.store.outbox(cid)], ["The light failed tonight. Spare is lit."])
+
+    def test_sleep_can_be_turned_off_and_can_span_midnight(self):
+        cid = self.make()
+        self.at(2, 3)
+        self.engine.sleep_hours = None
+        self.assertIsNone(self.engine.asleep_until(cid))
+        self.engine.sleep_hours = (22, 6)
+        self.assertEqual(self.engine.asleep_until(cid), datetime(2026, 1, 2, 6).astimezone())
+        self.at(2, 23)
+        self.assertEqual(self.engine.asleep_until(cid), datetime(2026, 1, 3, 6).astimezone())
+        self.at(3, 12)
+        self.assertIsNone(self.engine.asleep_until(cid))

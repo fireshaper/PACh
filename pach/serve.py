@@ -59,8 +59,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 # Read on every request, so the page can be edited without a restart.
                 self._send(200, Path(__file__).with_name("dashboard.html").read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/state":
-                self._json(200, {"now": store._now(),
-                                 "characters": [store.overview(c["id"]) for c in store.list_characters()]})
+                people = [store.overview(c["id"]) for c in store.list_characters()]
+                for person in people:
+                    wake = engine.asleep_until(person["id"]) if engine else None
+                    person["asleep_until"] = wake.isoformat() if wake else None
+                self._json(200, {"now": store._now(), "characters": people})
             elif path == "/feed":
                 lines = []
                 for c in store.list_characters():
@@ -155,6 +158,11 @@ def main() -> None:
                     default=os.environ.get("PACH_JSON_MODE", "").lower() in ("1", "true", "yes"),
                     help="have the server hold wake-up and reflection replies to their JSON shape "
                          "(KoboldCpp, llama.cpp); also PACH_JSON_MODE=1")
+    ap.add_argument("--sleep", default="0-7", metavar="FROM-UNTIL",
+                    help="hours of this machine's clock when characters nobody is talking to are asleep "
+                         "(default 0-7); 'off' for never")
+    ap.add_argument("--night-events", type=float, default=0.02, metavar="CHANCE",
+                    help="chance, per hour asleep, that something wakes a character (default 0.02; 0 for never)")
     ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept other machines (no auth!)")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--workspace", action="store_true", help="also give characters the file tools")
@@ -183,7 +191,12 @@ def main() -> None:
     engine = TickEngine(store, clock, main_model, triage_model, root / "workspaces",
                         default_tools(workspace=args.workspace))
 
+    engine.sleep_hours = None if args.sleep == "off" else tuple(int(h) % 24 for h in args.sleep.split("-"))[:2]
+    engine.night_event_chance = args.night_events
+
     def show(wakeup: dict, r) -> None:
+        if r.outcome == "asleep":      # hourly, all night; the feed says when she went to sleep
+            return
         name = store.get_character(wakeup["character_id"])["name"]
         line = (f"[{time.strftime('%H:%M')}] {wakeup['trigger']:<10} {name}: {r.outcome} "
                 f"{', '.join(r.actions) or '-'}  ({r.tokens} tok)")

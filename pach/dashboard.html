@@ -39,7 +39,7 @@ button, input { font: inherit; color: inherit; }
 .who small { display: block; color: var(--soft); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .who > span:not(.face) { min-width: 0; flex: 1; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
-.dot.paused { background: var(--faint); } .dot.out_of_budget { background: var(--warn); }
+.dot.paused, .dot.asleep { background: var(--faint); } .dot.out_of_budget { background: var(--warn); }
 .foot { color: var(--faint); font-size: 12px; padding: 16px 8px 0; }
 .foot.bad { color: var(--bad); }
 
@@ -205,7 +205,8 @@ function drawSide() {
         onclick: () => { location.hash = `${slug(c.name)}/${tab}`; } },
         face(c),
         el('span', {}, el('b', {}, c.name), el('small', {}, last ? `${ago(last.ts)} · ${last.text}` : 'nothing yet')),
-        el('i', { class: `dot ${c.status}`, title: c.status.replace(/_/g, ' ') }));
+        el('i', { class: `dot ${c.asleep_until ? 'asleep' : c.status}`,
+          title: c.asleep_until ? `asleep until ${clock(c.asleep_until)}` : c.status.replace(/_/g, ' ') }));
     }),
     el('div', { class: `foot${failed ? ' bad' : ''}` },
       failed ? 'PACh is not answering. Trying again…' : `Updated ${clock(new Date().toISOString())}`));
@@ -221,14 +222,16 @@ function stat(label, value, note, share) {
 function drawHead(c) {
   const b = c.budget, w = c.next_wakeup;
   const share = (x) => (x.cap ? x.spent / x.cap : 0);
-  const status = { active: 'Awake on schedule', paused: 'Paused', out_of_budget: 'Out of budget until the reset' }[c.status] || c.status;
+  const status = c.asleep_until && c.status === 'active' ? `Asleep until ${clock(c.asleep_until)}`
+    : { active: 'Awake', paused: 'Paused', out_of_budget: 'Out of budget until the reset' }[c.status] || c.status;
   return [
     el('div', { class: 'head' }, face(c),
       el('div', {}, el('h1', {}, c.name),
         el('div', { class: 'sub' }, `${status} · with you since ${new Date(c.created_at).toLocaleDateString(undefined,
           { day: 'numeric', month: 'long', year: 'numeric' })} · ${num(c.events_total)} events on record`))),
     el('div', { class: 'stats' },
-      stat('Next wake-up', w ? until(w.due_at) : 'none set', w ? `${clock(w.due_at)}, ${w.trigger}` : ''),
+      c.asleep_until ? stat('Asleep', `until ${clock(c.asleep_until)}`, '')
+        : stat('Next wake-up', w ? until(w.due_at) : 'none set', w ? `${clock(w.due_at)}, ${w.trigger}` : ''),
       stat('Last spoke with you', ago(c.about_user.last_contact)),
       stat('Own time today', `${Math.round(share(b.auto) * 100)}%`, `${num(b.auto.spent)} tokens`, share(b.auto)),
       stat('Chat today', `${Math.round(share(b.chat) * 100)}%`, `${num(b.chat.spent)} tokens`, share(b.chat)),
