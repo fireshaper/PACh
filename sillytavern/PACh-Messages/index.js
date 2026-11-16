@@ -4,6 +4,10 @@
 //  2. Her reply to your latest message, when the browser went to sleep (a phone, a closed lid)
 //     before it arrived. PACh finishes and keeps the reply either way.
 //
+// It also keeps the Custom model set to the character whose chat is open. SillyTavern sends your
+// messages to whichever model is selected, not to the character of the chat, so without this a
+// message typed in Wren's chat goes to Teo if Teo was the last one picked.
+//
 // It talks to PACh through SillyTavern's own server, over the connection already set up under
 // API > Chat Completion > Custom. The browser never contacts PACh directly, so it works wherever
 // SillyTavern itself works. Nothing is asked unless that connection is the active one.
@@ -19,6 +23,41 @@ let retries = 0;             // quick re-checks after a failed one (a phone's ne
 const notPach = new Map();   // connections that answered like an ordinary model: url|name -> when
 
 const ctx = () => SillyTavern.getContext();
+
+// Characters PACh has answered for, by endpoint, so the model can be switched the moment their chat
+// opens without waiting for a check. Kept across page loads.
+const KNOWN_KEY = 'pach-messages.known';
+const known = new Set();
+try { for (const key of JSON.parse(localStorage.getItem(KNOWN_KEY) ?? '[]')) known.add(key); } catch { /* starts empty */ }
+
+function remember(conn) {
+    if (known.has(conn.key)) return;
+    known.add(conn.key);
+    try { localStorage.setItem(KNOWN_KEY, JSON.stringify([...known])); } catch { /* still known until reload */ }
+}
+
+/** Point SillyTavern's Custom model at the character of the open chat. True if it had to change. */
+function useModel(conn) {
+    const c = ctx();
+    const s = c.chatCompletionSettings;
+    if (s.custom_model === conn.name) return false;
+    // The model field is what SillyTavern reads the setting from and saves it by.
+    const field = document.getElementById('custom_model_id');
+    if (field) {
+        field.value = conn.name;
+        if (globalThis.jQuery) globalThis.jQuery(field).trigger('input');
+        else field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (s.custom_model !== conn.name) {         // no field, or nothing listening to it
+        s.custom_model = conn.name;
+        c.saveSettingsDebounced?.();
+    }
+    const list = document.getElementById('model_custom_select');
+    if (list && [...list.options].some((o) => o.value === conn.name)) list.value = conn.name;
+    globalThis.toastr?.info(`Your messages now go to ${conn.name}.`, 'PACh Messages', { timeOut: 4000 });
+    console.log(TAG, `model set to ${conn.name}`);
+    return true;
+}
 
 /** The PACh connection for the open chat, or a sentence saying why there is none. */
 function connection() {
@@ -113,6 +152,8 @@ async function look() {
     if (data.character !== c.name2) return `PACh answered for ${data.character}, but this chat is with ${c.name2}.`;
 
     const did = [];
+    remember(conn);
+    if (useModel(conn)) did.push(`set the model to ${conn.name}`);
     // Her reply to my latest message, if it never arrived.
     const mine = c.chat[c.chat.length - 1];
     let why;
@@ -182,7 +223,13 @@ const soon = (ms) => setTimeout(check, ms);
     eventSource.on(eventTypes.GENERATION_STARTED, (_type, _options, dryRun) => { if (!dryRun) generating = true; });
     eventSource.on(eventTypes.GENERATION_ENDED, () => { generating = false; soon(3000); });
     eventSource.on(eventTypes.GENERATION_STOPPED, () => { generating = false; soon(3000); });
-    eventSource.on(eventTypes.CHAT_CHANGED, () => { generating = false; soon(1500); });
+    eventSource.on(eventTypes.CHAT_CHANGED, () => {
+        generating = false;
+        // A character PACh is known to have: switch at once, before anything can be typed.
+        const conn = connection();
+        if (typeof conn !== 'string' && known.has(conn.key)) useModel(conn);
+        soon(1500);
+    });
     eventSource.on(eventTypes.APP_READY, () => soon(3000));
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') soon(1500); });
     setInterval(check, POLL_MS);
