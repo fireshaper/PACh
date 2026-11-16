@@ -913,7 +913,8 @@ class TickEngine:
                 force_reflect = True
             else:
                 ctx = ToolContext(self.store, self.clock, cid, cfg, tick_id, self.workspace_root / str(cid),
-                                  story=bool(arc))
+                                  story=bool(arc), card=cards.card_block(char["seed_card"]) + " " + " ".join(
+                                      e["content"] for e in char["seed_card"].get("lore", [])))
                 try:
                     outcome = tool.fn(ctx, args)
                     seen.update(s for s in (sig, once) if s)

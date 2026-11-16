@@ -26,6 +26,7 @@ class ToolContext:
     tick_id: int
     workspace: Path
     story: bool = False   # this wake-up moves one of her story arcs on: the subject is meant to come up again
+    card: str = ""        # what the card says about her, so a note cannot be the card said back
 
 
 @dataclass
@@ -113,6 +114,26 @@ def _same_subject(new: str, old: str, threshold: float = 0.6) -> bool:
     return len(mine) >= 6 and len(mine & _words(old)) / len(mine) >= threshold
 
 
+def _restates(text: str, source: str) -> bool:
+    """True if most of `text` is sentences that say what one passage of `source` already says.
+
+    Measured sentence against passage, not against the whole source: a new event is made of the
+    card's own words (the crate, hold three) and must not be refused for that.
+    """
+    from .memory import stems     # memory imports this module
+    passages = [stems(p) for p in re.split(r"(?<=[.!?])\s+|\n+", source)]
+    passages = [a | b for a, b in zip(passages, passages[1:] + [set()])]   # a fact can straddle two sentences
+    total = known = 0
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        mine = stems(sentence)
+        if len(mine) < 4:
+            continue
+        total += len(mine)
+        if any(len(mine & p) / len(mine) >= 0.8 for p in passages):
+            known += len(mine)
+    return total > 0 and known / total >= 0.6
+
+
 def _words(text: str) -> set[str]:
     """The distinctive words of a text: four letters or more, minus the commonest."""
     return {w for w in re.findall(r"[a-z0-9']{4,}", text.lower()) if w not in _COMMON}
@@ -152,6 +173,11 @@ def note_event(ctx: ToolContext, args: dict) -> str:
         raise ToolError("text is required: a sentence or two about what happened or what you thought")
     # Asked for one to three sentences; a small model will write a page and wander off the facts.
     text = " ".join(re.split(r"(?<=[.!?])\s+", text)[:4])[:600]
+    # Asked what has happened, a small model reads a line of its card back ("I received a sealed
+    # crate in hold three"). That is how things already were, not something new.
+    if _restates(text, ctx.card):
+        raise ToolError("that is how things already were, not something that has happened since; note "
+                        "something new that happened today, or sleep")
     recent = ctx.store.events_of_types(ctx.character_id, ("life",), 12)
     # A lower bar than elsewhere: a note that opens with the same sentences as an earlier one is that note again.
     # A step in a story arc is about the same letter or the same crate as the last one, in many of the

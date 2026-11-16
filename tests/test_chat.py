@@ -687,6 +687,17 @@ class StoryTests(Base):
         self.assertIn("(said) I've got the old deck", self.engine.chat(cid, "!forget corvane").reply)
         self.assertEqual(self.told(cid), [])
 
+    def test_a_note_that_reads_the_card_back_is_not_an_event(self):
+        cid = self.wren()
+        self.script(act("note_event", text="I have the old brass clockwork in pieces on the kitchen table, missing one gear."),
+                    act("note_event", text="I took the clockwork off the kitchen table and found the missing "
+                                           "gear had rolled under the stove all along."))
+        self.assertEqual(self.engine.tick(cid, "timer").actions, ["note_event"])
+        notes = [e["text"] for e in self.store.events_of_types(cid, ("life",), 5)]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("rolled under the stove", notes[0])
+        self.assertIn("how things already were", self.model.calls[-1][2])
+
     def test_threads_are_taken_from_the_card_once_and_only_what_it_says(self):
         cid = self.wren()
         self.engine.arc_days = (2, 4)
