@@ -51,7 +51,7 @@ def extract_json(text: str) -> dict | None:
 class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
-    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500}
+    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500, "presence": 60}
 
     # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
     # not enough: KoboldCpp 1.123 with a roleplay model answers it with an empty array.
@@ -76,6 +76,10 @@ class OpenAICompatBackend:
                        "type": "object", "properties": {"from": {"type": "integer"}, "doing": _TEXT},
                        "required": ["from", "doing"]}}},
                    "required": ["day"]},
+        "presence": {"type": "object",
+                     "properties": {"where": {"type": "string", "enum": ["here", "coming", "away", "same"]},
+                                    "minutes": {"type": ["integer", "null"]}},
+                     "required": ["where", "minutes"]},
     }
 
     def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 300,
@@ -136,6 +140,7 @@ class ScriptedModel:
         "arcs": '{"threads": []}',
         "mood": '{"mood": ""}',
         "rhythm": '{"day": []}',
+        "presence": '{"where": "same", "minutes": null}',
     }
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:
@@ -207,6 +212,13 @@ class DemoModel:
 
     def _mood(self, user: str) -> str:
         return json.dumps({"mood": "content with the day so far"})
+
+    def _presence(self, user: str) -> str:
+        said = user.rsplit("newest message:", 1)[-1].lower()
+        where = ("here" if re.search(r"\b(arrived|i'm here|made it|got here|stepped off)\b", said)
+                 else "coming" if re.search(r"\b(on my way|on the way|be there|on board)\b", said)
+                 else "away" if re.search(r"\b(home|leaving|have to go|goodbye)\b", said) else "same")
+        return json.dumps({"where": where, "minutes": None})
 
     def _rhythm(self, user: str) -> str:
         return json.dumps({"day": [{"from": 7, "doing": "getting up and having breakfast"},

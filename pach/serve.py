@@ -74,6 +74,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     wake = engine.asleep_until(person["id"]) if engine else None
                     person["asleep_until"] = wake.isoformat() if wake else None
                     person["usual"] = engine.usual_part(person["id"]) if engine and not wake else None
+                    if engine:
+                        person["presence"] = engine.where(person["id"])     # a visit gone quiet reads as over
                     file = card_files.get(person["id"])
                     person["card_file"] = Path(file).name if file else None
                 self._json(200, {"now": store._now(), "characters": people})
@@ -224,6 +226,8 @@ def main() -> None:
                          "(default 2-4); 'off' to leave their lives as the card has them")
     ap.add_argument("--no-mood", action="store_true",
                     help="do not ask characters how they feel after something has happened")
+    ap.add_argument("--no-visits", action="store_true",
+                    help="do not work out from what you say whether you are with a character in person")
     ap.add_argument("--no-rhythm", action="store_true",
                     help="do not give characters an ordinary day (what they are usually doing at each hour)")
     ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept other machines (no auth!)")
@@ -252,7 +256,7 @@ def main() -> None:
 
     engine.sleep_hours = None if args.sleep == "off" else tuple(int(h) % 24 for h in args.sleep.split("-"))[:2]
     engine.night_event_chance = args.night_events
-    engine.moods, engine.rhythm = not args.no_mood, not args.no_rhythm
+    engine.moods, engine.rhythm, engine.visits = not args.no_mood, not args.no_rhythm, not args.no_visits
     engine.arc_days = None if args.arc_days == "off" else tuple(float(d) for d in args.arc_days.split("-"))[:2]
 
     def show(wakeup: dict, r) -> None:

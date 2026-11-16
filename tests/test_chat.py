@@ -8,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from pach.cards import load_card
+from pach.clock import parse
 from pach.serve import import_cards, make_server
 from pach.store import CharacterConfig
 from tests.test_engine import Base, act
@@ -694,6 +695,97 @@ class ChatTests(Base):
                          "Rory works at the bait shop in town. "
                          "Rory has next Monday off and may come out on the ferry.")
         self.assertNotIn("Quiet day.", self.model.calls[-1][2])     # old notes are not shown to be copied
+
+
+class VisitTests(Base):
+    """Knowing when the user is on the way, there in person, and gone again."""
+
+    wren, system_prompt = ChatTests.wren, ChatTests.system_prompt
+
+    def where(self, cid):
+        return self.engine.where(cid)["state"]
+
+    def says(self, cid, text, where=None, minutes=None):
+        if where:
+            self.script(json.dumps({"where": where, "minutes": minutes}), purpose="presence")
+        self.script("Good.", purpose="chat")
+        return self.engine.chat(cid, text)
+
+    def feed(self, cid):
+        return [e["text"] for e in self.store.feed(cid)]
+
+    def test_setting_off_arriving_and_leaving_are_noticed_from_what_the_user_says(self):
+        cid = self.wren()
+        self.says(cid, "Hey Wren, I'm on the way out to Skerry now. Just got on board the ferry.", "coming")
+        self.assertEqual(self.where(cid), "coming")
+        self.assertIn("## Rory is on their way to you", self.system_prompt())
+        self.assertIn("did not say when", self.system_prompt())
+        self.says(cid, "I think I'll be there in about an hour.", "coming", 55)
+        due = parse(self.engine.where(cid)["due_at"])
+        self.assertEqual(due, self.clock.now() + timedelta(minutes=60))       # the user's words, not the model's sum
+        self.assertIn(f"about {due.astimezone():%H:%M}", self.system_prompt())
+        self.assertIn("you are still writing to each other", self.system_prompt())
+        self.assertNotIn("is here with you", self.system_prompt())
+        self.clock.advance(timedelta(minutes=70))
+        self.says(cid, "*comes up the path with a rod case under one arm* Kettle on?", "here")   # no set phrase needed
+        self.assertEqual(self.where(cid), "here")
+        prompt = self.system_prompt()
+        self.assertIn("## Rory is here with you", prompt)
+        self.assertIn("talking face to face", prompt)
+        self.assertTrue(prompt.rstrip().endswith("not as someone you are writing to."))
+        self.assertIn("Rory arrived to visit in person.", self.feed(cid))
+        self.clock.advance(timedelta(hours=5))
+        self.says(cid, "Right, I have to catch the ferry back. Thank you for the pie.", "away")
+        self.assertEqual(self.where(cid), "away")
+        self.assertIn("Rory left after a visit of 5 hours.", self.feed(cid))
+        self.assertNotIn("is here with you", self.system_prompt())
+
+    def test_the_model_is_only_asked_when_the_message_could_mean_a_move_and_only_believed_with_a_phrase(self):
+        cid = self.wren()
+        asked = lambda: sum(c[0] == "presence" for c in self.model.calls)
+        self.says(cid, "How is the clockwork? I have to go to work soon.")       # leaving, but was never there
+        self.assertEqual(asked(), 0)
+        self.says(cid, "I wish I was on my way to you.", "same")
+        self.assertEqual((asked(), self.where(cid)), (1, "away"))
+        self.script(json.dumps({"where": "here", "minutes": None}), purpose="presence")   # an answer nothing backs
+        self.says(cid, "I might be heading over next month.")
+        self.assertEqual(self.where(cid), "away")
+        self.says(cid, "I'm on my way, see you in 2 hours.", "coming")
+        self.says(cid, "The sea is rough. Is Bishop on the slip?", "here")        # too early to have walked in
+        self.assertEqual(self.where(cid), "coming")
+
+    def test_commands_set_it_directly_and_a_visit_nobody_ended_is_over_after_a_quiet_day(self):
+        cid = self.wren()
+        before = len(self.model.calls)
+        self.assertIn("expected about", self.engine.chat(cid, "!coming 45 minutes").reply)
+        self.assertEqual(parse(self.engine.where(cid)["due_at"]), self.clock.now() + timedelta(minutes=45))
+        self.assertEqual([w["trigger"] for w in self.store.due_wakeups(self.clock.now() + timedelta(hours=1))
+                          if w["trigger"] == "expected"], ["expected"])
+        self.assertIn("in person", self.engine.chat(cid, "!here").reply)
+        self.assertFalse([w for w in self.store.due_wakeups(self.clock.now() + timedelta(hours=1))
+                          if w["trigger"] == "expected"])
+        self.assertEqual(len(self.model.calls), before)
+        self.clock.advance(timedelta(hours=17))
+        self.assertEqual(self.where(cid), "away")
+        self.assertIn("is not with Wren", self.engine.chat(cid, "!where").reply)
+        self.assertIn("Rory's visit is over; they have gone home.", self.feed(cid))
+        self.engine.visits = False
+        self.assertIn("turned off", self.engine.chat(cid, "!here").reply)
+
+    def test_she_is_woken_when_the_user_is_due_and_knows_they_are_there_in_her_own_time(self):
+        cid = self.wren()
+        self.engine.chat(cid, "!coming 30 minutes")
+        self.clock.advance(timedelta(minutes=31))
+        self.engine.tick(cid, "expected")
+        asked = next(c for c in reversed(self.model.calls) if c[0] == "decide")[2]
+        self.assertIn("this is about when Rory said they would arrive", asked)
+        self.assertIn("they may be about to walk in", asked)
+        self.engine.chat(cid, "!here")
+        self.assertEqual(self.engine.tick(cid, "expected").outcome, "idle")     # already arrived: nothing to look out for
+        self.engine.tick(cid, "timer")
+        asked = next(c for c in reversed(self.model.calls) if c[0] == "decide")[2]
+        self.assertIn("is staying with you in person", asked)
+        self.assertIn("do not write what Rory said or did", asked)
 
 
 class ServerTests(Base):

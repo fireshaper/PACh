@@ -220,6 +220,13 @@ function stat(label, value, note, share) {
       : el('div', { class: 'bar' }, el('i', { class: share > 0.85 ? 'hot' : '', style: `width:${Math.min(100, share * 100)}%` })));
 }
 
+function visit(c) {
+  const p = c.presence;
+  if (!p || p.state === 'away') return '';
+  if (p.state === 'here') return ` · ${c.user} is there in person since ${clock(p.ts)}`;
+  return ` · ${c.user} is on the way${p.due_at ? `, expected ${clock(p.due_at)}` : ''}`;
+}
+
 function drawHead(c) {
   const b = c.budget, w = c.next_wakeup;
   const share = (x) => (x.cap ? x.spent / x.cap : 0);
@@ -228,7 +235,7 @@ function drawHead(c) {
   return [
     el('div', { class: 'head' }, face(c),
       el('div', {}, el('h1', {}, c.name),
-        el('div', { class: 'sub' }, `${status}${c.mood && !c.asleep_until ? ` · feeling ${c.mood.text}` : ''} · with you since ${new Date(c.created_at).toLocaleDateString(undefined,
+        el('div', { class: 'sub' }, `${status}${c.mood && !c.asleep_until ? ` · feeling ${c.mood.text}` : ''}${visit(c)} · with you since ${new Date(c.created_at).toLocaleDateString(undefined,
           { day: 'numeric', month: 'long', year: 'numeric' })} · ${num(c.events_total)} events on record`))),
     el('div', { class: 'stats' },
       c.asleep_until ? stat('Asleep', `until ${clock(c.asleep_until)}`, '')

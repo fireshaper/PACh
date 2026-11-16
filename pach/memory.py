@@ -45,7 +45,7 @@ _JUST = re.compile(r"(?i)\b(I've|I have|has|have|had)\s+just\b")
 _UNDER_WAY = re.compile(
     r"(?i)\b(?:(?:is|are|am|was|were)|\w+'(?:s|m|re))\s+(?:\w+ly\s+|now\s+|still\s+)?"
     r"(?:on (?:their|his|her|my|your|our|the) way|en route|about to|heading|coming|arriving|travell?ing|"
-    r"bringing|sailing|driving|walking|crossing)\b"
+    r"here|bringing|sailing|driving|walking|crossing)\b"
     r"|\b(?:right now|at the moment|at present|currently|any minute|in (?:about )?(?:an?|half an|a few|\d+) "
     r"(?:hours?|minutes?))\b")
 # With a day named it is an arrangement, which is worth keeping: "Tam Orrin is coming on Thursday".

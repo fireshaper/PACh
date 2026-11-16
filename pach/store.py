@@ -144,6 +144,13 @@ CREATE TABLE IF NOT EXISTS rhythm (
     from_hour INTEGER NOT NULL,         -- local hour this part of her ordinary day begins
     doing TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS presence (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    state TEXT NOT NULL,                -- away | coming | here: where the user is. The newest row stands
+    due_at TEXT,                        -- coming: when they said they would arrive, if they said
+    ts TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ticks (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
@@ -489,6 +496,9 @@ class RecordStore:
         self._exec("DELETE FROM wakeups WHERE character_id=? AND trigger=? AND fired_at IS NULL", (cid, trigger))
         self.add_wakeup(cid, due_at, trigger, payload)
 
+    def clear_pending(self, cid: int, trigger: str) -> None:
+        self._exec("DELETE FROM wakeups WHERE character_id=? AND trigger=? AND fired_at IS NULL", (cid, trigger))
+
     def replace_timer(self, cid: int, due_at: datetime, payload: dict | None = None) -> None:
         self.replace_pending(cid, "timer", due_at, payload)
 
@@ -610,6 +620,15 @@ class RecordStore:
     def rhythm(self, cid: int) -> list[dict]:
         return self._all("SELECT from_hour, doing FROM rhythm WHERE character_id=? ORDER BY id", (cid,))
 
+    # -- presence: whether the user is with her in person ----------------
+    def set_presence(self, cid: int, state: str, due_at: datetime | None = None) -> None:
+        self._exec("INSERT INTO presence(character_id, state, due_at, ts) VALUES (?,?,?,?)",
+                   (cid, state, iso(due_at) if due_at else None, self._now()))
+
+    def presence(self, cid: int) -> dict:
+        row = self._one("SELECT state, due_at, ts FROM presence WHERE character_id=? ORDER BY id DESC LIMIT 1", (cid,))
+        return row or {"state": "away", "due_at": None, "ts": None}
+
     # -- the dashboard ---------------------------------------------------
     def overview(self, cid: int, events: int = 400) -> dict:
         """Everything the dashboard page shows for one character, as plain JSON-ready values."""
@@ -642,6 +661,7 @@ class RecordStore:
                      for a in self.arcs(cid) if a["status"] != "seed"],
             "mood": self.mood(cid),
             "rhythm": self.rhythm(cid),
+            "presence": self.presence(cid),
             "events": rows[::-1],
             "events_total": self._one("SELECT COUNT(*) AS n FROM events WHERE character_id=?", (cid,))["n"],
         }

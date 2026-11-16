@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import cards, memory
-from .clock import UTC, Clock, parse
+from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .store import CharacterConfig, RecordStore
 from .tools import Tool, ToolContext, ToolError, _contained, _same_subject, _words, default_tools
@@ -117,6 +117,52 @@ they fit who you are and where you live as written below. Only the routine: noth
 
 # Sentences of a reply that say something about her own life: these are kept, so that she says the same
 # thing next month. Not questions, and not what she only might do.
+PRESENCE_SYSTEM = """Work out where {user} is, from what {user} has just said to {name}.
+Reply with ONE JSON object and nothing else: {{"where": "here" | "coming" | "away" | "same", "minutes": <number or null>}}
+- "here": {user} says they have arrived and are now with {name} in person.
+- "coming": {user} says they are travelling to {name} now, or are setting off today. "minutes" is how long
+  until they arrive, if they said.
+- "away": {user} says they have left or are leaving, or that they are not coming after all.
+- "same": nothing {user} said changes where they are. A plan for another day, a wish, a question or a
+  story about the past is "same"."""
+
+# Phrases that could mean the user has moved. They only decide whether the model is asked, and its
+# answer is only believed where one of them is there to back it.
+_WHERE_CUES = {
+    "here": re.compile(
+        r"(?i)\b(?:i'?m|i am|we'?re|we are) (?:finally |just |now )?(?:here|at (?:the|your) \w+)\b"
+        r"|\b(?:just|have|i'?ve|we'?ve|finally) (?:now )?(?:arrived|landed|docked|got in|got here|made it)\b"
+        r"|\bmade it\b|\bstepp(?:ed|ing|s) (?:off|ashore|inside|in)\b|\bknock(?:s|ed|ing)? (?:on|at)\b"
+        r"|\bwalk(?:s|ed|ing)? (?:up to|in|into|through)\b"),
+    "coming": re.compile(
+        r"(?i)\bon (?:my|the|our) way\b|\b(?:heading|coming|setting|driving|sailing|walking) (?:over|out|off|up|down|across)\b"
+        r"|\b(?:be|get) there (?:in|by|soon|around|about|at)\b|\bon board\b"
+        r"|\b(?:got|getting|i'?m|am) on (?:the|a) (?:ferry|boat|train|bus|plane|road)\b|\bsee you (?:soon|in (?:an?|\d))"),
+    "away": re.compile(
+        r"(?i)\b(?:heading|going|go|off|back|get|got|getting|drive|driving|sail|sailing) (?:back )?home\b"
+        r"|\b(?:i'?m|i am) (?:home|back home|off now|off|leaving)\b|\b(?:have|need|got|ought|going) to (?:go|leave|head|catch)\b"
+        r"|\b(?:ferry|boat|train|bus|flight) (?:back|home)\b|\bgood ?bye\b|\b(?:i|we)(?:'ve| have)? left\b"
+        r"|\bleaving (?:now|soon|today|tonight|in)\b|\b(?:not|can't|cannot|won't) (?:coming|make it|be coming)\b"),
+}
+_COUNT = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "ten": 10,
+          "couple of": 2, "a couple of": 2, "few": 3, "a few": 3}
+
+
+def _minutes(text: str) -> int | None:
+    """How long the text says something will take: "about an hour", "20 minutes", "an hour and a half"."""
+    t = text.lower()
+    if re.search(r"\bhalf an hour\b", t):
+        return 30
+    m = re.search(r"\b(\d+(?:\.\d+)?|a couple of|a few|couple of|few|an?|one|two|three|four|five|six|ten) ?"
+                  r"(hours?|hrs?|h|minutes?|mins?|m)\b( and a half)?", t)
+    if not m:
+        return None
+    n = _COUNT.get(m.group(1)) or float(m.group(1))
+    if m.group(2)[0] == "h":
+        n = n * 60 + (30 if m.group(3) else 0)
+    return int(n) if 0 < n <= 48 * 60 else None
+
+
 _FIRST_PERSON = re.compile(r"(?i)\b(I|I'm|I've|I'd|I'll|my|mine|we|we've|we're|our)\b")
 _UNSURE = re.compile(r"(?i)\b(wonder\w*|hop(e|es|ing)|might|maybe|perhaps|someday|not sure|don't know|suppose)\b")
 
@@ -361,6 +407,9 @@ class TickEngine:
         self.moods = True                  # ask how she feels after something has happened
         self.rhythm = True                 # ask once for her ordinary day, and tell her what part of it this is
         self._rhythm_asked: dict[int, object] = {}
+        # Visits: whether the user is away, on the way or with her in person, worked out from what they say.
+        self.visits = True
+        self.visit_lapse = timedelta(hours=16)       # a visit nobody ended is over after this long without a word
 
     # -- public ----------------------------------------------------------
     def tick(self, character_id: int, trigger: str, payload: dict | None = None) -> TickResult:
@@ -481,6 +530,13 @@ class TickEngine:
             self.store.add_event(cid, "chat", f"{cfg.user_name}: {said}", tick_id, importance=0.5,
                                  provenance="user", meta={"n": len(history)})
 
+        noticed: list = []
+        noticing = 0
+        if self.visits:
+            self._lapse(char)
+            if not regen:
+                noticing = self._notice_where(char, said, tick_id, noticed)
+
         topics = self.store.open_topics(cid)[-2:]
         unseen = self.store.take_undelivered_initiated(cid)
         # The client sends its whole transcript, yesterday's conversation included. Given all of it as
@@ -543,7 +599,7 @@ class TickEngine:
                                for m in window[:-1])
         folded = system + (f"\n## The conversation so far\n{transcript}" if transcript else "") + \
             "\n## Your task\n" + CHAT_NO_ECHO.format(name=char["name"], user=cfg.user_name)
-        text, tokens, attempts = "", 0, []
+        text, tokens, attempts = "", noticing, []
         for attempt in range(3):
             if attempt == 0:
                 reply = self.main.chat(system, window, cfg.chat_max_tokens)
@@ -576,8 +632,8 @@ class TickEngine:
         self.store.replace_pending(cid, "after_chat",
                                    self.clock.now() + timedelta(minutes=cfg.after_chat_minutes))
         self.store.end_tick(tick_id, "replied", tokens,
-                            [{"purpose": "chat", "system": system, "messages": window,
-                              "responses": attempts, "tokens": tokens}])
+                            noticed + [{"purpose": "chat", "system": system, "messages": window,
+                                        "responses": attempts, "tokens": tokens - noticing}])
         return TickResult(tick_id, "replied", tokens, reply=text)
 
     def _keep_told(self, char: dict, event_id: int, reply: str) -> None:
@@ -670,6 +726,7 @@ class TickEngine:
         name, user = char["name"], cfg.user_name
         ident = self.store.identity(cid)
         rel = self.store.get_relationship(cid, "user")
+        here = self.where(cid)["state"] == "here"
         parts = [CHAT_SYSTEM.format(name=name, user=user), "## Who you are", cards.card_block(card) or name]
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
@@ -697,11 +754,15 @@ class TickEngine:
                       "say now agrees with it."]
         parts += ["## Now", _clock_line(self.clock.now())
                   + (f". You last spoke with {user} {_ago(gap)} ago." if gap and gap > 1800 else "")
-                  + (f" You were asleep; {user}'s message has woken you." if woken else "")]
+                  + ("" if not woken else f" You were asleep; {user} has woken you." if here
+                     else f" You were asleep; {user}'s message has woken you.")]
         usual = None if woken else self.usual(cid)
-        if usual:
+        if usual and here:
+            parts.append(f"Your usual routine at this hour: {usual}. With {user} here it may well be set aside.")
+        elif usual:
             parts.append(f"Your usual routine at this hour: {usual}. It is what {user}'s message finds you in the "
                          "middle of; mention it only if it fits.")
+        parts += self._where_block(char, chat=True)
         parts += self._mood_block(cid, user)
         life = self.store.events_of_types(cid, ("life",), 6)
         news: list[dict] = []
@@ -740,7 +801,139 @@ class TickEngine:
             parts.append(f"You and {user} have not spoken for {_ago(gap)}. After answering them, tell them one "
                          "thing from the list of what has happened since: the actual thing you found, saw or "
                          "did, in a sentence or two. Not a general remark that all is well.")
+        if here:
+            parts.append(f"{user} is in the room with you. Speak to them as someone who is there, not as someone "
+                         "you are writing to.")
         return "\n".join(parts)
+
+    # -- visits ----------------------------------------------------------
+    def where(self, cid: int) -> dict:
+        """Where the user is: {"state": away | coming | here, "due_at", "ts"}. Reads only.
+
+        A visit nobody ended, or a journey that never arrived, counts as away once it has gone quiet
+        for long enough ("lapsed"); `_lapse` is what writes that down.
+        """
+        p = self.store.presence(cid)
+        if not self.visits or p["state"] == "away":
+            return {"state": "away", "due_at": None, "ts": p["ts"]}
+        now = self.clock.now()
+        last = self.store.last_event_of_type(cid, "chat")
+        heard = max(parse(p["ts"]), parse(last["ts"])) if last else parse(p["ts"])
+        if p["state"] == "here":
+            over = now - heard > self.visit_lapse
+        else:
+            over = now - max(heard, parse(p["due_at"]) if p["due_at"] else heard) > timedelta(hours=6)
+        return {"state": "away", "due_at": None, "ts": p["ts"], "lapsed": p["state"]} if over else p
+
+    def _lapse(self, char: dict) -> None:
+        if self.where(char["id"]).get("lapsed"):
+            self._move(char, "away", lapsed=True)
+
+    def _move(self, char: dict, to: str, due: datetime | None = None, tick_id: int | None = None,
+              lapsed: bool = False) -> None:
+        """Record that the user is now away, coming or here, with what that means for her day."""
+        cid, user, now = char["id"], char["config"].user_name, self.clock.now()
+        was = self.store.presence(cid)
+        if was["state"] == to and (to != "coming" or ((iso(due) if due else None) == was["due_at"])):
+            return
+        self.store.set_presence(cid, to, due if to == "coming" else None)
+        self._expect(cid, due if to == "coming" else None)
+        if to == "here":
+            # A life event: it is part of her day, and what a later look-back can remember the visit by.
+            self.store.add_event(cid, "life", f"{user} arrived to visit in person.", tick_id, importance=0.7,
+                                 meta={"from": "visit"})
+        elif to == "coming":
+            when = f", expected about {_local(due):%H:%M}" if due else ""
+            self.store.add_event(cid, "observation", f"{user} is on the way{when}.", tick_id, importance=0.4,
+                                 provenance="system")
+        elif was["state"] == "here":
+            stayed = _ago((now - parse(was["ts"])).total_seconds())
+            self.store.add_event(cid, "life", f"{user}'s visit is over; they have gone home." if lapsed
+                                 else f"{user} left after a visit of {stayed}.", tick_id, importance=0.7,
+                                 meta={"from": "visit"})
+        else:
+            self.store.add_event(cid, "observation", f"{user} did not arrive." if lapsed
+                                 else f"{user} is no longer on the way.", tick_id, importance=0.4, provenance="system")
+
+    def _expect(self, cid: int, due: datetime | None) -> None:
+        """One wake-up at the time they said they would arrive, so she can look out for them."""
+        self.store.clear_pending(cid, "expected")
+        if due and due > self.clock.now():
+            self.store.add_wakeup(cid, due, "expected")
+
+    def _notice_where(self, char: dict, said: str, tick_id: int, audit: list) -> int:
+        """See whether the user's message means they have set off, arrived or left. Returns tokens used.
+
+        The model is only asked when the message has a phrase that could mean it, or while they are on
+        the way; and its answer is only believed when such a phrase backs it.
+        """
+        cid, cfg = char["id"], char["config"]
+        user, now = cfg.user_name, self.clock.now()
+        was = self.where(cid)
+        cues = {k for k, rx in _WHERE_CUES.items() if rx.search(said)} - {was["state"]}
+        if was["state"] == "away":
+            cues.discard("away")
+        said_when = _minutes(said) if was["state"] == "coming" or "coming" in cues else None
+        if not cues and was["state"] != "coming":
+            return 0
+        label = {"away": "somewhere else, not with", "coming": "on the way to", "here": "in person with"}[was["state"]]
+        recent = self.store.events_of_types(cid, ("chat",), 5)
+        ask = (f"Until now {user} was {label} {char['name']}.\n\nThe conversation:\n"
+               + "\n".join(e["text"][:300] for e in recent[:-1])
+               + f"\n\n{user}'s newest message: {said[:600]}\n\nWhere is {user} now? Answer with the JSON object only.")
+        system = PRESENCE_SYSTEM.format(name=char["name"], user=user)
+        try:
+            reply = self.main.complete("presence", system, ask)
+        except ModelError:
+            return 0                      # the reply still goes out; where they are stays as it was
+        self.store.charge(cid, "chat", reply.tokens, "presence", tick_id)
+        audit.append({"purpose": "presence", "system": system, "user": ask, "response": reply.text,
+                      "tokens": reply.tokens})
+        data = extract_json(reply.text) or {}
+        to = str(data.get("where") or "same").lower()
+        if to not in ("here", "coming", "away"):
+            return reply.tokens
+        due = None
+        if to == "coming":
+            minutes = said_when or (data.get("minutes") if isinstance(data.get("minutes"), (int, float))
+                                    and not isinstance(data.get("minutes"), bool) else None)
+            if to == was["state"] and not said_when:
+                return reply.tokens          # still on the way, and no new time was given
+            due = now + timedelta(minutes=minutes) if minutes and 0 < minutes <= 48 * 60 else \
+                (parse(was["due_at"]) if was["due_at"] else None)
+        # While they are on the way and the time they gave is near or past, "here" needs no set phrase:
+        # people arrive by walking in.
+        near = (to == "here" and was["state"] == "coming"
+                and (not was["due_at"] or parse(was["due_at"]) - now <= timedelta(minutes=15)))
+        if to in cues or near or (to == "coming" and to == was["state"]):
+            self._move(char, to, due, tick_id)
+        return reply.tokens
+
+    def _where_block(self, char: dict, chat: bool) -> list[str]:
+        cid, user, now = char["id"], char["config"].user_name, self.clock.now()
+        w = self.where(cid)
+        if w["state"] == "here":
+            since = _ago((now - parse(w["ts"])).total_seconds())
+            return [f"## {user} is here with you",
+                    (f"{user} arrived {since} ago and is with you in person, where you live. You are talking face to "
+                     f"face. Nobody is writing, typing or sending messages, and there is no journey left to wish them "
+                     f"well on. What {user} writes is what they say and do in front of you. Whatever is written above "
+                     "about writing to each other is how things usually are, not how they are today.") if chat else
+                    (f"{user} arrived {since} ago and is staying with you in person. message_user is something you "
+                     f"say to them aloud. If you note something, note what you did; do not write what {user} said "
+                     "or did, which only they can tell.")]
+        if w["state"] == "coming":
+            if w["due_at"]:
+                due = parse(w["due_at"])
+                gap = (due - now).total_seconds()
+                when = (f"They said they would arrive about {_local(due):%H:%M}, "
+                        + (f"in {_ago(gap)}." if gap > 0 else f"which was {_ago(-gap)} ago: they may be about to walk in."))
+            else:
+                when = "They did not say when they will arrive."
+            return [f"## {user} is on their way to you",
+                    when + (f" They are not with you yet: until {user} says they have arrived, you are still "
+                            "writing to each other." if chat else " They are not with you yet.")]
+        return []
 
     def _background(self, char: dict, text: str) -> str:
         """Card lore and her own lasting memories whose words come up in `text`."""
@@ -783,8 +976,24 @@ class TickEngine:
         if verb == "delivered":
             ids = [int(n) for n in re.findall(r"\d+", rest)]
             return f"(PACh:ok {self.store.mark_delivered(cid, ids)})"
+        if verb in ("here", "coming", "away", "where"):
+            if not self.visits:
+                return "(PACh: visits are turned off.)"
+            self._lapse(char)
+            if verb != "where":
+                minutes = _minutes(rest) or (int(rest) if rest.isdigit() and 0 < int(rest) <= 48 * 60 else None)
+                self._move(char, verb, self.clock.now() + timedelta(minutes=minutes) if minutes else None)
+            w, user = self.where(cid), char["config"].user_name
+            return "(PACh: " + (
+                f"{user} is with {char['name']} in person, since {_local(w['ts']):%a %H:%M}. !away when you leave."
+                if w["state"] == "here" else
+                f"{user} is on the way to {char['name']}"
+                + (f", expected about {_local(w['due_at']):%H:%M}" if w["due_at"] else "") + ". !here when you arrive."
+                if w["state"] == "coming" else
+                f"{user} is not with {char['name']}. !coming 1 hour, or !here.") + ")"
         if verb not in ("remember", "forget", "memories"):
-            return f"(PACh: no command !{verb}. There are: !remember <fact>, !forget <word>, !memories, !reflection)"
+            return (f"(PACh: no command !{verb}. There are: !remember <fact>, !forget <word>, !memories, "
+                    "!reflection, !here, !coming <how long>, !away, !where)")
         if verb == "memories":
             held = self.store.memories(cid)
             count = f"{len(held)} lasting {'memory' if len(held) == 1 else 'memories'}"
@@ -813,6 +1022,10 @@ class TickEngine:
 
         if char["status"] == "paused":
             return TickResult(None, "paused")
+        if self.visits:
+            self._lapse(char)
+        if trigger == "expected" and self.where(cid)["state"] != "coming":
+            return TickResult(None, "idle")          # they arrived early, or are not coming after all
 
         if self._available(cid, cfg) <= 0:
             if char["status"] != "out_of_budget":
@@ -1190,6 +1403,7 @@ class TickEngine:
         why = {"after_chat": f"you finished talking with {user} a little while ago; think it over",
                "commitment": "something you committed to is due",
                "night": "something has woken you in the night",
+               "expected": f"this is about when {user} said they would arrive",
                "timer": "the wake-up you set"}.get(trigger, trigger)
         parts = [
             f"Now: {_clock_line(self.clock.now())}; {self._since_last(cid)}"
@@ -1205,6 +1419,7 @@ class TickEngine:
         # shown the same text twice writes it a third time.
         parts += self._arcs_block(cid)
         parts += self._mood_block(cid)
+        parts += self._where_block(char, chat=False)
         if ident["goals"]:
             parts.append("## Standing goals\n" + "\n".join(f"- {g}" for g in ident["goals"]))
         if rel and rel["summary"]:
