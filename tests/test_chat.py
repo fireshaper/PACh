@@ -2,6 +2,7 @@ import base64
 import json
 import struct
 import threading
+import urllib.error
 import urllib.request
 from datetime import timedelta
 from pathlib import Path
@@ -53,12 +54,56 @@ class CardTests(Base):
         import_cards(self.store, [edited], "the user")                      # without the flag: untouched
         self.assertEqual(len(self.store.get_character(cid)["seed_card"]["lore"]), 1)
 
-        import_cards(self.store, [edited], "the user", refresh_lore=True)
+        import_cards(self.store, [edited], "the user", refresh=True)
         seed = self.store.get_character(cid)["seed_card"]
         self.assertEqual([e["content"] for e in seed["lore"]], ["Ada has four hives.", "Rory named the queen Maud."])
         self.assertEqual(seed["description"], "Ada keeps bees.")
         self.assertEqual([m["text"] for m in self.store.memories(cid)], ["Rory is allergic to bee stings."])
         self.assertEqual(len(self.store.list_characters()), 1)
+
+    def test_the_dashboard_button_refreshes_lore_from_the_file_given_at_start_up(self):
+        path = self.root / "ada.json"
+
+        def write(entries):
+            path.write_text(json.dumps({"spec": "chara_card_v2", "data": {
+                "name": "Ada", "description": "Ada keeps bees.", "character_book": {"entries": entries}}}))
+
+        hive = {"keys": ["hive"], "content": "Ada has four hives."}
+        write([hive])
+        files = import_cards(self.store, [str(path)], "Rory")
+        cid = self.store.find_character("Ada")
+        self.assertEqual(files, {cid: str(path)})
+        other = self.store.create_character("Bo", {"description": "A cooper."}, CharacterConfig())
+        write([hive, {"keys": ["queen"], "content": "{{user}} named the queen Maud."}])
+        server = make_server(self.store, None, port=0, card_files=files)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def press(who):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(
+                        f"{base}/api/characters/{who}/refresh-lore", data=b"", method="POST"), timeout=10) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.load(e)
+
+        try:
+            with urllib.request.urlopen(base + "/api/state") as resp:
+                self.assertEqual([c["card_file"] for c in json.load(resp)["characters"]], ["ada.json", None])
+            self.assertEqual(press(cid), (200, {"before": 1, "after": 2, "file": "ada.json"}))
+            self.assertEqual(press(other)[0], 404)             # no file was given for Bo
+            self.assertEqual(press("x")[0], 404)
+            path.write_text("not a card")
+            status, answer = press(cid)
+            self.assertEqual(status, 500)
+            self.assertIn("could not read ada.json", answer["error"]["message"])
+        finally:
+            server.shutdown()
+            server.server_close()
+        seed = self.store.get_character(cid)["seed_card"]
+        self.assertEqual([e["content"] for e in seed["lore"]], ["Ada has four hives.", "Rory named the queen Maud."])
+        self.assertEqual(seed["description"], "Ada keeps bees.")
 
 
 class ChatTests(Base):

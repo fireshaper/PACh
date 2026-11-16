@@ -26,7 +26,17 @@ from .store import CharacterConfig, RecordStore
 from .tools import default_tools
 
 
-def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1", port: int = 8000):
+def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
+    """Replace a character's lore with what their card file holds now. Returns (entries before, after)."""
+    # Fill {{user}} with the name she already knows you by, not this run's --user-name.
+    lore = load_card(path, store.get_character(cid)["config"].user_name)["lore"]
+    return store.replace_lore(cid, lore), len(lore)
+
+
+def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1", port: int = 8000,
+                card_files: dict[int, str] | None = None):
+    card_files = card_files or {}      # character id -> the card file given for them at start-up
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -64,6 +74,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     wake = engine.asleep_until(person["id"]) if engine else None
                     person["asleep_until"] = wake.isoformat() if wake else None
                     person["usual"] = engine.usual_part(person["id"]) if engine and not wake else None
+                    file = card_files.get(person["id"])
+                    person["card_file"] = Path(file).name if file else None
                 self._json(200, {"now": store._now(), "characters": people})
             elif path == "/feed":
                 lines = []
@@ -88,8 +100,27 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             else:
                 self._error(404, "not found")
 
+        def _refresh_lore(self, cid: str) -> None:
+            """The dashboard's one button. It takes nothing from the request: the file is the one named
+            at start-up, read from this machine's disk."""
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            file = card_files.get(int(cid)) if cid.isdigit() else None
+            if not file:
+                return self._error(404, "no card file was given for this character when PACh was started")
+            try:
+                before, after = refresh_lore(store, int(cid), file)
+            except Exception as e:      # a missing or broken file must not take the server down
+                return self._error(500, f"could not read {Path(file).name}: {type(e).__name__}: {e}")
+            name = store.get_character(int(cid))["name"]
+            print(f"[{time.strftime('%H:%M')}] dashboard  Refreshed {name}'s lore from {file} "
+                  f"({before} -> {after} entries)", flush=True)
+            self._json(200, {"before": before, "after": after, "file": Path(file).name})
+
         def do_POST(self):
-            if self.path.split("?")[0].rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
+            path = self.path.split("?")[0].rstrip("/")
+            if path.startswith("/api/characters/") and path.endswith("/refresh-lore"):
+                return self._refresh_lore(path.split("/")[3])
+            if path not in ("/v1/chat/completions", "/chat/completions"):
                 return self._error(404, "not found")
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
@@ -144,19 +175,23 @@ def run_scheduler(scheduler: Scheduler, stop: threading.Event, interval: float =
         stop.wait(interval)
 
 
-def import_cards(store: RecordStore, paths: list[str], user_name: str, refresh_lore: bool = False) -> None:
-    """Import each card whose character is new; with refresh_lore, update the lore of the others."""
+def import_cards(store: RecordStore, paths: list[str], user_name: str, refresh: bool = False) -> dict[int, str]:
+    """Import each card whose character is new; with refresh, update the lore of the others.
+
+    Returns which file belongs to which character, for refreshing later from the dashboard.
+    """
+    files: dict[int, str] = {}
     for path in paths:
         card = load_card(path, user_name)
         cid = store.find_character(card["name"])
         if cid is None:
-            store.create_character(card["name"], card, CharacterConfig(user_name=user_name))
+            cid = store.create_character(card["name"], card, CharacterConfig(user_name=user_name))
             print(f"Imported {card['name']} from {path} ({len(card['lore'])} lore entries)")
-        elif refresh_lore:
-            # Fill {{user}} with the name she already knows you by, not this run's --user-name.
-            lore = load_card(path, store.get_character(cid)["config"].user_name)["lore"]
-            before = store.replace_lore(cid, lore)
-            print(f"Refreshed {card['name']}'s lore from {path} ({before} -> {len(lore)} entries)")
+        elif refresh:
+            before, after = refresh_lore(store, cid, path)
+            print(f"Refreshed {card['name']}'s lore from {path} ({before} -> {after} entries)")
+        files[cid] = path
+    return files
 
 
 def main() -> None:
@@ -200,7 +235,7 @@ def main() -> None:
     root.mkdir(parents=True, exist_ok=True)
     clock = SystemClock()
     store = RecordStore(root / "pach.db", clock)
-    import_cards(store, args.card, args.user_name, args.refresh_lore)
+    card_files = import_cards(store, args.card, args.user_name, args.refresh_lore)
     if not store.list_characters():
         raise SystemExit("No characters yet. Pass --card path/to/card.json (or .png).")
 
@@ -233,7 +268,7 @@ def main() -> None:
     scheduler = Scheduler(store, engine, clock, on_tick=show)
     stop = threading.Event()
     threading.Thread(target=run_scheduler, args=(scheduler, stop), daemon=True).start()
-    server = make_server(store, engine, args.host, args.port)
+    server = make_server(store, engine, args.host, args.port, card_files)
     names = ", ".join(c["name"] for c in store.list_characters())
     print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")

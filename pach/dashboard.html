@@ -109,6 +109,7 @@ h2 { font: 600 12px var(--sans); letter-spacing: .1em; text-transform: uppercase
   font: 16px/1.6 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; }
 .none { color: var(--faint); font-style: italic; padding: 6px 0; }
 .hint { color: var(--soft); font-size: 13px; margin-top: 22px; }
+.tools .hint { margin-top: 0; } .hint.bad { color: var(--bad); }
 .hint code { font: 12px var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
 
 @media (max-width: 760px) {
@@ -379,14 +380,37 @@ function drawMind(c) {
   ];
 }
 
+let loreNote = null;     // { id, text, bad }: what the last press of the refresh button did
+
+async function refreshLore(c) {
+  loreNote = { id: c.id, text: `Reading ${c.card_file}…` };
+  drawBody();
+  try {
+    const response = await fetch(`api/characters/${c.id}/refresh-lore`, { method: 'POST' });
+    const answer = await response.json();
+    loreNote = response.ok
+      ? { id: c.id, text: `Read ${answer.file}: ${answer.before} entr${answer.before === 1 ? 'y' : 'ies'} before, ${answer.after} now.` }
+      : { id: c.id, text: answer.error.message, bad: true };
+  } catch { loreNote = { id: c.id, text: 'PACh did not answer.', bad: true }; }
+  drawBody();
+  refresh();
+}
+
 function drawCard(c) {
   const part = (title, text) => (text ? [el('h2', {}, title), el('div', { class: 'prose' }, text)] : []);
+  const note = loreNote && loreNote.id === c.id ? loreNote : null;
   return [
     ...part('Description', c.card.description), ...part('Personality', c.card.personality), ...part('Scenario', c.card.scenario),
     el('h2', {}, `Lorebook (${c.card.lore.length})`),
+    el('div', { class: 'tools' },
+      c.card_file
+        ? el('button', { class: 'chip', onclick: () => refreshLore(c),
+          title: `Replaces the lorebook below with the entries in ${c.card_file} on the server` }, `Refresh from ${c.card_file}`)
+        : el('span', { class: 'hint' }, 'No card file was given for this character when PACh was started, so the lorebook cannot be refreshed from here.'),
+      note ? el('span', { class: note.bad ? 'hint bad' : 'hint' }, note.text) : null),
     rows(c.card.lore.map((e) => el('div', { class: 'row' }, e.content,
       e.keys.length ? el('small', {}, `Comes up with: ${e.keys.join(', ')}`) : el('small', {}, 'Always in view'))), 'The card has no lorebook.'),
-    el('p', { class: 'hint' }, `The card is what ${c.name} started from. It is never rewritten; what changes is on the other tabs.`),
+    el('p', { class: 'hint' }, `The card is what ${c.name} started from. Only the lorebook can be refreshed; the description, memories and history are kept, and what changes is on the other tabs.`),
   ];
 }
 
