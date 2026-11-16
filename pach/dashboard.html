@@ -241,7 +241,7 @@ function drawHead(c) {
 
 function drawTabs(c) {
   const tabs = [['feed', 'Feed', c.events.length], ['memories', 'Memories', c.memories.length],
-    ['mind', `On ${c.name}'s mind`, c.topics.length + c.commitments.length], ['card', 'Card', null]];
+    ['mind', `On ${c.name}'s mind`, c.topics.length + c.commitments.length + c.arcs.filter((a) => a.status === 'open').length], ['card', 'Card', null]];
   return el('div', { class: 'tabs' }, tabs.map(([id, label, n]) =>
     el('button', { class: `tab${tab === id ? ' on' : ''}`, onclick: () => { location.hash = `${slug(c.name)}/${id}`; } },
       label, n === null ? null : el('span', {}, String(n)))));
@@ -337,7 +337,16 @@ function rows(items, empty) {
 
 function drawMind(c) {
   const known = sentences(c.about_user.summary);
+  const going = c.arcs.filter((a) => a.status === 'open');
+  const settled = c.arcs.filter((a) => a.status === 'resolved').slice(-5).reverse();
   return [
+    el('h2', {}, `Going on in ${c.name}'s life`),
+    rows(going.map((a) => el('div', { class: 'row' }, el('b', {}, a.title), el('div', {}, a.stands),
+      el('small', {}, `${a.beats} development${a.beats === 1 ? '' : 's'} so far · moves again ${until(a.next_at)}`))),
+      'Nothing is being followed yet.'),
+    settled.length ? el('h2', {}, 'Settled') : null,
+    settled.length ? rows(settled.map((a) => el('div', { class: 'row' }, el('b', {}, a.title), el('div', {}, a.stands),
+      el('small', {}, `settled ${ago(a.closed_at)}`))), '') : null,
     el('h2', {}, `Wants to bring up with ${c.user}`),
     rows(c.topics.map((t) => el('div', { class: 'row' }, t.text,
       el('small', {}, [t.why ? `Because ${t.why}` : null, `added ${ago(t.created_at)}`,
@@ -351,6 +360,10 @@ function drawMind(c) {
         .filter(Boolean).join(' · ')))), 'No open commitments.'),
     el('h2', {}, `Knows about ${c.user}`),
     rows(known.map((s) => el('div', { class: 'row' }, s)), 'Nothing saved yet.'),
+    el('h2', {}, `Has told ${c.user} about their own life`),
+    rows(c.told.slice().reverse().map((t) => el('div', { class: 'row' }, t.text,
+      el('small', {}, new Date(t.ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })))),
+      'Nothing kept yet.'),
     el('h2', {}, `${c.name}'s own notes${c.identity.version > 1 ? ` (version ${c.identity.version}, ${ago(c.identity.created_at)})` : ''}`),
     c.identity.notes ? el('div', { class: 'prose' }, c.identity.notes) : el('p', { class: 'none' }, 'None written yet.'),
     c.identity.goals.length ? el('h2', {}, 'Goals') : null,

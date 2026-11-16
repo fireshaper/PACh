@@ -78,6 +78,33 @@ NIGHT_SERIOUS = ("It is serious enough that {user} should hear of it now: once y
                  "with message_user.")
 NIGHT_MINOR = "It is not worth waking anyone over; you can tell {user} about it when you next talk."
 
+# A story arc is one unfinished thing in her life. Every few days one of them moves a step; after a
+# few steps it is settled, and something new begins. Without this a small model circles the same
+# three subjects from the card for ever and nothing in her life ever changes.
+ARCS_SYSTEM = """You are {name}. List the unfinished things going on in your own life right now: what you are
+partway through, waiting on, or have not yet faced. Take them from who you are as written below, corrected by
+what has changed since.
+Reply with ONE JSON object and nothing else:
+{{"threads": [{{"title": "<three to six words>", "stands": "<one sentence: where it stands today>"}}]}}
+Two to four threads. Only what is written below; invent nothing."""
+
+ARC_STEP = ("\n\nToday something moves forward in one part of your life.\n{title}: {stands}\n"
+            "Decide the next real development: one concrete thing that happens today and changes where this "
+            "stands. Record it with note_event. It has to be new: not what is written above again, and not a "
+            "thought or a hope about it. Then sleep.")
+ARC_END = ("\n\nToday one part of your life comes to an end.\n{title}: {stands}\n"
+           "Decide how it is settled, for better or worse, and record what happened with note_event: the "
+           "concrete outcome, so that it is over. Then sleep.")
+ARC_NEW = ("\n\nToday something new begins in your life that will take you some weeks to see through: a job, a "
+           "problem, a person, a discovery. It must fit who you are and where you live, and be about something "
+           "other than: {titles}.\nRecord how it starts with note_event: the concrete thing that happened today. "
+           "Then sleep.")
+
+# Sentences of a reply that say something about her own life: these are kept, so that she says the same
+# thing next month. Not questions, and not what she only might do.
+_FIRST_PERSON = re.compile(r"(?i)\b(I|I'm|I've|I'd|I'll|my|mine|we|we've|we're|our)\b")
+_UNSURE = re.compile(r"(?i)\b(wonder\w*|hop(e|es|ing)|might|maybe|perhaps|someday|not sure|don't know|suppose)\b")
+
 CHAT_SYSTEM = """You are {name}, talking with {user}. Write {name}'s next reply and nothing else: stay in character,
 in {name}'s own voice, no narration about being an AI, no "{name}:" prefix.
 Everything below is what you know and what has been going on with you. Draw on it naturally, the way a
@@ -313,6 +340,9 @@ class TickEngine:
         self.rng = random.Random()
         self._sleeping: set[int] = set()
         self._night_event: dict[int, object] = {}    # the night (by its morning's date) that already had one
+        # Story arcs: each moves a step every so many days, drawn between these two. None turns them off.
+        self.arc_days: tuple[float, float] | None = (2, 4)
+        self._arcs_asked: dict[int, object] = {}     # the day the model was last asked to list her threads
 
     # -- public ----------------------------------------------------------
     def tick(self, character_id: int, trigger: str, payload: dict | None = None) -> TickResult:
@@ -442,7 +472,8 @@ class TickEngine:
         before = _tidy(history[:start])[-12:]
         while before and sum(len(m["content"]) for m in before) > 5000:
             before.pop(0)
-        system = self._chat_system(char, history, topics, unseen, gap, (before, since) if before else None, woken)
+        system = self._chat_system(char, history, topics, unseen, gap, (before, since) if before else None, woken,
+                                   shown=len(before) + len(history) - start)
         window, size = [], 0
         for m in reversed(history[start:]):   # most recent messages that fit
             size += len(m["content"])
@@ -514,10 +545,13 @@ class TickEngine:
             text = raw
 
         if regen:
-            self.store.update_event_text(chats[-1]["id"], f"{char['name']}: {text}")
+            said_in = chats[-1]["id"]
+            self.store.update_event_text(said_in, f"{char['name']}: {text}")
+            self.store.delete_told(cid, event_id=said_in)       # the reply it came from is gone
         else:
-            self.store.add_event(cid, "chat", f"{char['name']}: {text}", tick_id, importance=0.5)
+            said_in = self.store.add_event(cid, "chat", f"{char['name']}: {text}", tick_id, importance=0.5)
             self.store.offer_topics(cid, [t["id"] for t in topics], cfg.topic_offers)
+        self._keep_told(char, said_in, text)
         self.store.add_message(cid, "out", "chat", text, read=True)
         self.store.upsert_relationship(cid, "user", touch=True)
         # Think the conversation over once it has gone quiet.
@@ -527,6 +561,59 @@ class TickEngine:
                             [{"purpose": "chat", "system": system, "messages": window,
                               "responses": attempts, "tokens": tokens}])
         return TickResult(tick_id, "replied", tokens, reply=text)
+
+    def _keep_told(self, char: dict, event_id: int, reply: str) -> None:
+        """Keep what she just said about her own life, sentence by sentence, in her own words.
+
+        Whatever a character makes up in conversation (which deck of cards she owns, who she met last
+        year) has to stay true. Once it has scrolled out of the transcript nothing else holds it.
+        """
+        cid, card = char["id"], char["seed_card"]
+        skip = memory.names(char["name"], char["config"].user_name)
+        written = memory.stems(cards.card_block(card) + " " + " ".join(e["content"] for e in card.get("lore", [])), skip)
+        kept = self.store.told(cid)
+        added = 0
+        for s in re.split(r"(?<=[.!?])\s+|\n+", reply):
+            s = s.strip().strip('*"')
+            mine = memory.stems(s, skip)
+            if (added >= 6 or not 6 <= len(s.split()) <= 45 or s.endswith("?") or not _FIRST_PERSON.search(s)
+                    or _UNSURE.search(s) or len(mine) < 3 or len(mine & written) / len(mine) >= 0.8):
+                continue            # the card already says it, or it says nothing that could be contradicted
+            for old in kept:
+                if len(mine & memory.stems(old["text"], skip)) / len(mine) >= 0.7:
+                    self.store.delete_told(cid, old["id"])       # said again: the newer wording stands
+            self.store.add_told(cid, event_id, s[:400])
+            added += 1
+
+    def _told_before(self, char: dict, text: str, shown: int) -> list[dict]:
+        """What she has said about her own life that bears on `text` and is no longer in the transcript."""
+        cid = char["id"]
+        skip = memory.names(char["name"], char["config"].user_name)
+        heard = memory.stems(text, skip)
+        in_view = {e["id"] for e in self.store.events_of_types(cid, ("chat",), max(shown, 1))}
+        kept = [(t, memory.stems(t["text"], skip)) for t in self.store.told(cid)]
+        # A word she has used in many things counts for little; one she used once points at that one.
+        used_in = defaultdict(int)
+        for _, words in kept:
+            for w in words:
+                used_in[w] += 1
+        scored = [(sum(1 / used_in[w] for w in words & heard), t["id"], t)
+                  for t, words in kept if t["event_id"] not in in_view]
+        out, used = [], 0
+        for hits, _, t in sorted((s for s in scored if s[0] > 0), key=lambda s: s[:2], reverse=True)[:3]:
+            if used + len(t["text"]) <= 800:
+                out.append(t)
+                used += len(t["text"])
+        return sorted(out, key=lambda t: t["id"])
+
+    def _arcs_block(self, cid: int) -> list[str]:
+        """Where the unfinished things in her life stand now, which the card cannot say."""
+        arcs = self.store.arcs(cid)
+        lines = [f"- {a['title']}: {a['stands']}" for a in arcs if a["status"] == "open"]
+        lines += [f"- {a['title']} (over and settled): {a['stands']}" for a in arcs if a["status"] == "resolved"][-3:]
+        return ["## Where things stand in your life now",
+                "This is newer than anything written above about the same things, and it is how they are.",
+                "\n".join(lines)] if lines else []
 
     def _this_conversation(self, cid: int, history: list[dict]) -> tuple[int, float]:
         """Where the conversation going on now starts in the client's transcript, and how many seconds
@@ -560,7 +647,7 @@ class TickEngine:
 
     def _chat_system(self, char: dict, history: list[dict], topics: list[dict], unseen: list[dict],
                      gap: float | None, before: tuple[list[dict], float] | None = None,
-                     woken: bool = False) -> str:
+                     woken: bool = False, shown: int = 0) -> str:
         cid, cfg, card = char["id"], char["config"], char["seed_card"]
         name, user = char["name"], cfg.user_name
         ident = self.store.identity(cid)
@@ -571,6 +658,13 @@ class TickEngine:
         lore = self._background(char, " ".join(m["content"] for m in history[-4:]))
         if lore:
             parts += ["## Background that may be relevant", lore]
+        parts += self._arcs_block(cid)
+        told = self._told_before(char, " ".join(m["content"] for m in history[-2:]), shown)
+        if told:
+            parts += [f"## What you have told {user} before",
+                      "\n".join(f"- ({_local(t['ts']).strftime('%d %b')}) {t['text']}" for t in told),
+                      "You said these, so they are how things are. Do not contradict them, and do not say them "
+                      "again word for word."]
         if ident["notes"]:
             parts += ["## Your own notes", ident["notes"]]
         # Always present and explicitly complete, so a gap reads as "not told" and not as "fill this in".
@@ -678,6 +772,10 @@ class TickEngine:
                     else f"(PACh: {char['name']} will remember that" + (", in place of what she had.)"
                                                                          if outcome == "replaced" else ".)"))
         gone = memory.forget(self.store, cid, rest, skip)
+        for t in self.store.told(cid):          # and anything she has said about herself that mentions it
+            if rest.strip() and rest.strip().lower() in t["text"].lower():
+                self.store.delete_told(cid, t["id"])
+                gone.append(f'(said) {t["text"]}')
         return ("(PACh: forgotten:\n" + "\n".join(f"- {g}" for g in gone) + ")" if gone
                 else f"(PACh: nothing in her lasting memories mentions {rest!r}.)")
 
@@ -717,8 +815,15 @@ class TickEngine:
         result = TickResult(tick_id, "idle")
         force_reflect = False
 
+        # A story arc that is due to move makes this wake-up about that.
+        arc = None
+        if self.arc_days and trigger not in ("night", "after_chat"):
+            tokens += self._list_arcs(char, tick_id, audit)
+            arc = next((a for a in self.store.arcs(cid) if a["status"] in ("open", "seed")
+                        and parse(a["next_at"]) <= now), None)
+
         # Triage: a cheap model decides whether a low-signal wake is worth the main model.
-        if trigger in TRIAGED_TRIGGERS:
+        if trigger in TRIAGED_TRIGGERS and not arc:
             text, used = self._call(self.triage, "triage", TRIAGE_SYSTEM, self._summary(char, trigger, payload),
                                     cid, cfg.triage_weight, tick_id, audit)
             tokens += used
@@ -737,6 +842,14 @@ class TickEngine:
         focus_ask = ("\n\nA part of your life you have not written about lately: " + focus
                      + "\nIf you note anything this time, it must be one small, concrete thing that happened "
                        "to do with that. Not the things you have already noted.") if focus else ""
+        if arc:
+            focus = None
+            if arc["status"] == "seed":
+                focus_ask = ARC_NEW.format(titles="; ".join(
+                    a["title"] for a in self.store.arcs(cid) if a["status"] != "seed") or "nothing yet")
+            else:
+                last = arc["beats"] + 1 >= arc["length"]
+                focus_ask = (ARC_END if last else ARC_STEP).format(title=arc["title"], stands=arc["stands"])
         serious = False
         if trigger == "night":
             serious = self.rng.random() < self.night_serious_chance
@@ -799,7 +912,8 @@ class TickEngine:
                 outcome = "error: you have repeated this exact action too many times; do something else or sleep"
                 force_reflect = True
             else:
-                ctx = ToolContext(self.store, self.clock, cid, cfg, tick_id, self.workspace_root / str(cid))
+                ctx = ToolContext(self.store, self.clock, cid, cfg, tick_id, self.workspace_root / str(cid),
+                                  story=bool(arc))
                 try:
                     outcome = tool.fn(ctx, args)
                     seen.update(s for s in (sig, once) if s)
@@ -823,13 +937,76 @@ class TickEngine:
             if sum(" -> error: " in s for s in steps) >= 2:
                 break
 
+        noted = [e["text"] for e in self.store.events_of_types(cid, ("life",), 4) if e["tick_id"] == tick_id]
         if trigger == "night":
             # What woke her is something to tell: it goes on the list of things to bring up.
-            for e in self.store.events_after(cid, 0)[-10:]:
-                if e["type"] == "life" and e["tick_id"] == tick_id:
-                    self.store.add_topic(cid, f"What woke you in the night: {e['text'][:300]}", "it woke you")
+            for text in noted:
+                self.store.add_topic(cid, f"What woke you in the night: {text[:300]}", "it woke you")
+        if arc:
+            self._move_arc(char, arc, noted[0] if noted else None, tick_id)
         # Thinking a conversation over always ends with updating what the character knows about the user.
         return self._finish(char, result, result.outcome, tokens, audit, force_reflect or trigger == "after_chat")
+
+    def _arc_pause(self) -> timedelta:
+        return timedelta(days=self.rng.uniform(*self.arc_days))
+
+    def _list_arcs(self, char: dict, tick_id: int, audit: list) -> int:
+        """The first time, ask the model what is unfinished in her life. Returns tokens used."""
+        cid, card = char["id"], char["seed_card"]
+        today = _local(self.clock.now()).date()
+        if self.store.arcs(cid) or self._arcs_asked.get(cid) == today:
+            return 0
+        self._arcs_asked[cid] = today          # an answer that cannot be used is asked for again tomorrow
+        since = [m["text"] for m in self.store.memories(cid)]
+        since += [e["text"] for e in self.store.events_of_types(cid, ("life",), 8)]
+        source = cards.card_block(card) + "\n" + "\n".join(e["content"] for e in card.get("lore", []))
+        user = ("## Who you are\n" + source + "\n## What has changed since\n"
+                + ("\n".join(f"- {s}" for s in since) or "(nothing yet)") + "\n\nNow answer with the JSON object only.")
+        text, used = self._call(self.main, "arcs", ARCS_SYSTEM.format(name=char["name"]), user, cid, 1.0, tick_id, audit)
+        skip = memory.names(char["name"], char["config"].user_name)
+        written = memory.stems(source + " " + " ".join(since), skip)
+        threads = (extract_json(text) or {}).get("threads")
+        titles = []
+        for t in threads if isinstance(threads, list) else []:
+            title = " ".join(str(t.get("title", "")).split()).strip(" .") if isinstance(t, dict) else ""
+            stands = " ".join(str(t.get("stands", "")).split()) if isinstance(t, dict) else ""
+            mine = memory.stems(title + " " + stands, skip)
+            # It has to be made of what is written about her: a thread she invents here has no past.
+            if len(titles) < 4 and 3 <= len(title) <= 80 and len(stands) >= 15 and mine \
+                    and len(mine & written) / len(mine) >= 0.5:
+                # Spread out, so they do not all move on the same day.
+                first = timedelta(days=self.rng.uniform(0.3, self.arc_days[1]))
+                self.store.add_arc(cid, title, stands[:400], self.rng.randint(3, 5), self.clock.now() + first)
+                titles.append(title)
+        if titles:
+            self.store.add_event(cid, "observation", "Going on in their life: " + "; ".join(titles), tick_id,
+                                 importance=0.3, provenance="system")
+        return used
+
+    def _move_arc(self, char: dict, arc: dict, note: str | None, tick_id: int) -> None:
+        """Record what this wake-up did to the arc it was about."""
+        cid, now = char["id"], self.clock.now()
+        if not note:
+            self.store.update_arc(arc["id"], next_at=now + timedelta(hours=6))      # nothing written; try again later
+            return
+        note = note[:400]
+        if arc["status"] == "seed":
+            title = " ".join(re.split(r"(?<=[.!?,;:])\s", note)[0].split()[:8]).strip(" .,;:")
+            self.store.update_arc(arc["id"], status="open", title=title, stands=note, beats=1,
+                                  length=self.rng.randint(3, 5), next_at=now + self._arc_pause())
+            self.store.add_event(cid, "observation", f"Something new has begun: {title}", tick_id,
+                                 importance=0.4, provenance="system")
+        elif arc["beats"] + 1 >= arc["length"]:
+            self.store.update_arc(arc["id"], status="resolved", stands=note, beats=arc["beats"] + 1)
+            # It lasts, and it is news: she remembers how it ended and wants to tell it.
+            memory.save(self.store, cid, note, memory.names(char["name"], char["config"].user_name))
+            self.store.add_topic(cid, f"How it ended with {arc['title']}: {note[:300]}", "it is settled")
+            self.store.add_event(cid, "observation", f"Settled: {arc['title']}", tick_id,
+                                 importance=0.5, provenance="system")
+            if sum(a["status"] in ("open", "seed") for a in self.store.arcs(cid)) < 3:
+                self.store.add_arc(cid, "", "", 4, now + timedelta(days=self.rng.uniform(1, 3)), status="seed")
+        else:
+            self.store.update_arc(arc["id"], stands=note, beats=arc["beats"] + 1, next_at=now + self._arc_pause())
 
     def _finish(self, char: dict, result: TickResult, outcome: str, tokens: int, audit: list,
                 force_reflect: bool) -> TickResult:
@@ -904,6 +1081,7 @@ class TickEngine:
             parts += ["## Background that may be relevant", lore]
         # Her self-notes are left out here: they restate the notes listed below, and a small model
         # shown the same text twice writes it a third time.
+        parts += self._arcs_block(cid)
         if ident["goals"]:
             parts.append("## Standing goals\n" + "\n".join(f"- {g}" for g in ident["goals"]))
         if rel and rel["summary"]:

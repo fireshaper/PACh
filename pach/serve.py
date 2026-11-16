@@ -163,6 +163,9 @@ def main() -> None:
                          "(default 0-7); 'off' for never")
     ap.add_argument("--night-events", type=float, default=0.02, metavar="CHANCE",
                     help="chance, per hour asleep, that something wakes a character (default 0.02; 0 for never)")
+    ap.add_argument("--arc-days", default="2-4", metavar="FROM-TO",
+                    help="each unfinished thing in a character's life moves a step every so many days "
+                         "(default 2-4); 'off' to leave their lives as the card has them")
     ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept other machines (no auth!)")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--workspace", action="store_true", help="also give characters the file tools")
@@ -193,6 +196,7 @@ def main() -> None:
 
     engine.sleep_hours = None if args.sleep == "off" else tuple(int(h) % 24 for h in args.sleep.split("-"))[:2]
     engine.night_event_chance = args.night_events
+    engine.arc_days = None if args.arc_days == "off" else tuple(float(d) for d in args.arc_days.split("-"))[:2]
 
     def show(wakeup: dict, r) -> None:
         if r.outcome == "asleep":      # hourly, all night; the feed says when she went to sleep

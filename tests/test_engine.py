@@ -26,6 +26,7 @@ class Base(unittest.TestCase):
         self.tools = default_tools()
         self.engine = TickEngine(self.store, self.clock, self.model, self.model, self.root / "ws", self.tools)
         self.engine.sleep_hours = None     # the test clock's hour depends on the machine's zone; see NightTests
+        self.engine.arc_days = None        # story arcs change what a wake-up is about; see ArcTests
         self.sched = Scheduler(self.store, self.engine, self.clock)
 
     def tearDown(self):

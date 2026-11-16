@@ -113,6 +113,25 @@ CREATE TABLE IF NOT EXISTS memories (
     created_at TEXT NOT NULL,
     closed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS told (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    event_id INTEGER,                   -- the chat reply it was said in
+    text TEXT NOT NULL,                 -- one sentence she said about her own life, in her words
+    ts TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS arcs (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    title TEXT NOT NULL DEFAULT '',
+    stands TEXT NOT NULL DEFAULT '',    -- where it stands: the latest development
+    beats INTEGER NOT NULL DEFAULT 0,   -- developments so far
+    length INTEGER NOT NULL DEFAULT 4,  -- it is settled at this many
+    status TEXT NOT NULL DEFAULT 'open',  -- seed (something new, not begun yet) | open | resolved
+    next_at TEXT,                       -- when it next moves
+    created_at TEXT NOT NULL,
+    closed_at TEXT
+);
 CREATE TABLE IF NOT EXISTS ticks (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
@@ -523,6 +542,33 @@ class RecordStore:
             (cid,))
         return row["n"]
 
+    # -- what she has told the user about her own life --------------------
+    def add_told(self, cid: int, event_id: int | None, text: str) -> int:
+        return self._exec("INSERT INTO told(character_id, event_id, text, ts) VALUES (?,?,?,?)",
+                          (cid, event_id, text, self._now()))
+
+    def told(self, cid: int, limit: int = 3000) -> list[dict]:
+        return self._all("SELECT * FROM told WHERE character_id=? ORDER BY id DESC LIMIT ?", (cid, limit))[::-1]
+
+    def delete_told(self, cid: int, told_id: int | None = None, event_id: int | None = None) -> None:
+        self._exec("DELETE FROM told WHERE character_id=? AND (id=? OR event_id=?)", (cid, told_id, event_id))
+
+    # -- story arcs: the unfinished things in her life, and how far along each is --
+    def add_arc(self, cid: int, title: str, stands: str, length: int, next_at: datetime,
+                status: str = "open") -> int:
+        return self._exec("INSERT INTO arcs(character_id, title, stands, length, status, next_at, created_at)"
+                          " VALUES (?,?,?,?,?,?,?)", (cid, title, stands, length, status, iso(next_at), self._now()))
+
+    def arcs(self, cid: int) -> list[dict]:
+        return self._all("SELECT * FROM arcs WHERE character_id=? ORDER BY id", (cid,))
+
+    def update_arc(self, arc_id: int, **fields: Any) -> None:
+        if fields.get("status") == "resolved":
+            fields["closed_at"] = self._now()
+        if isinstance(fields.get("next_at"), datetime):
+            fields["next_at"] = iso(fields["next_at"])
+        self._exec(f"UPDATE arcs SET {', '.join(k + '=?' for k in fields)} WHERE id=?", (*fields.values(), arc_id))
+
     # -- the dashboard ---------------------------------------------------
     def overview(self, cid: int, events: int = 400) -> dict:
         """Everything the dashboard page shows for one character, as plain JSON-ready values."""
@@ -550,6 +596,9 @@ class RecordStore:
             "commitments": [pick(c, ("id", "text", "to_party", "due_at", "created_at"))
                             for c in self.open_commitments(cid)],
             "memories": [pick(m, ("id", "text", "pinned", "source", "created_at")) for m in self.memories(cid)],
+            "told": [pick(t, ("id", "text", "ts")) for t in self.told(cid, 40)],
+            "arcs": [pick(a, ("id", "title", "stands", "beats", "status", "next_at", "created_at", "closed_at"))
+                     for a in self.arcs(cid) if a["status"] != "seed"],
             "events": rows[::-1],
             "events_total": self._one("SELECT COUNT(*) AS n FROM events WHERE character_id=?", (cid,))["n"],
         }

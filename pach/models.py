@@ -51,7 +51,7 @@ def extract_json(text: str) -> dict | None:
 class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
-    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900}
+    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500}
 
     # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
     # not enough: KoboldCpp 1.123 with a roleplay model answers it with an empty array.
@@ -65,6 +65,11 @@ class OpenAICompatBackend:
                     "properties": {"notes": _TEXT, "about_user": _LIST, "developments": _LIST,
                                    "memories": _LIST, "changed": _LIST, "cites": _LIST},
                     "required": ["notes", "about_user", "developments", "memories", "changed", "cites"]},
+        "arcs": {"type": "object",
+                 "properties": {"threads": {"type": "array", "items": {
+                     "type": "object", "properties": {"title": _TEXT, "stands": _TEXT},
+                     "required": ["title", "stands"]}}},
+                 "required": ["threads"]},
     }
 
     def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 300,
@@ -122,6 +127,7 @@ class ScriptedModel:
         "triage": '{"act": true}',
         "decide": '{"reason": "nothing to do", "action": "sleep"}',
         "reflect": '{"notes": "", "cites": []}',
+        "arcs": '{"threads": []}',
     }
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:
@@ -187,6 +193,9 @@ class DemoModel:
             ]
         reason, action, args = script[(self.n - 1) % len(script)]
         return json.dumps({"reason": reason, "action": action, "args": args})
+
+    def _arcs(self, user: str) -> str:
+        return json.dumps({"threads": []})
 
     def _reflect(self, user: str) -> str:
         ids = [int(i) for i in re.findall(r"\[e(\d+)\]", user)][:2]

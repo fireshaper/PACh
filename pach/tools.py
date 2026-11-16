@@ -25,6 +25,7 @@ class ToolContext:
     config: CharacterConfig
     tick_id: int
     workspace: Path
+    story: bool = False   # this wake-up moves one of her story arcs on: the subject is meant to come up again
 
 
 @dataclass
@@ -153,13 +154,17 @@ def note_event(ctx: ToolContext, args: dict) -> str:
     text = " ".join(re.split(r"(?<=[.!?])\s+", text)[:4])[:600]
     recent = ctx.store.events_of_types(ctx.character_id, ("life",), 12)
     # A lower bar than elsewhere: a note that opens with the same sentences as an earlier one is that note again.
-    if any(_contained(text, e["text"], 0.4) or _same_subject(text, e["text"]) for e in recent):
+    # A step in a story arc is about the same letter or the same crate as the last one, in many of the
+    # same words; there only a near copy is refused.
+    if any(_contained(text, e["text"], 0.7 if ctx.story else 0.4)
+           or (_same_subject(text, e["text"]) and not ctx.story) for e in recent):
         raise ToolError("you already noted this, in nearly the same words; note something that has "
                         "actually happened since, about a different part of your life, or sleep")
     # Reworded further, the same subject still comes round every few hours (the tomato plant thriving,
     # then twice as tall, then drooping). A lower bar for the notes just before this one.
     mine = _words(text)
-    if len(mine) >= 6 and any(len(mine & _words(e["text"])) / len(mine) >= 0.4 for e in recent[-6:]):
+    if not ctx.story and len(mine) >= 6 and any(
+            len(mine & _words(e["text"])) / len(mine) >= 0.4 for e in recent[-6:]):
         raise ToolError("you wrote about this only a little while ago; note something from a different "
                         "part of your life, or sleep")
     # After a conversation a small model "notes" what it just said in it. That is not a new event.

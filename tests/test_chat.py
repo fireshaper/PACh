@@ -631,3 +631,122 @@ class ServerTests(Base):
         first = json.loads(out.split("\n\n")[0].removeprefix("data: "))
         self.assertEqual(first["choices"][0]["delta"]["content"], "Tide's in.")
         self.assertTrue(out.rstrip().endswith("data: [DONE]"))
+
+
+class StoryTests(Base):
+    """What she has told the user about her own life, and the unfinished things in it moving on."""
+
+    wren, system_prompt = ChatTests.wren, ChatTests.system_prompt
+
+    THREADS = json.dumps({"threads": [
+        {"title": "The lens clockwork", "stands": "The brass clockwork is in pieces on the kitchen table, one gear short."},
+        {"title": "Callum's letter", "stands": "The letter from Callum is still unopened on the mantel."},
+        {"title": "Buying a racehorse", "stands": "She has her eye on a chestnut filly at the Doncaster sales."}]})
+
+    def told(self, cid):
+        return [t["text"] for t in self.store.told(cid)]
+
+    def arcs(self, cid):
+        return {a["title"]: a for a in self.store.arcs(cid)}
+
+    def test_what_she_says_about_her_life_is_kept_and_comes_back_when_it_matters(self):
+        cid = self.wren()
+        self.script("I've got the old deck with the Corvane ships on the backs, same as ever. "
+                    "I might buy a new one someday. Do you still play?", purpose="chat")
+        self.engine.chat(cid, "What cards do you have out there?")
+        self.assertEqual(self.told(cid), ["I've got the old deck with the Corvane ships on the backs, same as ever."])
+        self.assertNotIn("What you have told Rory before", self.system_prompt())
+        # A new chat in the client, weeks on: the transcript no longer holds it.
+        self.clock.advance(timedelta(days=20))
+        self.engine.chat(cid, "Remind me, what deck of cards do you have?")
+        section = self.system_prompt().split("## What you have told Rory before")[1].split("##")[0]
+        self.assertIn("Corvane ships on the backs", section)
+        self.assertIn("Do not contradict them", section)
+        self.engine.chat(cid, "How is the weather?")
+        self.assertNotIn("What you have told Rory before", self.system_prompt())
+
+    def test_what_the_card_already_says_and_what_is_in_the_transcript_are_not_repeated(self):
+        cid = self.wren()
+        self.script("I climb the 112 steps of the tower daily and my left knee is bad. "
+                    "I keep the spare paraffin in the boathouse loft now.", purpose="chat")
+        history = [{"role": "user", "content": "Where do you keep things?"}]
+        reply = self.engine.chat(cid, history).reply
+        self.assertEqual(self.told(cid), ["I keep the spare paraffin in the boathouse loft now."])
+        history += [{"role": "assistant", "content": reply}, {"role": "user", "content": "The paraffin in the loft?"}]
+        self.engine.chat(cid, history)
+        self.assertNotIn("What you have told Rory before", self.system_prompt())   # still in front of her
+
+    def test_a_regenerated_reply_and_forget_take_what_was_said_with_them(self):
+        cid = self.wren()
+        history = [{"role": "user", "content": "What cards do you have?"}]
+        self.script("I've got a deck with gulls painted on every single card.", purpose="chat")
+        self.engine.chat(cid, history)
+        self.script("I've got the old deck with the Corvane ships on the backs.", purpose="chat")
+        self.engine.chat(cid, history)                    # a swipe
+        self.assertEqual(self.told(cid), ["I've got the old deck with the Corvane ships on the backs."])
+        self.assertIn("(said) I've got the old deck", self.engine.chat(cid, "!forget corvane").reply)
+        self.assertEqual(self.told(cid), [])
+
+    def test_threads_are_taken_from_the_card_once_and_only_what_it_says(self):
+        cid = self.wren()
+        self.engine.arc_days = (2, 4)
+        self.script(self.THREADS, purpose="arcs")
+        self.engine.tick(cid, "timer")
+        self.assertEqual(sorted(self.arcs(cid)), ["Callum's letter", "The lens clockwork"])   # no racehorse
+        self.assertIn("Going on in their life: The lens clockwork; Callum's letter",
+                      [e["text"] for e in self.store.feed(cid)])
+        self.engine.tick(cid, "timer")
+        self.assertEqual([c[0] for c in self.model.calls].count("arcs"), 1)
+
+    def test_a_thread_moves_step_by_step_is_settled_and_something_new_begins(self):
+        cid = self.wren()
+        self.engine.arc_days = (2, 4)
+        self.store.add_arc(cid, "Callum's letter", "The letter from Callum is still unopened on the mantel.",
+                           2, self.clock.now())
+        self.store.add_event(cid, "life", "I looked at the letter from Callum on the mantel again and left it there.")
+        self.script(act("note_event", text="I opened the letter from Callum on the mantel. He is ill and wants to visit."))
+        r = self.engine.tick(cid, "heartbeat")
+        self.assertEqual(r.actions, ["note_event"])            # not held back as the same subject again
+        self.assertEqual([c[0] for c in self.model.calls], ["decide", "decide"])    # a due thread is not triaged away
+        self.assertIn("Today something moves forward in one part of your life.\nCallum's letter: The letter from "
+                      "Callum is still unopened", self.model.calls[0][2])
+        now = self.arcs(cid)["Callum's letter"]
+        self.assertEqual((now["beats"], now["status"]), (1, "open"))
+        self.assertTrue(now["stands"].startswith("I opened the letter"))
+        # It shows in her replies as how things are, whatever the card says.
+        self.engine.chat(cid, "Morning.")
+        self.assertIn("## Where things stand in your life now", self.system_prompt())
+        self.assertIn("- Callum's letter: I opened the letter from Callum", self.system_prompt())
+        # Not before its time.
+        self.clock.advance(timedelta(days=1))
+        self.engine.tick(cid, "timer")
+        self.assertNotIn("comes to an end", self.model.calls[-1][2])
+        self.clock.advance(timedelta(days=4))
+        self.script(act("note_event", text="Callum came on Tam's boat and stayed two nights. We have made our peace."))
+        self.engine.tick(cid, "timer")
+        self.assertIn("Today one part of your life comes to an end.", self.model.calls[-2][2])
+        self.assertEqual(self.arcs(cid)["Callum's letter"]["status"], "resolved")
+        self.assertIn("Callum came on Tam's boat and stayed two nights. We have made our peace.",
+                      [m["text"] for m in self.store.memories(cid)])
+        self.assertTrue(self.store.open_topics(cid)[-1]["text"].startswith("How it ended with Callum's letter"))
+        self.assertIn("Settled: Callum's letter", [e["text"] for e in self.store.feed(cid)])
+        # Something new begins a few days later, and becomes a thread of its own.
+        self.clock.advance(timedelta(days=4))
+        self.script(act("note_event", text="A survey boat anchored off the skerry, and its captain asked to see the logbooks."))
+        self.engine.tick(cid, "timer")
+        self.assertIn("Today something new begins in your life", self.model.calls[-2][2])
+        self.assertIn("be about something other than: Callum's letter", self.model.calls[-2][2])
+        new = self.arcs(cid)["A survey boat anchored off the skerry"]
+        self.assertEqual((new["status"], new["beats"]), ("open", 1))
+        # The dashboard gets both.
+        view = self.store.overview(cid)
+        self.assertEqual([a["status"] for a in view["arcs"]], ["resolved", "open"])
+
+    def test_a_wake_up_that_writes_nothing_leaves_the_thread_for_later(self):
+        cid = self.wren()
+        self.engine.arc_days = (2, 4)
+        self.store.add_arc(cid, "Callum's letter", "Unopened on the mantel.", 3, self.clock.now())
+        self.engine.tick(cid, "timer")
+        arc = self.store.arcs(cid)[0]
+        self.assertEqual(arc["beats"], 0)
+        self.assertEqual(arc["next_at"], (self.clock.now() + timedelta(hours=6)).isoformat(timespec="seconds"))
