@@ -9,6 +9,8 @@ endpoint = http://<this machine>:8000/v1, then pick the character as the model.
 from __future__ import annotations
 
 import argparse
+import base64
+import hmac
 import json
 import os
 import signal
@@ -34,7 +36,7 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
 
 
 def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1", port: int = 8000,
-                card_files: dict[int, str] | None = None):
+                card_files: dict[int, str] | None = None, password: str | None = None):
     card_files = card_files or {}      # character id -> the card file given for them at start-up
 
     class Handler(BaseHTTPRequestHandler):
@@ -60,7 +62,40 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
         def _error(self, status: int, message: str) -> None:
             self._json(status, {"error": {"message": message, "type": "invalid_request_error"}})
 
+        def _allowed(self) -> bool:
+            """With a password set, every request must carry it: as the API key (SillyTavern sends
+            "Bearer <key>") or as the password of a browser's sign-in box, whatever the user name."""
+            if not password:
+                return True
+            kind, _, given = self.headers.get("Authorization", "").partition(" ")
+            if kind.lower() == "basic":
+                try:
+                    given = base64.b64decode(given).decode("utf-8").partition(":")[2]
+                except ValueError:
+                    given = ""
+            elif kind.lower() != "bearer":
+                given = ""
+            if given and hmac.compare_digest(given.strip().encode(), password.encode()):
+                return True
+            if given:
+                time.sleep(1)                  # a wrong password; make guessing slow
+            self.close_connection = True       # whatever body came with it is not read
+            body = json.dumps({"error": {"message": "password required", "type": "authentication_error"}}).encode()
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="PACh", charset="UTF-8"')
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return False
+
         def do_GET(self):
+            if not self._allowed():
+                return
             path = self.path.split("?")[0].rstrip("/")
             if path in ("/v1/models", "/models"):
                 self._json(200, {"object": "list", "data": [
@@ -128,8 +163,37 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 print(f"[{time.strftime('%H:%M')}] dashboard  {name} {'paused' if paused else 'resumed'}", flush=True)
             self._json(200, {"status": store.get_character(int(cid))["status"]})
 
+        def _forget(self, cid: str, what: str, item: str) -> None:
+            """The dashboard's forget buttons: one lasting memory, or one of her notes about her day.
+            The request names only which one; nothing else is taken from it."""
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if not cid.isdigit() or not item.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            c, n = int(cid), int(item)
+            if what == "memories":
+                found = next((m for m in store.memories(c) if m["id"] == n), None)
+                if found:
+                    store.close_memory(c, n, "forgotten")
+            else:
+                found = store.life_note(c, n)
+                if found:
+                    store.delete_told(c, event_id=n)      # and her having told the user about it
+                    store.delete_life_note(c, n)
+            if not found:
+                return self._error(404, "no such memory" if what == "memories" else "no such note")
+            name = store.get_character(c)["name"]
+            print(f"[{time.strftime('%H:%M')}] dashboard  {name} forgot a {'memory' if what == 'memories' else 'note'}: "
+                  f"{found['text'][:120]}", flush=True)
+            self._json(200, {"forgotten": found["text"]})
+
         def do_POST(self):
+            if not self._allowed():
+                return
             path = self.path.split("?")[0].rstrip("/")
+            parts = path.split("/")
+            if (len(parts) == 7 and parts[:3] == ["", "api", "characters"] and parts[4] in ("memories", "notes")
+                    and parts[6] == "forget"):
+                return self._forget(parts[3], parts[4], parts[5])
             if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):
                 return self._pause(path.split("/")[3], path.endswith("/pause"))
             if path.startswith("/api/characters/") and path.endswith("/refresh-lore"):
@@ -242,10 +306,19 @@ def main() -> None:
                     help="do not work out from what you say whether you are with a character in person")
     ap.add_argument("--no-rhythm", action="store_true",
                     help="do not give characters an ordinary day (what they are usually doing at each hour)")
-    ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept other machines (no auth!)")
+    ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept other machines; set a password with it")
+    ap.add_argument("--password-file", metavar="FILE",
+                    help="file holding the password every request must carry: the dashboard asks for it, and "
+                         "SillyTavern sends it as the API key. Also the PACH_PASSWORD environment variable.")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--workspace", action="store_true", help="also give characters the file tools")
     args = ap.parse_args()
+
+    password = os.environ.get("PACH_PASSWORD", "").strip()
+    if args.password_file:
+        password = Path(args.password_file).expanduser().read_text("utf-8").strip()
+        if not password:
+            raise SystemExit(f"{args.password_file} is empty: put the password in it, on one line.")
 
     root = Path(args.dir)
     root.mkdir(parents=True, exist_ok=True)
@@ -284,10 +357,15 @@ def main() -> None:
     scheduler = Scheduler(store, engine, clock, on_tick=show)
     stop = threading.Event()
     threading.Thread(target=run_scheduler, args=(scheduler, stop), daemon=True).start()
-    server = make_server(store, engine, args.host, args.port, card_files)
+    server = make_server(store, engine, args.host, args.port, card_files, password or None)
     names = ", ".join(c["name"] for c in store.list_characters())
     print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")
+    if password:
+        print("A password is required: the dashboard asks for it, and SillyTavern sends it as the API key.")
+    elif args.host not in ("127.0.0.1", "localhost", "::1"):
+        print("WARNING: no password is set, so anyone who can reach this machine can read and change everything. "
+              "Start with --password-file FILE.")
 
     def terminate(*_):   # `docker stop` sends SIGTERM; shut down the same way as Ctrl+C
         raise KeyboardInterrupt

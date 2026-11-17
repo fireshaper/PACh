@@ -102,6 +102,12 @@ h2 { font: 600 12px var(--sans); letter-spacing: .1em; text-transform: uppercase
 .card.pin { border-color: var(--accent); }
 .card small { display: block; font: 12px var(--sans); color: var(--soft); margin-top: 8px; }
 .card small b { color: var(--accent); }
+.card, .life { position: relative; }
+.card { padding-right: 38px; } .life { padding-right: 30px; }
+.x { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border: 0; border-radius: 50%; background: none;
+  color: var(--faint); font-size: 18px; line-height: 1; cursor: pointer; }
+.life .x { top: 0; right: 0; }
+.x:hover, .x:focus-visible { background: var(--tint); color: var(--bad); }
 .rows { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .row { padding: 11px 16px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .row:first-child { border-top: 0; }
@@ -233,6 +239,12 @@ async function setPaused(c, paused) {
   refresh();
 }
 
+async function forget(c, what, item, ask) {
+  if (!confirm(ask)) return;
+  try { await fetch(`api/characters/${c.id}/${what}/${item.id}/forget`, { method: 'POST' }); } catch { /* shown as unchanged */ }
+  refresh();
+}
+
 function drawHead(c) {
   const b = c.budget, w = c.next_wakeup;
   const share = (x) => (x.cap ? x.spent / x.cap : 0);
@@ -293,7 +305,9 @@ function drawEvent(e, c) {
     const text = e.text.replace(/^[^:\n]{1,40}:\s?/, '');
     body = el('div', { class: `said ${yours ? 'yours' : 'hers'}` }, el('label', {}, yours ? c.user : c.name), text);
   } else if (k === 'life') {
-    body = el('div', { class: 'life' }, e.text);
+    body = el('div', { class: 'life' }, e.text,
+      el('button', { class: 'x', title: 'Take this note off the record', 'aria-label': 'Take this note off the record',
+        onclick: () => forget(c, 'notes', e, `Take this note off ${c.name}'s record? It cannot be brought back.\n\n${e.text}`) }, '×'));
   } else if (k === 'mind') {
     const keep = e.text.startsWith('Will remember:');
     body = el('div', { class: `note${keep ? ' keep' : ''}` },
@@ -342,11 +356,13 @@ function drawMemories(c) {
   if (!held.length) out.push(el('p', { class: 'none' }, q ? 'Nothing matches.' : `${c.name} holds no lasting memories yet.`));
   else {
     out.push(el('div', { class: 'cards' }, held.map((m) => el('div', { class: `card${m.pinned ? ' pin' : ''}` }, m.text,
+      el('button', { class: 'x', title: 'Forget this', 'aria-label': 'Forget this memory',
+        onclick: () => forget(c, 'memories', m, `Have ${c.name} forget this?\n\n${m.text}`) }, '×'),
       el('small', {}, m.pinned ? el('b', {}, 'Pinned by you · ') : null,
         new Date(m.created_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }))))));
   }
-  out.push(el('p', { class: 'hint' }, 'To change these, type in the chat: ',
-    el('code', {}, '!remember <fact>'), ' ', el('code', {}, '!forget <word or phrase>')));
+  out.push(el('p', { class: 'hint' }, 'Press × on a memory to have it forgotten. To add one, type in the chat: ',
+    el('code', {}, '!remember <fact>')));
   return out;
 }
 

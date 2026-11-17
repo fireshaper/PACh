@@ -823,6 +823,35 @@ class SpeakingForTheUserTests(Base):
         self.engine.tick(cid, "timer")
         self.assertEqual(len(self.notes(cid)), 2)
 
+    def test_a_quiet_spell_in_a_visit_is_hers_to_break_aloud_once(self):
+        cid = self.wren()
+        self.engine.chat(cid, "!here")
+        self.script("Sit down, the kettle is on.", purpose="chat")
+        self.engine.chat(cid, "It's good to be here at last.")
+        before = len(self.model.calls)
+        self.clock.advance(timedelta(minutes=5))
+        self.assertEqual(self.engine.tick(cid, "heartbeat").outcome, "idle")     # still talking
+        self.assertEqual(len(self.model.calls), before)
+
+        self.clock.advance(timedelta(minutes=40))
+        self.script(act("message_user", text="Come up the tower with me before the light goes."))
+        self.assertEqual(self.engine.tick(cid, "heartbeat").actions, ["message_user"])
+        purpose, system, asked = self.model.calls[before]
+        self.assertEqual(purpose, "decide")                                       # not left to triage
+        self.assertIn("it has been quiet between you for 45 minutes", asked)
+        self.assertNotIn("- note_event:", system)
+        self.assertEqual([m["text"] for m in self.store.undelivered(cid)],
+                         ["Come up the tower with me before the light goes."])
+
+        # Not answered, she does not say more; the hour is her own again.
+        self.clock.advance(timedelta(hours=1))
+        self.script(act("note_event", text="Banked the stove and brought in peat before the light went."))
+        self.engine.tick(cid, "timer")
+        system, asked = self.model.calls[-1][1:]
+        self.assertNotIn("- message_user:", system)
+        self.assertNotIn("quiet between you", asked)
+        self.assertEqual(len(self.notes(cid)), 2)
+
     def test_forget_takes_a_wrong_note_off_her_record(self):
         cid = self.wren()
         self.store.add_event(cid, "life", self.CLIMB)
@@ -880,6 +909,92 @@ class PauseTests(Base):
             server.server_close()
         feed = [e["text"] for e in self.store.feed(cid)]
         self.assertEqual((feed.count("Paused."), feed.count("Resumed.")), (1, 1))
+
+
+class ForgetButtonTests(Base):
+    """The dashboard's × on a memory and on a note."""
+
+    wren = ChatTests.wren
+
+    def test_one_memory_or_one_note_is_forgotten_and_nothing_else(self):
+        cid = self.wren()
+        other = self.store.create_character("Teo", load_card(WREN))
+        keep = self.store.add_memory(cid, "Rory's cats are called Biscuit and Mo.", pinned=True)
+        wrong = self.store.add_memory(cid, "Rory is on their way to Skerry.")
+        theirs = self.store.add_memory(other, "Rory mends clocks.")
+        note = self.store.add_event(cid, "life", "I lead Rory up the winding staircase.")
+        self.store.add_event(cid, "life", "Trimmed the wick.")
+        said = self.store.add_event(cid, "chat", "Wren: Mind the stairs.")
+        server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def press(path):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(
+                        f"{base}/api/characters/{path}/forget", data=b"", method="POST"), timeout=10) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code
+
+        try:
+            self.assertEqual(press(f"{cid}/memories/{wrong}"), 200)
+            self.assertEqual(press(f"{cid}/memories/{wrong}"), 404)       # already gone
+            self.assertEqual(press(f"{cid}/memories/{theirs}"), 404)      # another character's
+            self.assertEqual(press(f"{cid}/notes/{note}"), 200)
+            self.assertEqual(press(f"{cid}/notes/{said}"), 404)           # a line of conversation is not a note
+            self.assertEqual(press(f"999/notes/{note}"), 404)
+            self.assertEqual(press(f"{cid}/notes/x"), 404)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual([m["id"] for m in self.store.memories(cid)], [keep])
+        self.assertEqual([m["id"] for m in self.store.memories(other)], [theirs])
+        self.assertEqual([e["text"] for e in self.store.events_of_types(cid, ("life",), 9)], ["Trimmed the wick."])
+        self.assertEqual(len(self.store.events_of_types(cid, ("chat",), 9)), 1)
+
+
+class PasswordTests(Base):
+    """With a password set, nothing is served without it."""
+
+    wren = ChatTests.wren
+
+    def test_every_page_and_button_needs_the_password(self):
+        import base64
+        cid = self.wren()
+        keep = self.store.add_memory(cid, "Rory's cats are called Biscuit and Mo.")
+        server = make_server(self.store, self.engine, port=0, password="tide table 9")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def ask(path, auth=None, data=None):
+            req = urllib.request.Request(base + path, data=data, headers={"Authorization": auth} if auth else {})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.headers.get("WWW-Authenticate", "")[:5]
+
+        basic = lambda pw: "Basic " + base64.b64encode(f"anyone:{pw}".encode()).decode()
+        chat = json.dumps({"model": "Wren", "messages": [{"role": "user", "content": "!memories"}]}).encode()
+        try:
+            for path in ("/", "/api/state", "/feed", "/memories", "/v1/models"):
+                self.assertEqual(ask(path), (401, "Basic"), path)          # a browser shows its sign-in box
+                self.assertEqual(ask(path, "Bearer tide table 9"), 200, path)
+                self.assertEqual(ask(path, basic("tide table 9")), 200, path)
+            self.assertEqual(ask("/api/state", "Bearer tide table 8")[0], 401)
+            self.assertEqual(ask("/api/state", basic(""))[0], 401)
+            self.assertEqual(ask(f"/api/characters/{cid}/memories/{keep}/forget", data=b"")[0], 401)
+            self.assertEqual(ask(f"/api/characters/{cid}/pause", data=b"")[0], 401)
+            self.assertEqual(ask("/v1/chat/completions", data=chat)[0], 401)
+            self.assertEqual(ask("/v1/chat/completions", "Bearer tide table 9", chat), 200)   # SillyTavern's API key
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual([m["id"] for m in self.store.memories(cid)], [keep])
+        self.assertEqual(self.store.get_character(cid)["status"], "active")
 
 
 class ServerTests(Base):

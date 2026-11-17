@@ -66,6 +66,14 @@ said or did that is not there."""
 
 SLEEP_AFTER_CHAT = timedelta(minutes=60)   # she stays up this long after the last thing said to her
 
+# During a visit a wake-up is not time alone. Once it has been quiet this long she may say something
+# aloud; before that the conversation is still going and a routine wake-up would talk over it.
+VISIT_QUIET = timedelta(minutes=20)
+LULL_ASK = ("\n\n{user} is here with you, and it has been quiet between you for {quiet}. This is not time alone. "
+            "If there is something you want to say to {user}, show them or suggest doing together, say it aloud "
+            "with message_user: a sentence or two as you would speak it, something you have not said already.{topics} "
+            "Say only your own part: not what {user} answers or does. If the quiet is a comfortable one, sleep.")
+
 # What can wake her in the night. One is drawn; she decides what exactly it was.
 NIGHT_CAUSES = ["a noise you could not place", "the weather turning", "a dream that would not let go",
                 "something in the place breaking or failing", "someone arriving, calling or knocking",
@@ -920,6 +928,23 @@ class TickEngine:
             self._move(char, to, due, tick_id)
         return reply.tokens
 
+    def _lull(self, cid: int) -> tuple[bool, timedelta | None]:
+        """Whether the user is here, and how long it has been quiet since they last spoke.
+
+        The quiet is None once she has spoken into it herself: she does not keep talking to someone
+        who has not answered.
+        """
+        w = self.where(cid)
+        if w["state"] != "here":
+            return False, None
+        heard = parse(w["ts"])
+        said = [e for e in self.store.events_of_types(cid, ("chat",), 8) if e["provenance"] == "user"]
+        if said:
+            heard = max(heard, parse(said[-1]["ts"]))
+        if any(m["kind"] == "initiated" and parse(m["ts"]) > heard for m in self.store.outbox(cid)[-5:]):
+            return True, None
+        return True, self.clock.now() - heard
+
     def _where_block(self, char: dict, chat: bool) -> list[str]:
         cid, user, now = char["id"], char["config"].user_name, self.clock.now()
         w = self.where(cid)
@@ -1050,6 +1075,9 @@ class TickEngine:
             self._lapse(char)
         if trigger == "expected" and self.where(cid)["state"] != "coming":
             return TickResult(None, "idle")          # they arrived early, or are not coming after all
+        here, quiet = self._lull(cid)
+        if trigger == "heartbeat" and quiet is not None and quiet < VISIT_QUIET:
+            return TickResult(None, "idle")          # they are in the middle of talking
 
         if self._available(cid, cfg) <= 0:
             if char["status"] != "out_of_budget":
@@ -1090,8 +1118,12 @@ class TickEngine:
         if self.rhythm and trigger not in ("night", "after_chat"):
             tokens += self._ask_rhythm(char, tick_id, audit)
 
+        # A quiet spell in a visit: this wake-up is about whether to say something to them.
+        lull = (here and quiet is not None and quiet >= VISIT_QUIET and not arc
+                and trigger in ("heartbeat", "timer"))
+
         # Triage: a cheap model decides whether a low-signal wake is worth the main model.
-        if trigger in TRIAGED_TRIGGERS and not arc:
+        if trigger in TRIAGED_TRIGGERS and not arc and not lull:
             text, used = self._call(self.triage, "triage", TRIAGE_SYSTEM, self._summary(char, trigger, payload),
                                     cid, cfg.triage_weight, tick_id, audit)
             tokens += used
@@ -1118,6 +1150,12 @@ class TickEngine:
             else:
                 last = arc["beats"] + 1 >= arc["length"]
                 focus_ask = (ARC_END if last else ARC_STEP).format(title=arc["title"], stands=arc["stands"])
+        if lull:
+            focus = None
+            topics = self.store.open_topics(cid)
+            focus_ask = LULL_ASK.format(
+                user=cfg.user_name, quiet=_ago(quiet.total_seconds()),
+                topics=" One of the things you plan to bring up would do." if topics else "")
         serious = False
         if trigger == "night":
             serious = self.rng.random() < self.night_serious_chance
@@ -1130,7 +1168,11 @@ class TickEngine:
             if tokens >= cfg.tick_token_ceiling or self._available(cid, cfg) <= 0 or self._chat_waiting[cid]:
                 break
             usable = {n: t for n, t in self.tools.items() if not (tainted and t.blocked_after_taint)
-                      and not (trigger == "night" and n == "message_user" and not serious)}
+                      and not (trigger == "night" and n == "message_user" and not serious)
+                      # With a guest and a quiet spell, the choice is to speak or not; having spoken
+                      # and not been answered, she leaves it there.
+                      and not (lull and n in ("note_event", "workspace_write"))
+                      and not (here and quiet is None and n == "message_user")}
             system = self._decide_system(char, usable, cfg)
             user = (context + "\n\nSteps so far this tick: " + ("\n" + "\n".join(steps) if steps else "(none)")
                     + focus_ask + DECIDE_ASK.format(name=char["name"]))
