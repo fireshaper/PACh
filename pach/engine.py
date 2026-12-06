@@ -395,6 +395,27 @@ def _drop_recycled(text: str, own_earlier: list[str]) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(paragraphs)).strip()
 
 
+def _drop_doubled(text: str) -> str:
+    """Remove a sentence the reply has already said word for word.
+
+    Small models often finish a reply and then write its last sentence again, sometimes cut off
+    part-way by the token limit. Short sentences ("No. No.") are left: those are said on purpose.
+    """
+    parts = re.split(r'((?<=[.!?"*”])\s+)', text.strip())
+    seen: list[str] = []
+    out = []
+    for i in range(0, len(parts), 2):
+        sentence = parts[i]
+        key = " ".join(sentence.split()).lower().strip('"*“” ')
+        last = i + 2 >= len(parts)
+        if len(key) >= 20 and (key in seen or (last and key[-1] not in ".!?" and any(
+                s.startswith(key) for s in seen))):
+            continue
+        seen.append(key)
+        out.append(sentence + (parts[i + 1] if not last else ""))
+    return "".join(out).rstrip()
+
+
 _TIME_SKIP = re.compile(r"\[[^\]\n]{0,40}\blater\]", re.I)
 
 
@@ -629,7 +650,7 @@ class TickEngine:
             raw = raw.strip()
             if raw.lower().startswith(char["name"].lower() + ":"):
                 raw = raw[len(char["name"]) + 1:]
-            return _one_moment(raw)
+            return _drop_doubled(_one_moment(raw))
 
         earlier = opening + [m["content"] for m in window[-6:]]
         own_turns = opening + [m["content"] for m in before + window if m["role"] == "assistant"]

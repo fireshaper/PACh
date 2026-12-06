@@ -503,6 +503,26 @@ class ChatTests(Base):
     def system_prompt(self):
         return self.model.calls[-1][1]
 
+    def test_a_sentence_the_reply_says_twice_is_kept_once(self):
+        cid = self.wren()
+        ask = [{"role": "user", "content": "How is the lamp?"}]
+        once = "The lamp is trimmed. Come up at dusk and see it lit."
+        self.script(once + " Come up at dusk and see it lit.", purpose="chat")
+        self.assertEqual(self.engine.chat(cid, ask).reply, once)
+        # On its own line, and cut off by the token limit.
+        self.script(once + "\n\nCome up at dusk and see", purpose="chat")
+        self.assertEqual(self.engine.chat(cid, ask).reply, once)
+        # Inside quotation marks, with more after it.
+        said = '*She wipes her hands.* "Come up at dusk and see it lit." "Come up at dusk and see it lit." *She nods.*'
+        self.script(said, purpose="chat")
+        self.assertEqual(self.engine.chat(cid, ask).reply,
+                         '*She wipes her hands.* "Come up at dusk and see it lit." *She nods.*')
+        # Short repeats are said on purpose.
+        self.script("No. No. Not while the glass is cracked.", purpose="chat")
+        self.assertEqual(self.engine.chat(cid, ask + [{"role": "assistant", "content": once},
+                                                      {"role": "user", "content": "Can I light it?"}]).reply,
+                         "No. No. Not while the glass is cracked.")
+
     def test_reply_draws_on_card_lore_and_offscreen_life(self):
         cid = self.wren()
         self.script(act("note_event", text="Tam brought the gear from Arlow. Forty-one teeth, not forty-two."),
