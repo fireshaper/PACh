@@ -23,6 +23,8 @@ from . import cards, memory
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .store import CharacterConfig, RecordStore
+from .tools import ENDED as _ENDED
+from .tools import sealed as _sealed
 from .tools import Tool, ToolContext, ToolError, _contained, _same_subject, _words, default_tools
 
 TRIAGED_TRIGGERS = {"heartbeat", "bus"}  # timers, due commitments and post-chat wakes always reach the main model
@@ -211,6 +213,22 @@ Reply with ONE JSON object and nothing else:
   "cites": [<ids of the events that support what you wrote>]}}
 Only state what the listed events support, and only what {user} actually said, not what you guess about them.
 Where two events disagree, the later one is how things stand now. Do not copy sentences from the events."""
+
+
+_TITLE_ENDS = set("the a an of for to and in on with that my at from by or its their his her".split())
+
+
+def _arc_title(note: str) -> str:
+    """A few words to call a new thread by, from the note that began it: what it is, not "Today"."""
+    first = re.split(r"(?<=[.!?])\s", note)[0]
+    first = re.sub(r"(?i)^(?:today|tonight|this (?:morning|afternoon|evening)|yesterday|earlier|just now)\b[,:]?\s*",
+                   "", first)
+    first = re.sub(r"(?i)^I(?: have| had|'ve)?(?: just| finally| also)? ", "", first)
+    words = first.split()[:8]
+    while len(words) > 3 and words[-1].lower().strip(",;:") in _TITLE_ENDS:
+        words.pop()
+    title = " ".join(words).strip(" .,;:")
+    return title[:1].upper() + title[1:]
 
 
 def _unvisited(card: dict, recent: list[str]) -> str | None:
@@ -703,10 +721,43 @@ class TickEngine:
         """Where the unfinished things in her life stand now, which the card cannot say."""
         arcs = self.store.arcs(cid)
         lines = [f"- {a['title']}: {a['stands']}" for a in arcs if a["status"] == "open"]
-        lines += [f"- {a['title']} (over and settled): {a['stands']}" for a in arcs if a["status"] == "resolved"][-3:]
+        lines += [f"- {a['title']} (over and settled; do not take it up again): {a['stands']}"
+                  for a in arcs if a["status"] == "resolved"][-6:]
+        over = []
+        for e in self.store.events_of_types(cid, ("life",), 150):
+            over += [f"- ({_local(e['ts']):%d %b}; over, and it stays that way) {s.strip()[:220]}"
+                     for s in re.split(r"(?<=[.!?])\s+", e["text"]) if _ENDED.search(s)][:1]
+        lines += over[-6:]
         return ["## Where things stand in your life now",
                 "This is newer than anything written above about the same things, and it is how they are.",
                 "\n".join(lines)] if lines else []
+
+    def _taught(self, char: dict, type: str) -> list[str]:
+        """What the user marked on the dashboard, as examples: her notes ("life") for a wake-up, her
+        lines ("chat") for a reply. A small model follows an example far better than a rule."""
+        cid, user = char["id"], char["config"].user_name
+        said = lambda e: re.sub(r"^[^:\n]{1,40}:\s?", "", e["text"])[:300] if type == "chat" else e["text"][:300]
+        good, bad = self.store.marked(cid, type, "good", 24), self.store.marked(cid, type, "bad", 3)
+        if len(good) > 4:
+            # Four at a time, a different four each day: shown the same few always, she writes them again.
+            start = self.clock.now().toordinal() % len(good)
+            good = (good + good)[start:start + 4]
+        parts: list[str] = []
+        if good and type == "chat":
+            parts += [f"## Things you have said that {user} liked best", "\n".join(f"- {said(e)}" for e in good),
+                      f"That is the voice {user} enjoys. Speak in that spirit, about whatever is in front of you "
+                      "now; do not say these lines again."]
+        elif good:
+            parts += [f"## Notes of yours that {user} liked best", "\n".join(f"- {said(e)}" for e in good),
+                      "They show what is worth noting and how to put it. Note something new in that spirit; do "
+                      "not write these again."]
+        if bad and type == "chat":
+            parts += [f"## Things you have said that did not sit well with {user}",
+                      "\n".join(f"- {said(e)}" for e in bad), "Do not answer in that manner again."]
+        elif bad:
+            parts += [f"## Notes of yours that {user} did not care for", "\n".join(f"- {said(e)}" for e in bad),
+                      "Nothing like these again: not the subject, and not the manner."]
+        return parts
 
     def _this_conversation(self, cid: int, history: list[dict]) -> tuple[int, float]:
         """Where the conversation going on now starts in the client's transcript, and how many seconds
@@ -749,6 +800,7 @@ class TickEngine:
         parts = [CHAT_SYSTEM.format(name=name, user=user), "## Who you are", cards.card_block(card) or name]
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
+        parts += self._taught(char, "chat")
         lore = self._background(char, " ".join(m["content"] for m in history[-4:]))
         if lore:
             parts += ["## Background that may be relevant", lore]
@@ -1160,8 +1212,11 @@ class TickEngine:
         if trigger == "night":
             serious = self.rng.random() < self.night_serious_chance
             focus = None
+            card_text = cards.card_block(char["seed_card"]) + " " + " ".join(
+                e["content"] for e in char["seed_card"].get("lore", []))
+            causes = [c for c in NIGHT_CAUSES if not (_sealed(card_text) and c in ("the weather turning", "an animal"))]
             focus_ask = NIGHT_ASK.format(
-                cause=self.rng.choice(NIGHT_CAUSES),
+                cause=self.rng.choice(causes),
                 weight=(NIGHT_SERIOUS if serious else NIGHT_MINOR).format(user=cfg.user_name))
 
         for _ in range(cfg.max_steps):
@@ -1222,10 +1277,16 @@ class TickEngine:
                 outcome = "error: you have repeated this exact action too many times; do something else or sleep"
                 force_reflect = True
             else:
+                # A thread that begins today has to be new, so it is held to the same bar as any note.
+                moving = bool(arc) and arc["status"] != "seed"
+                spoke = [e for e in self.store.events_of_types(cid, ("chat",), 8) if e["provenance"] == "user"]
                 ctx = ToolContext(self.store, self.clock, cid, cfg, tick_id, self.workspace_root / str(cid),
-                                  story=bool(arc), card=cards.card_block(char["seed_card"]) + " " + " ".join(
+                                  story=moving, card=cards.card_block(char["seed_card"]) + " " + " ".join(
                                       e["content"] for e in char["seed_card"].get("lore", [])),
-                                  visit=self.where(cid)["state"])
+                                  visit=self.where(cid)["state"], name=char["name"],
+                                  heard=bool(spoke) and now - parse(spoke[-1]["ts"]) < timedelta(days=2),
+                                  waking=trigger == "night" or risen,
+                                  about=f"{arc['title']} {arc['stands']}" if moving else "")
                 try:
                     outcome = tool.fn(ctx, args)
                     seen.update(s for s in (sig, once) if s)
@@ -1392,7 +1453,7 @@ class TickEngine:
             return
         note = note[:400]
         if arc["status"] == "seed":
-            title = " ".join(re.split(r"(?<=[.!?,;:])\s", note)[0].split()[:8]).strip(" .,;:")
+            title = _arc_title(note)
             self.store.update_arc(arc["id"], status="open", title=title, stands=note, beats=1,
                                   length=self.rng.randint(3, 5), next_at=now + self._arc_pause())
             self.store.add_event(cid, "observation", f"Something new has begun: {title}", tick_id,
@@ -1495,6 +1556,7 @@ class TickEngine:
                      + ("\n".join(ev(e) for e in chats) or "(you have not talked yet)"))
         parts.append("## What you have already noted about your days (do not repeat)\n"
                      + ("\n".join(ev(e) for e in life) or "(nothing yet)"))
+        parts += self._taught(char, "life")
         topics = self.store.open_topics(cid)
         parts.append(f"## Things you already plan to bring up with {user}\n"
                      + ("\n".join(f"[t{t['id']}] {t['text']}" for t in topics) or "(none)"))
@@ -1629,7 +1691,10 @@ class TickEngine:
             wish = re.search(r"(?i)\b(wonder\w*|plan\w*|hop(e|es|ing)|looking forward|need to|want to|might|perhaps)\b", fact)
             # Made only of the card's own words, it is her background said again, not a change to it.
             old = len(mine & memory.stems(card_text, skip)) / len(mine) >= 0.8 if mine else True
-            if len(mine) >= 4 and not wish and not old and len(mine & lived) / len(mine) >= 0.6:
+            # Upkeep is not a change: "checked on the pump and fixed a small leak" is a day's work.
+            chore = re.search(r"(?i)\b(check(?:ed|ing)? on|double-check\w*|inspect\w*|water(?:ed|ing)|adjust\w*"
+                              r"|tighten\w*|clean(?:ed|ing)|review(?:ed|ing))\b", fact)
+            if len(mine) >= 4 and not wish and not chore and not old and len(mine & lived) / len(mine) >= 0.6:
                 if memory.save(self.store, cid, fact, skip) in ("saved", "replaced"):
                     self.store.add_event(cid, "observation", f"Will remember: {' '.join(fact.split())}", tick_id,
                                          importance=0.5, provenance="system")

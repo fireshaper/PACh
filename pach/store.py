@@ -16,7 +16,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS characters (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
-    seed_card TEXT NOT NULL,            -- imported card JSON; only its lore is ever replaced
+    seed_card TEXT NOT NULL,            -- the card as JSON: as imported, or as the user has changed it since
     config TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',  -- active | paused | out_of_budget
     created_at TEXT NOT NULL
@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS events (
     importance REAL NOT NULL DEFAULT 0.3,
     provenance TEXT NOT NULL DEFAULT 'self',  -- self | user | web | system
     meta TEXT,
-    embedding BLOB
+    embedding BLOB,
+    mark TEXT                           -- good | bad: what the user thought of something she wrote
 );
 CREATE INDEX IF NOT EXISTS events_char_ts ON events(character_id, id);
 CREATE TABLE IF NOT EXISTS relationships (
@@ -209,6 +210,10 @@ class RecordStore:
             self._db.execute("ALTER TABLE messages ADD COLUMN delivered_at TEXT")
             self._db.execute("UPDATE messages SET delivered_at=ts")
             self._db.commit()
+        # Added later: the user's mark on one of her notes or lines.
+        if "mark" not in {r[1] for r in self._db.execute("PRAGMA table_info(events)")}:
+            self._db.execute("ALTER TABLE events ADD COLUMN mark TEXT")
+            self._db.commit()
 
     def close(self) -> None:
         self._db.close()
@@ -263,6 +268,25 @@ class RecordStore:
         card["lore"] = lore
         self._exec("UPDATE characters SET seed_card=? WHERE id=?", (json.dumps(card), cid))
         return before
+
+    def change_card(self, cid: int, fields: dict, how: str) -> list[str]:
+        """Rewrite parts of the card: its text fields, its lore. Returns the names of those that changed.
+
+        Nothing else is touched: memories, notes and history stay. The feed says that it happened, and
+        the line keeps the text that was replaced, in case it is wanted back.
+        """
+        card = self.get_character(cid)["seed_card"]
+        before = {k: card.get(k) or ("" if isinstance(v, str) else []) for k, v in fields.items()}
+        changed = [k for k, v in fields.items() if before[k] != v]
+        if changed:
+            card.update({k: fields[k] for k in changed})
+            self._exec("UPDATE characters SET seed_card=? WHERE id=?", (json.dumps(card), cid))
+            label = {"mes_example": "example lines", "first_mes": "first message", "lore": "lorebook"}
+            self.add_event(cid, "observation",
+                           f"The card's {', '.join(label.get(k, k) for k in changed)} changed ({how}).",
+                           importance=0.2, provenance="system",
+                           meta={"before": {k: before[k] for k in changed if k != "lore"}})
+        return changed
 
     def find_character(self, name: str) -> int | None:
         row = self._one("SELECT id FROM characters WHERE lower(name)=lower(?) ORDER BY id LIMIT 1", (name,))
@@ -327,7 +351,24 @@ class RecordStore:
         self._exec("DELETE FROM events WHERE character_id=? AND id=? AND type='life'", (cid, event_id))
 
     def update_event_text(self, event_id: int, text: str) -> None:
-        self._exec("UPDATE events SET text=? WHERE id=?", (text, event_id))
+        # Different words now, so whatever the user thought of the old ones no longer applies.
+        self._exec("UPDATE events SET text=?, mark=NULL WHERE id=?", (text, event_id))
+
+    def set_mark(self, cid: int, event_id: int, mark: str | None) -> dict | None:
+        """The user's verdict on one thing she wrote: a note about her day, or a line she said to them.
+        Returns the event, or None if there is no such thing of hers."""
+        found = self._one("SELECT id, type, text FROM events WHERE character_id=? AND id=? AND"
+                          " (type='life' OR (type='chat' AND provenance='self'))", (cid, event_id))
+        if found:
+            self._exec("UPDATE events SET mark=? WHERE id=?", (mark, event_id))
+        return found
+
+    def marked(self, cid: int, type: str | None = None, mark: str | None = None, limit: int = 60) -> list[dict]:
+        """What the user has marked, oldest first; the latest `limit` of them."""
+        return self._all(
+            "SELECT id, ts, type, text, mark FROM events WHERE character_id=? AND mark IS NOT NULL"
+            " AND (? IS NULL OR type=?) AND (? IS NULL OR mark=?) ORDER BY id DESC LIMIT ?",
+            (cid, type, type, mark, mark, limit))[::-1]
 
     def events_after(self, cid: int, event_id: int) -> list[dict]:
         return self._all("SELECT * FROM events WHERE character_id=? AND id>? ORDER BY id", (cid, event_id))
@@ -644,13 +685,13 @@ class RecordStore:
         rel = self.get_relationship(cid, "user") or {}
         nxt = self._one("SELECT due_at, trigger FROM wakeups WHERE character_id=? AND fired_at IS NULL"
                         " ORDER BY due_at LIMIT 1", (cid,))
-        rows = self._all("SELECT id, ts, type, text, provenance FROM events WHERE character_id=?"
+        rows = self._all("SELECT id, ts, type, text, provenance, mark FROM events WHERE character_id=?"
                          " ORDER BY id DESC LIMIT ?", (cid, events))
         pick = lambda row, keys: {k: row[k] for k in keys}
         return {
             "id": cid, "name": char["name"], "status": char["status"], "user": cfg.user_name,
             "created_at": char["created_at"],
-            "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario")},
+            "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example")},
                      "lore": [{"keys": e.get("keys") or [], "content": e.get("content") or ""}
                               for e in card.get("lore", [])]},
             "identity": pick(ident, ("version", "notes", "goals", "created_at")),
@@ -670,6 +711,7 @@ class RecordStore:
             "rhythm": self.rhythm(cid),
             "presence": self.presence(cid),
             "events": rows[::-1],
+            "marked": self.marked(cid, limit=200),
             "events_total": self._one("SELECT COUNT(*) AS n FROM events WHERE character_id=?", (cid,))["n"],
         }
 

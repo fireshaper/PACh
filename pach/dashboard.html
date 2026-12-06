@@ -23,7 +23,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
-button, input { font: inherit; color: inherit; }
+button, input, textarea { font: inherit; color: inherit; }
 .app { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 100vh; }
 
 /* who */
@@ -108,6 +108,17 @@ h2 { font: 600 12px var(--sans); letter-spacing: .1em; text-transform: uppercase
   color: var(--faint); font-size: 18px; line-height: 1; cursor: pointer; }
 .life .x { top: 0; right: 0; }
 .x:hover, .x:focus-visible { background: var(--tint); color: var(--bad); }
+.marks { display: flex; gap: 2px; margin-top: 3px; opacity: 0; transition: opacity .12s; white-space: normal; }
+.ev:hover .marks, .marks:focus-within, .marks.set { opacity: 1; }
+@media (hover: none) { .marks { opacity: 1; } }
+.mark { border: 0; background: none; border-radius: 999px; padding: 1px 9px; font: 12px var(--sans); color: var(--faint); cursor: pointer;
+  text-transform: none; letter-spacing: 0; }
+h2 .mark { margin-left: 8px; color: var(--accent); }
+.edit { display: block; width: 100%; min-height: 220px; resize: vertical; background: var(--panel); border: 1px solid var(--accent);
+  border-radius: 12px; padding: 14px 18px; font: 16px/1.6 var(--serif); outline: none; }
+.mark:hover, .mark:focus-visible { background: var(--tint); color: var(--ink); }
+.mark.good.on { color: var(--good); font-weight: 600; } .mark.bad.on { color: var(--bad); font-weight: 600; }
+.row .mark { float: right; margin-left: 10px; }
 .rows { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .row { padding: 11px 16px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .row:first-child { border-top: 0; }
@@ -245,6 +256,21 @@ async function forget(c, what, item, ask) {
   refresh();
 }
 
+async function setMark(c, e, mark) {
+  try { await fetch(`api/characters/${c.id}/events/${e.id}/mark/${mark}`, { method: 'POST' }); } catch { /* shown as unchanged */ }
+  refresh();
+}
+
+/** "More like this" and "Not like this" under something a character wrote. Pressing the lit one clears it. */
+function marks(c, e) {
+  const one = (id, label, title) => el('button', { class: `mark ${id}${e.mark === id ? ' on' : ''}`,
+    title: e.mark === id ? 'Marked by you. Press to clear.' : title,
+    onclick: () => setMark(c, e, e.mark === id ? 'none' : id) }, label);
+  return el('div', { class: `marks${e.mark ? ' set' : ''}` },
+    one('good', 'More like this', `Shown to ${c.name} as an example to follow`),
+    one('bad', 'Not like this', `Shown to ${c.name} as something not to do again`));
+}
+
 function drawHead(c) {
   const b = c.budget, w = c.next_wakeup;
   const share = (x) => (x.cap ? x.spent / x.cap : 0);
@@ -304,10 +330,12 @@ function drawEvent(e, c) {
     const yours = e.provenance === 'user';
     const text = e.text.replace(/^[^:\n]{1,40}:\s?/, '');
     body = el('div', { class: `said ${yours ? 'yours' : 'hers'}` }, el('label', {}, yours ? c.user : c.name), text);
+    if (!yours) body = el('div', {}, body, marks(c, e));
   } else if (k === 'life') {
     body = el('div', { class: 'life' }, e.text,
       el('button', { class: 'x', title: 'Take this note off the record', 'aria-label': 'Take this note off the record',
-        onclick: () => forget(c, 'notes', e, `Take this note off ${c.name}'s record? It cannot be brought back.\n\n${e.text}`) }, '×'));
+        onclick: () => forget(c, 'notes', e, `Take this note off ${c.name}'s record? It cannot be brought back.\n\n${e.text}`) }, '×'),
+      marks(c, e));
   } else if (k === 'mind') {
     const keep = e.text.startsWith('Will remember:');
     body = el('div', { class: `note${keep ? ' keep' : ''}` },
@@ -415,6 +443,53 @@ function drawMind(c) {
 }
 
 let loreNote = null;     // { id, text, bad }: what the last press of the refresh button did
+let editing = null;      // { id, key, text, note }: the part of a card being rewritten. Nothing redraws under it.
+const FIELDS = [['description', 'Description'], ['personality', 'Personality'], ['scenario', 'Scenario'],
+  ['mes_example', 'How they talk (example lines)']];
+
+async function reimport(c) {
+  if (!confirm(`Replace ${c.name}'s whole card with ${c.card_file} on the server?\n\nThe description, personality, scenario, example lines and lorebook are all read again from the file. Anything you changed here and did not put in the file is overwritten. Memories and history are kept.`)) return;
+  loreNote = { id: c.id, text: `Reading ${c.card_file}…` };
+  drawBody();
+  try {
+    const response = await fetch(`api/characters/${c.id}/reimport`, { method: 'POST' });
+    const answer = await response.json();
+    loreNote = response.ok
+      ? { id: c.id, text: answer.changed.length ? `Read ${answer.file}. Changed: ${answer.changed.join(', ').replace('mes_example', 'example lines').replace('first_mes', 'first message').replace('lore', 'lorebook')}.` : `Read ${answer.file}: nothing in it is different.` }
+      : { id: c.id, text: answer.error.message, bad: true };
+  } catch { loreNote = { id: c.id, text: 'PACh did not answer.', bad: true }; }
+  await refresh();
+  drawBody();
+}
+
+async function saveCard(c) {
+  const mine = editing;
+  try {
+    const response = await fetch(`api/characters/${c.id}/card`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [mine.key]: mine.text }) });
+    if (!response.ok) { mine.note = (await response.json()).error.message; return drawBody(); }
+  } catch { mine.note = 'PACh did not answer. Nothing was saved.'; return drawBody(); }
+  editing = null;
+  await refresh();
+  drawBody();
+}
+
+/** One part of the card: its text and an Edit button, or the box it is being rewritten in. */
+function field(c, key, title) {
+  if (editing && editing.id === c.id && editing.key === key) {
+    return [el('h2', {}, title),
+      el('textarea', { class: 'edit', id: 'edit', 'aria-label': title, oninput: (ev) => { editing.text = ev.target.value; } }, editing.text),
+      el('div', { class: 'tools' },
+        el('button', { class: 'chip on', onclick: () => saveCard(c) }, 'Save'),
+        el('button', { class: 'chip', onclick: () => { editing = null; refresh().then(drawBody); } }, 'Cancel'),
+        el('span', { class: editing.note ? 'hint bad' : 'hint' },
+          editing.note || `Takes effect at ${c.name}'s next reply or wake-up. {{user}} and {{char}} are filled in.`))];
+  }
+  const text = c.card[key];
+  return [el('h2', {}, title, el('button', { class: 'mark',
+      onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
+    text ? el('div', { class: 'prose' }, text) : el('p', { class: 'none' }, 'Empty.')];
+}
 
 async function refreshLore(c) {
   loreNote = { id: c.id, text: `Reading ${c.card_file}…` };
@@ -431,20 +506,33 @@ async function refreshLore(c) {
 }
 
 function drawCard(c) {
-  const part = (title, text) => (text ? [el('h2', {}, title), el('div', { class: 'prose' }, text)] : []);
   const note = loreNote && loreNote.id === c.id ? loreNote : null;
+  const taught = c.marked.slice().reverse();
+  const day = (iso) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   return [
-    ...part('Description', c.card.description), ...part('Personality', c.card.personality), ...part('Scenario', c.card.scenario),
+    ...FIELDS.flatMap(([key, title]) => field(c, key, title)),
+    el('h2', {}, `Marked by you (${taught.length})`),
+    rows(taught.map((e) => el('div', { class: 'row' },
+      el('button', { class: 'mark', onclick: () => setMark(c, e, 'none') }, 'Clear'),
+      e.type === 'chat' ? e.text.replace(/^[^:\n]{1,40}:\s?/, '') : e.text,
+      el('small', {}, el('b', { style: `color: var(--${e.mark})` }, e.mark === 'good' ? 'More like this' : 'Not like this'),
+        ` · ${e.type === 'chat' ? `said to ${c.user}` : 'a note about their day'} · ${day(e.ts)}`))),
+      `Nothing yet. On the Feed tab, press "More like this" or "Not like this" under a note or a line of ${c.name}'s.`),
+    el('p', { class: 'hint' }, `${c.name} is shown a few of the ones you liked as examples to follow, and the last few you did not as things to avoid. A new note too close to one marked "Not like this" is refused.`),
     el('h2', {}, `Lorebook (${c.card.lore.length})`),
     el('div', { class: 'tools' },
       c.card_file
         ? el('button', { class: 'chip', onclick: () => refreshLore(c),
           title: `Replaces the lorebook below with the entries in ${c.card_file} on the server` }, `Refresh from ${c.card_file}`)
-        : el('span', { class: 'hint' }, 'No card file was given for this character when PACh was started, so the lorebook cannot be refreshed from here.'),
+        : null,
+      c.card_file
+        ? el('button', { class: 'chip', onclick: () => reimport(c),
+          title: `Replaces the whole card, not only the lorebook, with ${c.card_file} on the server` }, `Read the whole card again from ${c.card_file}`)
+        : el('span', { class: 'hint' }, 'No card file was given for this character when PACh was started, so nothing can be read again from a file here.'),
       note ? el('span', { class: note.bad ? 'hint bad' : 'hint' }, note.text) : null),
     rows(c.card.lore.map((e) => el('div', { class: 'row' }, e.content,
       e.keys.length ? el('small', {}, `Comes up with: ${e.keys.join(', ')}`) : el('small', {}, 'Always in view'))), 'The card has no lorebook.'),
-    el('p', { class: 'hint' }, `The card is what ${c.name} started from. Only the lorebook can be refreshed; the description, memories and history are kept, and what changes is on the other tabs.`),
+    el('p', { class: 'hint' }, `The card is who ${c.name} is. Press Edit on a part to rewrite it here, or change the card file and read it again. Memories and history are kept either way. Things already worked out from the old card (the ordinary day, the threads going on in ${c.name}'s life) are not worked out again.`),
   ];
 }
 
@@ -493,7 +581,7 @@ async function refresh() {
     const body = await response.text();
     failed = false;
     const same = body.replace(/"now": ?"[^"]*"/, '');     // the time alone is no reason to redraw
-    if (same !== lastBody) {
+    if (same !== lastBody && !editing) {     // nothing is redrawn under a box being typed in
       lastBody = same;
       state = JSON.parse(body);
       const y = window.scrollY;

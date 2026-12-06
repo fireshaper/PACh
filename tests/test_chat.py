@@ -107,6 +107,96 @@ class CardTests(Base):
         self.assertEqual(seed["description"], "Ada keeps bees.")
 
 
+class CardEditTests(Base):
+    """Changing who a character is after they were imported: from the file, or on the dashboard."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.root / "ada.json"
+        self.write("Ada keeps bees.", "{{user}} is a neighbour.")
+        self.files = import_cards(self.store, [str(self.path)], "Rory")
+        self.cid = self.store.find_character("Ada")
+        self.store.add_memory(self.cid, "Rory is allergic to bee stings.", pinned=True)
+
+    def write(self, description, scenario, name="Ada"):
+        self.path.write_text(json.dumps({"spec": "chara_card_v2", "data": {
+            "name": name, "description": description, "scenario": scenario,
+            "character_book": {"entries": [{"keys": ["hive"], "content": "Ada has four hives."}]}}}))
+
+    def card(self):
+        return self.store.get_character(self.cid)["seed_card"]
+
+    def post(self, server, path, body=b"", kind=None):
+        request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/api/characters/{path}",
+                                         data=body, method="POST", headers={"Content-Type": kind} if kind else {})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as resp:
+                return resp.status, json.load(resp)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.load(e)
+
+    def test_the_whole_card_is_read_again_only_when_asked(self):
+        self.write("Ada is 41 and keeps goats.", "{{user}} is 34, a neighbour.")
+        import_cards(self.store, [str(self.path)], "the user")                      # an ordinary start: untouched
+        import_cards(self.store, [str(self.path)], "the user", refresh=True)        # lore only
+        self.assertEqual(self.card()["description"], "Ada keeps bees.")
+        import_cards(self.store, [str(self.path)], "the user", whole=True)
+        self.assertEqual((self.card()["description"], self.card()["scenario"]),
+                         ("Ada is 41 and keeps goats.", "Rory is 34, a neighbour."))   # the name she knows, kept
+        self.assertEqual([m["text"] for m in self.store.memories(self.cid)], ["Rory is allergic to bee stings."])
+        line = self.store.events_of_types(self.cid, ("observation",), 1)[0]
+        self.assertEqual(line["text"], "The card's description, scenario changed (read again from ada.json).")
+        self.assertEqual(line["meta"]["before"]["description"], "Ada keeps bees.")
+
+    def test_the_dashboard_reads_the_card_again_or_saves_an_edit(self):
+        other = self.store.create_character("Bo", {"name": "Bo", "description": "Bo."})
+        server = make_server(self.store, self.engine, port=0, card_files=self.files)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        edit = lambda who, body, kind="application/json": self.post(server, f"{who}/card", json.dumps(body).encode(), kind)
+        try:
+            self.assertEqual(edit(self.cid, {"scenario": "{{user}} is 34 and lives next door to {{char}}."}),
+                             (200, {"changed": ["scenario"]}))
+            self.assertEqual(self.card()["scenario"], "Rory is 34 and lives next door to Ada.")
+            self.assertEqual(self.card()["description"], "Ada keeps bees.")
+            self.assertEqual(edit(self.cid, {"scenario": "Rory is 34 and lives next door to Ada."})[1], {"changed": []})
+            self.assertEqual(edit(self.cid, {"name": "Eve"})[0], 400)               # not a part that can be edited
+            self.assertEqual(edit(self.cid, {"lore": []})[0], 400)
+            self.assertEqual(edit(self.cid, {"description": 5})[0], 400)
+            self.assertEqual(edit(self.cid, {"description": "x" * 20_001})[0], 400)
+            self.assertEqual(edit(self.cid, {})[0], 400)
+            self.assertEqual(edit(self.cid, {"description": "Hm."}, "text/plain")[0], 415)   # what a web form sends
+            self.assertEqual(edit(999, {"description": "Hm."})[0], 404)
+            self.assertEqual(self.card()["description"], "Ada keeps bees.")
+            with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/api/state") as resp:
+                shown = json.load(resp)["characters"][0]["card"]
+            self.assertEqual(shown["scenario"], "Rory is 34 and lives next door to Ada.")
+            self.assertIn("mes_example", shown)
+
+            self.write("Ada is 41 and keeps goats.", "{{user}} is a neighbour.")
+            status, answer = self.post(server, f"{self.cid}/reimport")
+            self.assertEqual((status, answer), (200, {"changed": ["description", "scenario"], "file": "ada.json"}))
+            self.assertEqual(self.card()["scenario"], "Rory is a neighbour.")       # the edit is overwritten
+            self.assertEqual(self.post(server, f"{other}/reimport")[0], 404)        # no file was given for Bo
+            self.write("Eve keeps goats.", "", name="Eve")
+            status, answer = self.post(server, f"{self.cid}/reimport")
+            self.assertEqual(status, 500)
+            self.assertIn("it is now a card for Eve, not Ada", answer["error"]["message"])
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(self.card()["description"], "Ada is 41 and keeps goats.")
+        self.assertEqual([m["text"] for m in self.store.memories(self.cid)], ["Rory is allergic to bee stings."])
+
+    def test_an_edited_card_is_what_she_answers_from(self):
+        self.store.change_card(self.cid, {"description": "Ada is 41 and keeps goats."}, "edited on the dashboard")
+        self.script("Morning.", purpose="chat")
+        self.engine.chat(self.cid, "Good morning, Ada.")
+        system = next(c[1] for c in self.model.calls if "## Who you are" in c[1])
+        self.assertIn("Ada is 41 and keeps goats.", system)
+        self.assertNotIn("keeps bees", system)
+
+
 class ChatTests(Base):
     def wren(self, **cfg):
         card = load_card(WREN, user_name="Rory")
@@ -955,6 +1045,81 @@ class ForgetButtonTests(Base):
         self.assertEqual(len(self.store.events_of_types(cid, ("chat",), 9)), 1)
 
 
+class MarkTests(Base):
+    """The dashboard's "More like this" and "Not like this" on what a character wrote."""
+
+    wren = ChatTests.wren
+    LIKED = "The oystercatchers came back to the north rocks today, eleven of them, loud as a market."
+    DULL = "I checked the generator fuel gauge and wiped down the workbench before lunch again today."
+
+    def test_the_buttons_mark_only_what_is_hers(self):
+        cid = self.wren()
+        other = self.store.create_character("Teo", load_card(WREN))
+        note = self.store.add_event(cid, "life", self.LIKED)
+        hers = self.store.add_event(cid, "chat", "Wren: Mind the stairs, they are wet.")
+        yours = self.store.add_event(cid, "chat", "Rory: Hello Wren.", provenance="user")
+        theirs = self.store.add_event(other, "life", "Swept the hold.")
+        server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def press(path):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(
+                        f"{base}/api/characters/{path}", data=b"", method="POST"), timeout=10) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code
+
+        try:
+            self.assertEqual(press(f"{cid}/events/{note}/mark/good"), 200)
+            self.assertEqual(press(f"{cid}/events/{hers}/mark/bad"), 200)
+            self.assertEqual(press(f"{cid}/events/{yours}/mark/good"), 404)     # the user's own line
+            self.assertEqual(press(f"{cid}/events/{theirs}/mark/good"), 404)    # another character's note
+            self.assertEqual(press(f"{cid}/events/{note}/mark/great"), 404)
+            self.assertEqual(press(f"999/events/{note}/mark/good"), 404)
+            seen = {e["id"]: e["mark"] for e in self.store.overview(cid)["events"]}
+            self.assertEqual((seen[note], seen[hers], seen[yours]), ("good", "bad", None))
+            self.assertEqual([e["id"] for e in self.store.overview(cid)["marked"]], [note, hers])
+            self.assertEqual(press(f"{cid}/events/{note}/mark/none"), 200)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual([e["id"] for e in self.store.marked(cid)], [hers])
+        self.assertEqual(self.store.marked(other), [])
+
+    def test_a_liked_note_is_an_example_and_a_disliked_kind_is_refused(self):
+        cid = self.wren()
+        self.store.set_mark(cid, self.store.add_event(cid, "life", self.LIKED), "good")
+        self.store.set_mark(cid, self.store.add_event(cid, "life", self.DULL), "bad")
+        for n in range(14):     # both are long out of her sight
+            self.store.add_event(cid, "life", f"Entry {n}: logged barometer reading number {n} in the book.")
+        self.clock.advance(timedelta(days=9))
+        again = "Before lunch I checked the fuel gauge on the generator, then wiped the workbench down."
+        self.script(act("note_event", text=again))
+        self.engine.tick(cid, "timer")
+        first = self.model.calls[0][2]
+        self.assertIn("## Notes of yours that Rory liked best\n- " + self.LIKED, first)
+        self.assertIn("## Notes of yours that Rory did not care for\n- " + self.DULL, first)
+        self.assertNotIn(again, [e["text"] for e in self.store.events_of_types(cid, ("life",), 30)])
+        self.assertIn("Rory did not care for the note like this", self.model.calls[-1][2])
+
+    def test_a_liked_line_is_shown_when_she_answers_and_a_rewritten_one_loses_its_mark(self):
+        cid = self.wren()
+        liked = self.store.add_event(cid, "chat", "Wren: The lamp and I have an understanding. I polish, it shines.")
+        off = self.store.add_event(cid, "chat", "Wren: How can I assist you today?")
+        self.store.set_mark(cid, liked, "good")
+        self.store.set_mark(cid, off, "bad")
+        self.script("Morning, Rory.", purpose="chat")
+        self.engine.chat(cid, "Good morning, Wren.")
+        system = next(c[1] for c in self.model.calls if "## Who you are" in c[1])
+        self.assertIn("## Things you have said that Rory liked best\n- The lamp and I have an understanding.", system)
+        self.assertIn("## Things you have said that did not sit well with Rory\n- How can I assist you today?", system)
+        self.store.update_event_text(off, "Wren: Kettle is on.")
+        self.assertEqual([e["id"] for e in self.store.marked(cid)], [liked])
+
+
 class PasswordTests(Base):
     """With a password set, nothing is served without it."""
 
@@ -995,6 +1160,121 @@ class PasswordTests(Base):
             server.server_close()
         self.assertEqual([m["id"] for m in self.store.memories(cid)], [keep])
         self.assertEqual(self.store.get_character(cid)["status"], "active")
+
+
+class AloneForDaysTests(Base):
+    """What a character left to himself for a week wrote, taken from Teo's feed."""
+
+    SYSTEM = ("Today, I decided to create a more organized system for tracking the maintenance logs and repair "
+              "histories of the various systems on the Patient Dray. I started by gathering all the old paper logs "
+              "and electronic files into a single digital database.")
+    FILLER = ["Patched the seal on the aft locker with the last of the grey tape.",
+              "Beat the galley clock at solitaire, twice, and wrote the score on the bulkhead.",
+              "Rewound the winch cable in hold two after it kinked on the drum.",
+              "Traded three filter cartridges for a sack of onions at the dock market.",
+              "Scrubbed the scale out of the kettle with vinegar until it rang.",
+              "Found the missing torque wrench inside the spare suit helmet.",
+              "Restitched the strap on my duffel where the buckle tore loose.",
+              "Logged forty tonnes of ceramic pipe aboard and chalked the tally on the hatch.",
+              "Bled the brake line on the cargo sled and topped up the fluid.",
+              "Sorted the spare fuses by rating into the old biscuit tin.",
+              "Sharpened the galley knives on the stone Hedda gave me.",
+              "Swapped the bunk mattress end for end and found a sock.",
+              "Oiled the hinges on the wardroom door so it stopped squealing."]
+
+    def setUp(self):
+        super().setUp()
+        teo = Path(__file__).parent.parent / "cards" / "teo.json"
+        self.cid = self.store.create_character("Teo", load_card(teo, user_name="Flynn"),
+                                               CharacterConfig(user_name="Flynn"))
+        self.at(2, 14)
+
+    def at(self, day, hour):
+        from datetime import datetime
+        self.clock.set(datetime(2026, 1, day, hour).astimezone())
+
+    def notes(self):
+        return [e["text"] for e in self.store.events_of_types(self.cid, ("life",), 200)]
+
+    def note(self, text, trigger="timer"):
+        """Have him try to note this. Returns whether it stood, and what he was told if it did not."""
+        self.script(act("note_event", text=text))
+        self.engine.tick(self.cid, trigger)
+        return text in self.notes(), self.model.calls[-1][2]
+
+    def test_a_message_from_the_user_that_never_came_is_refused(self):
+        stood, told = self.note("I received a message from Flynn, thanking me for the package delivery and "
+                                "expressing their curiosity about the contents.")
+        self.assertFalse(stood)
+        self.assertIn("no message, reply or call from Flynn", told)
+        self.assertFalse(self.note("Spent an hour on the bridge hearing back from Flynn about ship classes.")[0])
+        # Once Flynn has actually written, his message is there to think about.
+        self.script("Good to hear from you.", purpose="chat")
+        self.engine.chat(self.cid, "Hello Teo, how is the run going?")
+        self.assertTrue(self.note("Read the message from Flynn again at the galley table and grinned.")[0])
+
+    def test_a_note_from_days_ago_cannot_be_written_again(self):
+        self.store.add_event(self.cid, "life", self.SYSTEM)
+        for line in self.FILLER:
+            self.store.add_event(self.cid, "life", line)
+        self.clock.advance(timedelta(days=3))
+        stood, told = self.note(self.SYSTEM.replace("Today, I decided", "This afternoon I decided")
+                                + " I noticed several recurring issues.")
+        self.assertFalse(stood)
+        self.assertIn("you already noted this on 02 January", told)
+
+    def test_what_ended_is_kept_in_front_of_him(self):
+        self.store.add_event(self.cid, "life", "The tomato plant kept wilting whatever I tried. I carefully "
+                                               "removed the dead plant and its pot and cleaned up the galley.")
+        for line in self.FILLER:
+            self.store.add_event(self.cid, "life", line)
+        self.engine.tick(self.cid, "timer")
+        self.assertIn("(02 Jan; over, and it stays that way) I carefully removed the dead plant and its pot",
+                      self.model.calls[-1][2])
+        stood, told = self.note("I check on the tomato plant and find it has grown taller, with new leaves. I "
+                                "water it and wipe down the galley counter around the pot.")
+        self.assertFalse(stood)
+        self.assertIn("that is over. On 02 January you noted", told)
+        self.assertTrue(self.note("Sowed another tray of the tomato seed in the galley, a fourth attempt.")[0])
+
+    def test_a_note_has_to_fit_the_clock(self):
+        self.at(2, 18)
+        stood, told = self.note("I wake up and find a new seedling sprouting in the galley tray.")
+        self.assertFalse(stood)
+        self.assertIn("you have not just woken up: it is evening", told)
+        self.at(2, 20)
+        stood, told = self.note("I spend the first part of the morning going through the contract clause by clause.")
+        self.assertFalse(stood)
+        self.assertIn("it is evening, not morning", told)
+        self.at(3, 8)
+        self.assertTrue(self.note("I woke to the reclaimer humming and found the galley port fogged over.")[0])
+
+    def test_there_is_no_weather_aboard_a_ship(self):
+        from pach.tools import sealed
+        text = lambda path: " ".join(str(v) for v in load_card(path, user_name="Flynn").values())
+        self.assertTrue(sealed(text(Path(__file__).parent.parent / "cards" / "teo.json")))
+        self.assertFalse(sealed(text(WREN)))
+        stood, told = self.note("Rain was pelting the hull, so I went up to the bridge to look at the plating.")
+        self.assertFalse(stood)
+        self.assertIn("there is no 'Rain' where you live", told)
+
+    def test_his_notes_are_in_his_own_voice(self):
+        stood, told = self.note("Teo adjusts the lamp settings to give even light. He's hopeful about this batch.")
+        self.assertFalse(stood)
+        self.assertIn('write it as "I"', told)
+
+    def test_a_thread_is_named_for_what_it_is_and_ends_on_its_own_subject(self):
+        from pach.engine import _arc_title
+        self.assertEqual(_arc_title(self.SYSTEM), "Decided to create a more organized system")
+        self.assertEqual(_arc_title("I began the process of arranging the final details of the package delivery."),
+                         "Began the process of arranging the final details")
+        self.engine.arc_days = (2, 4)
+        self.store.add_arc(self.cid, "Hull survey results",
+                           "Corrosion on the port side plating still needs treating.", 1, self.clock.now())
+        stood, told = self.note("The parcel for Kesh Landing is sealed, labelled and stowed by the hatch.")
+        self.assertFalse(stood)
+        self.assertIn("that is about something else", told)
+        self.assertEqual(self.store.arcs(self.cid)[0]["status"], "open")
 
 
 class ServerTests(Base):

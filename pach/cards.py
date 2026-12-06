@@ -39,6 +39,14 @@ def _png_text_chunks(data: bytes) -> dict[str, str]:
     return chunks
 
 
+def fill_macros(text, name: str, user_name: str) -> str:
+    """Put the two names in where a card says {{char}} and {{user}}."""
+    text = str(text or "")
+    for macro, value in (("{{char}}", name), ("<BOT>", name), ("{{user}}", user_name), ("<USER>", user_name)):
+        text = text.replace(macro, value).replace(macro.lower(), value).replace(macro.upper(), value)
+    return text.strip()
+
+
 def normalize(raw: dict, user_name: str = "the user") -> dict:
     """Flatten any card version to: name, the text fields, and a list of lore entries."""
     d = raw.get("data") if isinstance(raw.get("data"), dict) else raw   # V2/V3 nest under "data"
@@ -46,11 +54,7 @@ def normalize(raw: dict, user_name: str = "the user") -> dict:
     if not name:
         raise ValueError("card has no name")
 
-    def fill(text) -> str:
-        text = str(text or "")
-        for macro, value in (("{{char}}", name), ("<BOT>", name), ("{{user}}", user_name), ("<USER>", user_name)):
-            text = text.replace(macro, value).replace(macro.lower(), value).replace(macro.upper(), value)
-        return text.strip()
+    fill = lambda text: fill_macros(text, name, user_name)
 
     card = {"name": name, "spec": raw.get("spec", "v1")}
     for f in TEXT_FIELDS:

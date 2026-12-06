@@ -19,7 +19,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .cards import load_card
+from .cards import fill_macros, load_card
 from .clock import SystemClock
 from .engine import TickEngine, _local
 from .models import DemoModel, OpenAICompatBackend
@@ -33,6 +33,20 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
     # Fill {{user}} with the name she already knows you by, not this run's --user-name.
     lore = load_card(path, store.get_character(cid)["config"].user_name)["lore"]
     return store.replace_lore(cid, lore), len(lore)
+
+
+EDITABLE = ("description", "personality", "scenario", "mes_example")     # what the dashboard may rewrite
+
+
+def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
+    """Replace a character's whole card with what their card file holds now: description, personality,
+    scenario, example lines and lore. Returns what changed. Memories, notes and history are kept."""
+    char = store.get_character(cid)
+    card = load_card(path, char["config"].user_name)
+    if card["name"].lower() != char["name"].lower():
+        raise ValueError(f"it is now a card for {card['name']}, not {char['name']}")
+    fields = {k: card[k] for k in (*EDITABLE, "first_mes", "lore")}
+    return store.change_card(cid, fields, f"read again from {Path(path).name}")
 
 
 def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1", port: int = 8000,
@@ -79,7 +93,13 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return True
             if given:
                 time.sleep(1)                  # a wrong password; make guessing slow
-            self.close_connection = True       # whatever body came with it is not read
+            # Whatever body came with it is read and thrown away, up to a size. Left unread, closing
+            # the connection resets it on Windows, and the client sees a dropped line and not this answer.
+            self.close_connection = True
+            try:
+                self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1_000_000))
+            except (ValueError, OSError):
+                pass
             body = json.dumps({"error": {"message": "password required", "type": "authentication_error"}}).encode()
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="PACh", charset="UTF-8"')
@@ -153,6 +173,49 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                   f"({before} -> {after} entries)", flush=True)
             self._json(200, {"before": before, "after": after, "file": Path(file).name})
 
+        def _reimport(self, cid: str) -> None:
+            """The dashboard's "read the whole card again" button. Like the lore button, it takes nothing
+            from the request: the file is the one named at start-up."""
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            file = card_files.get(int(cid)) if cid.isdigit() else None
+            if not file:
+                return self._error(404, "no card file was given for this character when PACh was started")
+            try:
+                changed = reimport_card(store, int(cid), file)
+            except Exception as e:      # a missing or broken file must not take the server down
+                return self._error(500, f"could not read {Path(file).name}: {type(e).__name__}: {e}")
+            name = store.get_character(int(cid))["name"]
+            print(f"[{time.strftime('%H:%M')}] dashboard  Read {name}'s card again from {file} "
+                  f"(changed: {', '.join(changed) or 'nothing'})", flush=True)
+            self._json(200, {"changed": changed, "file": Path(file).name})
+
+        def _edit_card(self, cid: str) -> None:
+            """The dashboard's Save on a part of the card. The one button that takes text from the
+            request, so it is strict: JSON only (a form on some other web page cannot send that), only
+            the card's own text fields, and nothing oversized."""
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 200_000:
+                self.close_connection = True
+                return self._error(413, "too long")
+            raw = self.rfile.read(length)
+            if not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                return self._error(400, "body must be JSON")
+            if (not isinstance(body, dict) or not body
+                    or any(k not in EDITABLE or not isinstance(v, str) or len(v) > 20_000 for k, v in body.items())):
+                return self._error(400, f"give text for one or more of: {', '.join(EDITABLE)} (20,000 characters at most)")
+            char = store.get_character(int(cid))
+            fields = {k: fill_macros(v, char["name"], char["config"].user_name) for k, v in body.items()}
+            changed = store.change_card(int(cid), fields, "edited on the dashboard")
+            print(f"[{time.strftime('%H:%M')}] dashboard  {char['name']}'s card edited "
+                  f"(changed: {', '.join(changed) or 'nothing'})", flush=True)
+            self._json(200, {"changed": changed})
+
         def _pause(self, cid: str, paused: bool) -> None:
             """The dashboard's pause button. Like the lore button, it takes nothing from the request."""
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -186,16 +249,38 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                   f"{found['text'][:120]}", flush=True)
             self._json(200, {"forgotten": found["text"]})
 
+        def _mark(self, cid: str, item: str, mark: str) -> None:
+            """The dashboard's "more like this" and "not like this" on something a character wrote.
+            The request names only which one and which mark; nothing else is taken from it."""
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if (mark not in ("good", "bad", "none") or not cid.isdigit() or not item.isdigit()
+                    or int(cid) not in {c["id"] for c in store.list_characters()}):
+                return self._error(404, "no such character or mark")
+            found = store.set_mark(int(cid), int(item), None if mark == "none" else mark)
+            if not found:
+                return self._error(404, "no such note or line of theirs")
+            name = store.get_character(int(cid))["name"]
+            verdict = {"good": "more like this", "bad": "not like this", "none": "mark removed"}[mark]
+            print(f"[{time.strftime('%H:%M')}] dashboard  {name}, {verdict}: {found['text'][:120]}", flush=True)
+            self._json(200, {"mark": None if mark == "none" else mark})
+
         def do_POST(self):
             if not self._allowed():
                 return
             path = self.path.split("?")[0].rstrip("/")
             parts = path.split("/")
+            if (len(parts) == 8 and parts[:3] == ["", "api", "characters"] and parts[4] == "events"
+                    and parts[6] == "mark"):
+                return self._mark(parts[3], parts[5], parts[7])
             if (len(parts) == 7 and parts[:3] == ["", "api", "characters"] and parts[4] in ("memories", "notes")
                     and parts[6] == "forget"):
                 return self._forget(parts[3], parts[4], parts[5])
             if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):
                 return self._pause(path.split("/")[3], path.endswith("/pause"))
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "reimport":
+                return self._reimport(parts[3])
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "card":
+                return self._edit_card(parts[3])
             if path.startswith("/api/characters/") and path.endswith("/refresh-lore"):
                 return self._refresh_lore(path.split("/")[3])
             if path not in ("/v1/chat/completions", "/chat/completions"):
@@ -253,8 +338,10 @@ def run_scheduler(scheduler: Scheduler, stop: threading.Event, interval: float =
         stop.wait(interval)
 
 
-def import_cards(store: RecordStore, paths: list[str], user_name: str, refresh: bool = False) -> dict[int, str]:
-    """Import each card whose character is new; with refresh, update the lore of the others.
+def import_cards(store: RecordStore, paths: list[str], user_name: str, refresh: bool = False,
+                 whole: bool = False) -> dict[int, str]:
+    """Import each card whose character is new; with refresh, update the lore of the others; with
+    whole, their whole card.
 
     Returns which file belongs to which character, for refreshing later from the dashboard.
     """
@@ -265,6 +352,9 @@ def import_cards(store: RecordStore, paths: list[str], user_name: str, refresh: 
         if cid is None:
             cid = store.create_character(card["name"], card, CharacterConfig(user_name=user_name))
             print(f"Imported {card['name']} from {path} ({len(card['lore'])} lore entries)")
+        elif whole:
+            changed = reimport_card(store, cid, path)
+            print(f"Read {card['name']}'s card again from {path} (changed: {', '.join(changed) or 'nothing'})")
         elif refresh:
             before, after = refresh_lore(store, cid, path)
             print(f"Refreshed {card['name']}'s lore from {path} ({before} -> {after} entries)")
@@ -282,6 +372,10 @@ def main() -> None:
                     help="for characters already imported, replace their lore entries with the ones in "
                          "the --card file (memories, history and the description are kept); "
                          "also PACH_REFRESH_LORE=1")
+    ap.add_argument("--refresh-card", action="store_true",
+                    help="for characters already imported, replace their whole card (description, personality, "
+                         "scenario, example lines and lore) with the --card file, overwriting edits made on "
+                         "the dashboard; memories and history are kept")
     ap.add_argument("--base-url", help="OpenAI-compatible model endpoint; omit to use the demo model")
     ap.add_argument("--model", default="local")
     ap.add_argument("--triage-model", help="defaults to --model")
@@ -324,7 +418,7 @@ def main() -> None:
     root.mkdir(parents=True, exist_ok=True)
     clock = SystemClock()
     store = RecordStore(root / "pach.db", clock)
-    card_files = import_cards(store, args.card, args.user_name, args.refresh_lore)
+    card_files = import_cards(store, args.card, args.user_name, args.refresh_lore, args.refresh_card)
     if not store.list_characters():
         raise SystemExit("No characters yet. Pass --card path/to/card.json (or .png).")
 

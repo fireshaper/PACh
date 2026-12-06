@@ -28,6 +28,10 @@ class ToolContext:
     story: bool = False   # this wake-up moves one of her story arcs on: the subject is meant to come up again
     card: str = ""        # what the card says about her, so a note cannot be the card said back
     visit: str = "away"   # away | coming | here: whether the user is with her in person
+    name: str = ""        # her own name, so a note about "Teo" in the third person can be told from hers
+    heard: bool = False   # the user has said something to her in the last two days
+    waking: bool = False  # this wake-up is her being woken, in the night or for the day
+    about: str = ""       # the unfinished thing this wake-up moves on, if any: its title and where it stands
 
 
 @dataclass
@@ -158,6 +162,55 @@ def _speaks_for(text: str, user: str, here: bool) -> str | None:
     return None
 
 
+def _unheard(text: str, user: str) -> bool:
+    """True if a note has word arriving from the user: a message, a reply, a call."""
+    name = re.escape(user)
+    kinds = r"(?:messages?|repl(?:y|ies)|letters?|notes?|calls?|word|news|updates?|transmissions?|mail)"
+    return bool(re.search(
+        rf"(?i)\b{kinds}\b[^.!?]{{0,40}}\bfrom {name}\b|\b(?:heard|hear|hearing) (?:back )?from {name}\b"
+        rf"|\b{name}(?:'s)? (?:messag\w*|repl\w*|wr[io]te\w*|sent|sends|called|calls|answer\w*)\b", text))
+
+
+_SEALED = re.compile(r"(?i)\b(spaceship|starship|space station|airlock|in orbit|settled systems|star systems?"
+                     r"|interstellar|freight hauler|hull-crawler|micrometeor\w*|submarine)\b")
+_OUTDOORS = re.compile(r"(?i)\b(rain\w*|lightning|thunder\w*|snow\w*|hail(?:stones?|ing)?|howling winds?"
+                       r"|winds? (?:whistl|howl)\w*|weather forecasts?|(?:storm|dark) clouds?|traffic)\b")
+
+
+# A sentence in one of her notes that says something ended. The engine keeps these in front of her,
+# because the note itself scrolls out of view in a day and the card still says the plant is alive.
+ENDED = re.compile(r"(?i)\b(died|is dead|dead (?:plant|battery)|has (?:now )?been delivered|was delivered"
+                   r"|have delivered|has failed|is over now|threw (?:it|them) (?:out|away)|sold (?:it|the)"
+                   r"|signed the|turned (?:it|them|the offer) down|gave up on)\b")
+_ANEW = re.compile(r"(?i)\b(another|replacement|fourth|fifth|new (?:seeds?|seedlings?|batch|attempt|plants?|one))\b")
+
+
+def sealed(card: str) -> bool:
+    """True if the card describes a life lived shut in, aboard a ship or a station: no weather, no streets."""
+    return len({m.lower() for m in _SEALED.findall(card)}) >= 2
+
+
+def _part_of_day(hour: int) -> str:
+    return ("the middle of the night" if hour < 5 else "morning" if hour < 12 else "afternoon" if hour < 17
+            else "evening" if hour < 21 else "late evening")
+
+
+def _wrong_hour(text: str, hour: int, waking: bool) -> str | None:
+    """Why a note does not fit the clock, if it has her waking up, or in the morning, at the wrong hour."""
+    now = f"it is {_part_of_day(hour)}"
+    if not waking and not 5 <= hour < 10 and re.search(r"(?i)\b(?:wake|wakes|woke|woken|waking)\b", text):
+        return (f"you have not just woken up: {now} and you have been up for hours. Note what you did at this "
+                "hour, without waking up in it, or sleep")
+    if hour >= 15 and re.search(r"(?i)\b(?:this morning|(?:first|early) part of the morning|after breakfast)\b", text):
+        return f"{now}, not morning. Note what you did at this hour, or sleep"
+    if not waking and 7 <= hour < 21 and re.search(r"(?i)\bmiddle of the night\b", text):
+        return f"{now}, not the middle of the night. Note what you did at this hour, or sleep"
+    if 5 <= hour < 15 and re.search(r"(?i)\b(?:this evening|tonight)\b", text) and not re.search(
+            r"(?i)\b(?:will|later|plan\w*|going to)\b", text):
+        return f"{now}, not evening. Note what you did at this hour, or sleep"
+    return None
+
+
 def _words(text: str) -> set[str]:
     """The distinctive words of a text: four letters or more, minus the commonest."""
     return {w for w in re.findall(r"[a-z0-9']{4,}", text.lower()) if w not in _COMMON}
@@ -197,14 +250,38 @@ def note_event(ctx: ToolContext, args: dict) -> str:
         raise ToolError("text is required: a sentence or two about what happened or what you thought")
     # Asked for one to three sentences; a small model will write a page and wander off the facts.
     text = " ".join(re.split(r"(?<=[.!?])\s+", text)[:4])[:600]
-    why = _speaks_for(text, ctx.config.user_name, ctx.visit == "here")
+    user = ctx.config.user_name
+    why = _speaks_for(text, user, ctx.visit == "here")
     if why:
         raise ToolError(why)
+    # Alone for days, a small model gives itself company: "I received a message from Flynn, thanking me".
+    if ctx.visit != "here" and not ctx.heard and _unheard(text, user):
+        raise ToolError(f"{user} has not written or spoken to you since your last conversation, so there is "
+                        f"no message, reply or call from {user} to note. Note something from your own day, or sleep")
+    if ctx.name and re.search(rf"\b{re.escape(ctx.name)}\b(?!')", text) and not re.search(r"\b(?:I|my|me)\b", text):
+        raise ToolError(f"that is written about {ctx.name} from outside. You are {ctx.name}: write it as \"I\"")
+    why = _wrong_hour(text, ctx.clock.now().astimezone().hour, ctx.waking)
+    if why:
+        raise ToolError(why)
+    if _OUTDOORS.search(text) and sealed(ctx.card):
+        raise ToolError(f"there is no '{_OUTDOORS.search(text).group(0)}' where you live: you are shut in, and "
+                        "whatever happened came from the place itself and the people in it. Note that, or sleep")
+    # A wake-up that moves one unfinished thing on has to be about that thing.
+    plain = lambda t: _words(t.replace("'s", ""))
+    if ctx.about and not plain(text) & plain(ctx.about):
+        raise ToolError("that is about something else. This wake-up is for the one thing named at the end of "
+                        "your situation: note what happened with that")
     # Asked what has happened, a small model reads a line of its card back ("I received a sealed
     # crate in hold three"). That is how things already were, not something new.
     if _restates(text, ctx.card):
         raise ToolError("that is how things already were, not something that has happened since; note "
                         "something new that happened today, or sleep")
+    # The user's "not like this" on a note holds for good, however far back the note now is.
+    for e in ctx.store.marked(ctx.character_id, "life", "bad"):
+        if _same_subject(text, e["text"], 0.6 if ctx.story else 0.45):
+            raise ToolError(f"{user} did not care for the note like this that you wrote on "
+                            f"{parse(e['ts']).astimezone():%d %B}. Note something of a different kind, from a "
+                            "different part of your life, or sleep")
     recent = ctx.store.events_of_types(ctx.character_id, ("life",), 12)
     # A lower bar than elsewhere: a note that opens with the same sentences as an earlier one is that note again.
     # A step in a story arc is about the same letter or the same crate as the last one, in many of the
@@ -213,6 +290,23 @@ def note_event(ctx: ToolContext, args: dict) -> str:
            or (_same_subject(text, e["text"]) and not ctx.story) for e in recent):
         raise ToolError("you already noted this, in nearly the same words; note something that has "
                         "actually happened since, about a different part of your life, or sleep")
+    # Further back than that she no longer sees her notes, and writes one again nearly word for word
+    # days later: the same system set up a third time, the same delivery planned a seventh.
+    for e in ctx.store.events_of_types(ctx.character_id, ("life",), 150)[:-12]:
+        if _same_subject(text, e["text"], 0.85 if ctx.story else 0.6):
+            raise ToolError(f"you already noted this on {parse(e['ts']).astimezone():%d %B}, in nearly the same "
+                            "words. That is done and behind you: note what has happened since, or something "
+                            "from a different part of your life, or sleep")
+    # What ended stays ended: the plant thrown out on Sunday has not grown taller on Monday.
+    mine = _words(text)
+    for e in ctx.store.events_of_types(ctx.character_id, ("life",), 150):
+        ending = next((s for s in re.split(r"(?<=[.!?])\s+", e["text"]) if ENDED.search(s)), None)
+        shared = mine & _words(e["text"])
+        if (ending and not ENDED.search(text) and not _ANEW.search(text) and len(shared) >= 3
+                and len(shared) / len(mine) >= 0.2):
+            raise ToolError(f"that is over. On {parse(e['ts']).astimezone():%d %B} you noted: \"{ending.strip()[:200]}\" "
+                            "It cannot be going on as before. Note something else, or if something new has "
+                            "begun in its place, say plainly that it is another one")
     # Reworded further, the same subject still comes round every few hours (the tomato plant thriving,
     # then twice as tall, then drooping). A lower bar for the notes just before this one.
     mine = _words(text)
