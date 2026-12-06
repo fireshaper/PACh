@@ -13,6 +13,7 @@ import base64
 import hmac
 import json
 import os
+import re
 import signal
 import threading
 import time
@@ -51,9 +52,52 @@ def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
     return store.change_card(cid, fields, f"read again from {Path(path).name}")
 
 
+CARD_KINDS = {".json": "application/json", ".png": "image/png"}
+_read_cards: dict = {}      # (path, changed, size) -> what the file turned out to hold
+
+
+def cards_on_disk(folders) -> list[dict]:
+    """Every card file in these folders: its file name and path, and the character's name and lore
+    count, or the error if it cannot be read. A name found in an earlier folder hides a later one."""
+    found: dict[str, dict] = {}
+    for folder in folders:
+        folder = Path(folder)
+        for path in sorted(folder.iterdir()) if folder.is_dir() else []:
+            if path.suffix.lower() not in CARD_KINDS or not path.is_file() or path.name in found:
+                continue
+            stat = path.stat()
+            key = (str(path), stat.st_mtime_ns, stat.st_size)
+            if key not in _read_cards:
+                try:
+                    card = load_card(path)
+                    _read_cards[key] = {"name": card["name"], "lore": len(card["lore"])}
+                except Exception as e:      # a broken file is shown as broken, not hidden
+                    _read_cards[key] = {"error": f"{type(e).__name__}: {e}"[:200]}
+            found[path.name] = {"file": path.name, "path": str(path), **_read_cards[key]}
+    return list(found.values())
+
+
+def waiting_cards(store: RecordStore, folders, card_files: dict[int, str]) -> list[dict]:
+    """The card files that are nobody's yet. A file for a character who has none becomes theirs, so
+    their card can be read again from it."""
+    ids = {c["name"].lower(): c["id"] for c in store.list_characters()}
+    waiting = []
+    for card in cards_on_disk(folders):
+        cid = ids.get(card.get("name", "").lower())
+        if cid is None:
+            waiting.append(card)
+        else:
+            card_files.setdefault(cid, card["path"])
+    return waiting
+
+
 def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1", port: int = 8000,
-                card_files: dict[int, str] | None = None, password: str | None = None):
-    card_files = card_files or {}      # character id -> the card file given for them at start-up
+                card_files: dict[int, str] | None = None, password: str | None = None,
+                card_folders: list | None = None, uploads: str | Path | None = None,
+                user_name: str = "the user"):
+    card_files = {} if card_files is None else card_files      # character id -> their card file
+    # Where card files are looked for, uploaded ones first, so a newer upload stands in for an older file.
+    card_folders = ([uploads] if uploads else []) + list(card_folders or [])
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -77,6 +121,20 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
 
         def _error(self, status: int, message: str) -> None:
             self._json(status, {"error": {"message": message, "type": "invalid_request_error"}})
+
+        def _discard(self, length: int) -> None:
+            """Read and throw away a body that is not wanted, up to a size, and close afterwards. Left
+            unread, closing resets the connection on Windows and the client never sees the answer."""
+            self.close_connection = True
+            left = min(length, 64_000_000)
+            try:
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+            except OSError:
+                pass
 
         def _allowed(self) -> bool:
             """With a password set, every request must carry it: as the API key (SillyTavern sends
@@ -126,6 +184,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 # Read on every request, so the page can be edited without a restart.
                 self._send(200, Path(__file__).with_name("dashboard.html").read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/state":
+                waiting = waiting_cards(store, card_folders, card_files)      # also finds files for characters with none
                 people = [store.overview(c["id"]) for c in store.list_characters()]
                 for person in people:
                     wake = engine.asleep_until(person["id"]) if engine else None
@@ -135,7 +194,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                         person["presence"] = engine.where(person["id"])     # a visit gone quiet reads as over
                     file = card_files.get(person["id"])
                     person["card_file"] = Path(file).name if file else None
-                self._json(200, {"now": store._now(), "characters": people})
+                self._json(200, {"now": store._now(), "characters": people, "user_name": user_name,
+                                 "can_upload": bool(uploads),
+                                 "cards": [{k: v for k, v in card.items() if k != "path"} for card in waiting]})
             elif path == "/feed":
                 lines = []
                 for c in store.list_characters():
@@ -197,7 +258,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             the card's own text fields, and nothing oversized."""
             length = int(self.headers.get("Content-Length") or 0)
             if length > 200_000:
-                self.close_connection = True
+                self._discard(length)
                 return self._error(413, "too long")
             raw = self.rfile.read(length)
             if not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
@@ -217,6 +278,63 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             print(f"[{time.strftime('%H:%M')}] dashboard  {char['name']}'s card edited "
                   f"(changed: {', '.join(changed) or 'nothing'})", flush=True)
             self._json(200, {"changed": changed})
+
+        def _add_card(self) -> None:
+            """The dashboard's Add: import one of the card files that are waiting. The request names the
+            file, which must be one of those found on this machine, and what the character calls the user."""
+            raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 10_000))
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                asked = json.loads(raw)
+            except ValueError:
+                asked = None
+            if not isinstance(asked, dict):
+                return self._error(400, "body must be JSON")
+            card = next((c for c in waiting_cards(store, card_folders, card_files) if c["file"] == asked.get("file")), None)
+            if not card:
+                return self._error(404, "no such card file waiting to be added")
+            if "error" in card:
+                return self._error(400, f"{card['file']} cannot be read: {card['error']}")
+            calls = " ".join(str(asked.get("user_name") or user_name).split())[:60] or user_name
+            loaded = load_card(card["path"], calls)
+            cid = store.create_character(loaded["name"], loaded, CharacterConfig(user_name=calls))
+            card_files[cid] = card["path"]
+            print(f"[{time.strftime('%H:%M')}] dashboard  Imported {loaded['name']} from {card['path']} "
+                  f"({len(loaded['lore'])} lore entries)", flush=True)
+            self._json(200, {"id": cid, "name": loaded["name"]})
+
+        def _upload_card(self) -> None:
+            """The dashboard's upload: a card file sent from the browser, kept in the record's own cards
+            folder. It only saves the file; the character is added with Add, like any other card file.
+            The file's name is made here from the character's name, never taken from the request."""
+            kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 8_000_000:
+                self._discard(length)
+                return self._error(413, "that file is over 8 MB")
+            data = self.rfile.read(length)
+            ext = next((e for e, k in CARD_KINDS.items() if k == kind), None)
+            if not uploads or not ext:
+                return self._error(415, "send a character card: a .json or .png file")
+            folder = Path(uploads)
+            folder.mkdir(parents=True, exist_ok=True)
+            incoming = folder / f".incoming-{threading.get_ident()}"
+            incoming.write_bytes(data)
+            try:
+                card = load_card(incoming)
+            except Exception as e:
+                incoming.unlink(missing_ok=True)
+                return self._error(400, f"that is not a character card PACh can read: {type(e).__name__}: {e}"[:300])
+            target = folder / ((re.sub(r"[^a-z0-9]+", "-", card["name"].lower()).strip("-") or "card") + ext)
+            for other in CARD_KINDS:        # one file per character: a .png replaces their .json
+                target.with_suffix(other).unlink(missing_ok=True)
+            incoming.replace(target)
+            cid = store.find_character(card["name"])
+            if cid is not None:
+                card_files[cid] = str(target)       # theirs from now on, for reading the card again
+            print(f"[{time.strftime('%H:%M')}] dashboard  Card uploaded for {card['name']}: {target}", flush=True)
+            self._json(200, {"file": target.name, "name": card["name"], "exists": cid is not None})
 
         def _remove(self, cid: str) -> None:
             """The dashboard's Remove. It cannot be undone, so the request has to say the character's
@@ -299,6 +417,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._forget(parts[3], parts[4], parts[5])
             if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):
                 return self._pause(path.split("/")[3], path.endswith("/pause"))
+            if path == "/api/cards/add":
+                return self._add_card()
+            if path == "/api/cards/upload":
+                return self._upload_card()
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "remove":
                 return self._remove(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "reimport":
@@ -386,20 +508,30 @@ def import_cards(store: RecordStore, paths: list[str], user_name: str, refresh: 
     return files
 
 
+def card_paths(given: list[str]) -> list[str]:
+    """The card files named at start-up. Each --card may hold several, separated by commas, because a
+    compose file can only pass one value per setting: --card cards/wren.json,cards/teo.json"""
+    return [p.strip() for value in given for p in value.split(",") if p.strip()]
+
+
 def main() -> None:
+    on = lambda name: os.environ.get(name, "").lower() in ("1", "true", "yes")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dir", default="data/live", help="database and workspace folder")
-    ap.add_argument("--card", action="append", default=[], help="card to import (JSON or PNG); repeatable")
+    ap.add_argument("--card", action="append", default=[], help="card to import (JSON or PNG); repeatable, or several separated by commas")
+    ap.add_argument("--cards-dir", default="cards", metavar="FOLDER",
+                    help="folder of card files (default: cards). The dashboard lists the ones not yet imported, "
+                         "to add with a click; nothing in it is imported by itself")
     ap.add_argument("--user-name", default="the user", help="what the character calls you")
     ap.add_argument("--refresh-lore", action="store_true",
                     default=os.environ.get("PACH_REFRESH_LORE", "").lower() in ("1", "true", "yes"),
                     help="for characters already imported, replace their lore entries with the ones in "
                          "the --card file (memories, history and the description are kept); "
                          "also PACH_REFRESH_LORE=1")
-    ap.add_argument("--refresh-card", action="store_true",
+    ap.add_argument("--refresh-card", action="store_true", default=on("PACH_REFRESH_CARD"),
                     help="for characters already imported, replace their whole card (description, personality, "
                          "scenario, example lines and lore) with the --card file, overwriting edits made on "
-                         "the dashboard; memories and history are kept")
+                         "the dashboard; memories and history are kept; also PACH_REFRESH_CARD=1")
     ap.add_argument("--base-url", help="OpenAI-compatible model endpoint; omit to use the demo model")
     ap.add_argument("--model", default="local")
     ap.add_argument("--triage-model", help="defaults to --model")
@@ -418,9 +550,9 @@ def main() -> None:
     ap.add_argument("--arc-days", default="2-4", metavar="FROM-TO",
                     help="each unfinished thing in a character's life moves a step every so many days "
                          "(default 2-4); 'off' to leave their lives as the card has them")
-    ap.add_argument("--peer-messages", type=int, default=3, metavar="N",
+    ap.add_argument("--peer-messages", type=int, default=int(os.environ.get("PACH_PEER_MESSAGES") or 3), metavar="N",
                     help="characters whose cards name the same world can get in touch with each other, each at "
-                         "most this many times a day (default 3); 0 turns it off")
+                         "most this many times a day (default 3); 0 turns it off; also PACH_PEER_MESSAGES")
     ap.add_argument("--no-mood", action="store_true",
                     help="do not ask characters how they feel after something has happened")
     ap.add_argument("--no-visits", action="store_true",
@@ -445,9 +577,11 @@ def main() -> None:
     root.mkdir(parents=True, exist_ok=True)
     clock = SystemClock()
     store = RecordStore(root / "pach.db", clock)
-    card_files = import_cards(store, args.card, args.user_name, args.refresh_lore, args.refresh_card)
+    card_files = import_cards(store, card_paths(args.card), args.user_name, args.refresh_lore, args.refresh_card)
+    card_folders, uploads = [args.cards_dir], root / "cards"
+    waiting_cards(store, [uploads, *card_folders], card_files)      # files for characters named in no --card
     if not store.list_characters():
-        raise SystemExit("No characters yet. Pass --card path/to/card.json (or .png).")
+        print("No characters yet. Add one on the dashboard, or start with --card path/to/card.json (or .png).")
 
     if args.base_url:
         main_model = OpenAICompatBackend(args.base_url, args.model, args.api_key, json_mode=args.json_mode,
@@ -479,15 +613,16 @@ def main() -> None:
     scheduler = Scheduler(store, engine, clock, on_tick=show)
     stop = threading.Event()
     threading.Thread(target=run_scheduler, args=(scheduler, stop), daemon=True).start()
-    server = make_server(store, engine, args.host, args.port, card_files, password or None)
-    names = ", ".join(c["name"] for c in store.list_characters())
+    server = make_server(store, engine, args.host, args.port, card_files, password or None,
+                         card_folders, uploads, args.user_name)
+    names = ", ".join(c["name"] for c in store.list_characters()) or "nobody yet"
     print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")
     if password:
         print("A password is required: the dashboard asks for it, and SillyTavern sends it as the API key.")
     elif args.host not in ("127.0.0.1", "localhost", "::1"):
         print("WARNING: no password is set, so anyone who can reach this machine can read and change everything. "
-              "Start with --password-file FILE.")
+              "Start with --password-file FILE, or set PACH_PASSWORD.")
 
     def terminate(*_):   # `docker stop` sends SIGTERM; shut down the same way as Ctrl+C
         raise KeyboardInterrupt

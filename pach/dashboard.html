@@ -70,6 +70,13 @@ h1 { font: 600 28px/1.1 var(--serif); margin: 0 0 4px; }
   font-size: 13px; color: var(--soft); }
 .chip.on { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 .chip.danger { color: var(--bad); border-color: var(--bad); }
+.add { width: 100%; margin-top: 8px; padding: 8px; border: 1px dashed var(--line); border-radius: 10px; background: none;
+  color: var(--soft); cursor: pointer; text-align: center; }
+.add:hover, .add.on { background: var(--panel); color: var(--ink); }
+.add b { color: var(--accent); }
+.row.cardfile { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.row.cardfile > div { flex: 1; min-width: 180px; }
+.calls { flex: none; width: 150px; min-width: 0; }
 .find { flex: 1; min-width: 120px; border: 1px solid var(--line); background: var(--panel); border-radius: 999px;
   padding: 5px 14px; outline: none; }
 .find:focus { border-color: var(--accent); }
@@ -199,7 +206,7 @@ function until(iso) {
   return ms <= 0 ? 'due now' : `in ${span(ms)}`;
 }
 
-const current = () => state.characters.find((c) => slug(c.name) === sel) || state.characters[0];
+const current = () => (sel === '+' ? null : state.characters.find((c) => slug(c.name) === sel) || state.characters[0]);
 
 /** What kind of feed line an event is, for the filter and for how it is drawn. */
 function kindOf(e) {
@@ -229,6 +236,8 @@ function drawSide() {
         el('i', { class: `dot ${c.asleep_until ? 'asleep' : c.status}`,
           title: c.asleep_until ? `asleep until ${clock(c.asleep_until)}` : c.status.replace(/_/g, ' ') }));
     }),
+    el('button', { class: `add${sel === '+' ? ' on' : ''}`, onclick: () => { location.hash = '+'; } },
+      '+ Add a character', state.cards.length ? el('b', {}, ` (${state.cards.length} waiting)`) : null),
     el('div', { class: `foot${failed ? ' bad' : ''}` },
       failed ? 'PACh is not answering. Trying again…' : `Updated ${clock(new Date().toISOString())}`));
 }
@@ -271,6 +280,65 @@ function marks(c, e) {
   return el('div', { class: `marks${e.mark ? ' set' : ''}` },
     one('good', 'More like this', `Shown to ${c.name} as an example to follow`),
     one('bad', 'Not like this', `Shown to ${c.name} as something not to do again`));
+}
+
+const callsYou = {};     // card file -> the name typed for "calls you", kept across redraws
+let addNote = null;      // { text, bad }: what the last Add or upload did
+
+async function addCard(card) {
+  try {
+    const response = await fetch('api/cards/add', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: card.file, user_name: callsYou[card.file] ?? state.user_name }) });
+    const answer = await response.json();
+    if (!response.ok) { addNote = { text: answer.error.message, bad: true }; return draw(); }
+    addNote = null;
+    await refresh();
+    location.hash = `${slug(answer.name)}/card`;
+  } catch { addNote = { text: 'PACh did not answer. Nothing was added.', bad: true }; draw(); }
+}
+
+async function uploadCard(file) {
+  if (!file) return;
+  const kind = /\.png$/i.test(file.name) ? 'image/png' : 'application/json';
+  addNote = { text: `Sending ${file.name}…` };
+  draw();
+  try {
+    const response = await fetch('api/cards/upload', { method: 'POST', headers: { 'Content-Type': kind }, body: file });
+    const answer = await response.json();
+    addNote = !response.ok ? { text: answer.error.message, bad: true }
+      : answer.exists ? { text: `${answer.name} is already here. The file is now their card file: open their Card tab and press "Read the whole card again" to take it up.` }
+        : { text: `${answer.name}'s card is saved. Press Add beside it.` };
+  } catch { addNote = { text: 'PACh did not answer. Nothing was saved.', bad: true }; }
+  await refresh();
+  draw();
+}
+
+/** The page behind "+ Add a character": card files nobody has been made from yet, and a way to send one. */
+function drawAdd() {
+  document.documentElement.style.removeProperty('--hue');
+  document.title = 'Add a character · PACh';
+  const picker = el('input', { type: 'file', accept: '.json,.png,application/json,image/png', style: 'display:none',
+    onchange: (ev) => uploadCard(ev.target.files[0]) });
+  const row = (card) => (card.error
+    ? el('div', { class: 'row' }, el('b', {}, card.file), el('small', { class: 'hint bad' }, `Cannot be read: ${card.error}`))
+    : el('div', { class: 'row cardfile' },
+      el('div', {}, el('b', {}, card.name), el('small', {}, `${card.file} · ${card.lore} lorebook entr${card.lore === 1 ? 'y' : 'ies'}`)),
+      el('span', { class: 'hint' }, 'calls you'),
+      el('input', { class: 'find calls', 'aria-label': `What ${card.name} calls you`, value: callsYou[card.file] ?? state.user_name,
+        oninput: (ev) => { callsYou[card.file] = ev.target.value; } }),
+      el('button', { class: 'chip on', onclick: () => addCard(card) }, 'Add')));
+  document.getElementById('main').replaceChildren(
+    el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'Add a character'),
+      el('div', { class: 'sub' }, 'A character is made from a card file: SillyTavern\'s .json or .png export.'))),
+    el('h2', {}, `Card files waiting (${state.cards.length})`),
+    rows(state.cards.map(row), 'None. Every card file PACh can see already has its character.'),
+    el('p', { class: 'hint' }, 'The name a character calls you is fixed once they are added. Card files copied into the cards folder on the server show up here within a few seconds; nothing is added until you press Add.'),
+    el('h2', {}, 'Send a card file from this computer'),
+    el('div', { class: 'tools' },
+      state.can_upload ? el('button', { class: 'chip', onclick: () => picker.click() }, 'Choose a .json or .png card…')
+        : el('span', { class: 'hint' }, 'Not available on this server.'),
+      picker, addNote ? el('span', { class: addNote.bad ? 'hint bad' : 'hint' }, addNote.text) : null),
+    el('p', { class: 'hint' }, 'The file is kept with PACh\'s record on the server, and then waits in the list above.'));
 }
 
 function drawHead(c) {
@@ -569,8 +637,8 @@ function drawCard(c) {
       el('button', { class: 'chip danger', onclick: () => removeCharacter(c) }, `Remove ${c.name} for good…`),
       removeNote ? el('span', { class: 'hint bad' }, removeNote) : null),
     el('p', { class: 'hint' }, c.card_file
-      ? `Deletes everything PACh holds on ${c.name}. To start them over, change ${c.card_file} and restart PACh: the card is imported fresh, with no memories. To keep them gone, also take their --card out of the start command.`
-      : `Deletes everything PACh holds on ${c.name}. To start them over, restart PACh with their card file as a --card.`),
+      ? `Deletes everything PACh holds on ${c.name}. Their card file, ${c.card_file}, is kept: to start them over, change it if you wish and add them again from "+ Add a character". A card named in the start command is imported again at the next restart.`
+      : `Deletes everything PACh holds on ${c.name}. To start them over, add them again from "+ Add a character" with their card file.`),
   ];
 }
 
@@ -596,12 +664,9 @@ function drawMain() {
 
 function draw() {
   if (!state) return;
-  if (!state.characters.length) {
-    document.getElementById('main').replaceChildren(el('p', { class: 'none' }, 'PACh has no characters yet.'));
-    return;
-  }
+  if (!state.characters.length) sel = '+';       // nobody yet: the only page is the one that adds somebody
   drawSide();
-  drawMain();
+  if (sel === '+') drawAdd(); else drawMain();
 }
 
 function readHash() {
@@ -619,7 +684,8 @@ async function refresh() {
     const body = await response.text();
     failed = false;
     const same = body.replace(/"now": ?"[^"]*"/, '');     // the time alone is no reason to redraw
-    if (same !== lastBody && !editing) {     // nothing is redrawn under a box being typed in
+    const typing = document.activeElement && document.activeElement.classList.contains('calls');
+    if (same !== lastBody && !editing && !typing) {     // nothing is redrawn under a box being typed in
       lastBody = same;
       state = JSON.parse(body);
       const y = window.scrollY;
@@ -628,7 +694,7 @@ async function refresh() {
       return;
     }
   } catch { failed = true; }
-  if (state && state.characters.length) drawSide();     // keeps "x min ago" moving
+  if (state) drawSide();     // keeps "x min ago" moving
 }
 
 window.addEventListener('hashchange', () => { readHash(); draw(); window.scrollTo(0, 0); });

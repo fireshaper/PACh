@@ -8,21 +8,29 @@ services:
     # Run as your own user so the files in the data folder stay yours (`id -u`, `id -g`).
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
-      - "${PACH_PORT:-8000}:8000"   # no authentication: anyone who can reach this port can talk to the characters
+      # Anyone who can reach this port can read and change everything unless PACH_PASSWORD is set.
+      - "${PACH_PORT:-8000}:8000"
     environment:
+      # Every page, button and chat request must carry this. Empty = no password.
+      PACH_PASSWORD: ${PACH_PASSWORD:-}
       # 1 = send a JSON schema with wake-up and reflection requests (KoboldCpp and llama.cpp honour it).
       PACH_JSON_MODE: ${PACH_JSON_MODE:-0}
       # 1 = on start, replace an existing character's lore entries with the ones in its card file.
       PACH_REFRESH_LORE: ${PACH_REFRESH_LORE:-0}
+      # 1 = on start, replace an existing character's whole card with its card file.
+      PACH_REFRESH_CARD: ${PACH_REFRESH_CARD:-0}
+      # How many times a day each character may get in touch with others in the same world. 0 = never.
+      PACH_PEER_MESSAGES: ${PACH_PEER_MESSAGES:-3}
     volumes:
       # The characters' records. Set PACH_DATA to an absolute path outside the repository folder
       # when a tool (Komodo, a CI job) may delete and re-clone that folder.
       - ${PACH_DATA:-./data}:/data
-      - ${PACH_CARDS:-./cards}:/app/cards:ro   # add your own cards here, no rebuild needed
+      # Card files. Copy one in and it shows on the dashboard's "Add a character" page; no restart.
+      - ${PACH_CARDS:-./cards}:/app/cards:ro
       - /etc/localtime:/etc/localtime:ro       # so characters know your local time of day
     command:
-      - --card
-      - ${PACH_CARD:-cards/wren.json}
+      - --card               # optional: cards imported at start without a click, separated by commas
+      - ${PACH_CARD:-}
       - --user-name          # only takes effect when a character is first imported
       - ${PACH_USER_NAME:-the user}
       - --base-url

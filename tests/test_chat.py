@@ -302,6 +302,109 @@ class RemoveTests(Base):
         self.assertEqual(self.store.between(bo, again), [])
 
 
+class AddCardTests(Base):
+    """Adding a character from the dashboard: from a file in the cards folder, or one sent from the browser."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder, self.uploads = self.root / "cards", self.root / "live-cards"
+        self.folder.mkdir()
+        self.write("ada.json", "Ada", "{{char}} keeps bees. {{user}} is a neighbour.")
+        self.write("bo.json", "Bo", "Bo mends clocks.")
+        (self.folder / "broken.json").write_text('{"data": {"name": "Cy" "description": "no comma"}}')
+        (self.folder / "notes.txt").write_text("not a card")
+        self.store.create_character("Bo", {"name": "Bo", "description": "Bo mends clocks."})
+        self.files = {}
+        self.server = make_server(self.store, self.engine, port=0, card_files=self.files,
+                                  card_folders=[self.folder], uploads=self.uploads, user_name="Rory")
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def card(self, name, description):
+        return json.dumps({"spec": "chara_card_v2", "data": {"name": name, "description": description}}).encode()
+
+    def write(self, file, name, description):
+        (self.folder / file).write_bytes(self.card(name, description))
+
+    def post(self, path, body, kind="application/json"):
+        request = urllib.request.Request(self.base + path, data=body, method="POST", headers={"Content-Type": kind})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as resp:
+                return resp.status, json.load(resp)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.load(e)
+
+    def state(self):
+        with urllib.request.urlopen(self.base + "/api/state") as resp:
+            return json.load(resp)
+
+    def test_card_files_wait_until_added(self):
+        state = self.state()
+        self.assertEqual([c["name"] for c in state["characters"]], ["Bo"])            # nothing imports itself
+        waiting = {c["file"]: c for c in state["cards"]}
+        self.assertEqual(sorted(waiting), ["ada.json", "broken.json"])                # Bo has his character already
+        self.assertEqual((waiting["ada.json"]["name"], waiting["ada.json"]["lore"]), ("Ada", 0))
+        self.assertIn("JSONDecodeError", waiting["broken.json"]["error"])
+        self.assertNotIn("path", waiting["ada.json"])
+        self.assertEqual(state["characters"][0]["card_file"], "bo.json")              # and the file became his
+
+        add = lambda body, kind="application/json": self.post("/api/cards/add", json.dumps(body).encode(), kind)
+        self.assertEqual(add({"file": "broken.json"})[0], 400)
+        self.assertEqual(add({"file": "bo.json"})[0], 404)                            # already someone
+        self.assertEqual(add({"file": "../pach.db"})[0], 404)                         # only files that are waiting
+        self.assertEqual(add({"file": "notes.txt"})[0], 404)
+        self.assertEqual(add({"file": "ada.json"}, "text/plain")[0], 415)
+        status, answer = add({"file": "ada.json", "user_name": "  Flynn  "})
+        self.assertEqual((status, answer["name"]), (200, "Ada"))
+        ada = self.store.get_character(answer["id"])
+        self.assertEqual(ada["seed_card"]["description"], "Ada keeps bees. Flynn is a neighbour.")
+        self.assertEqual(ada["config"].user_name, "Flynn")
+        self.assertEqual(add({"file": "ada.json"})[0], 404)                           # not twice
+        self.assertEqual([c["file"] for c in self.state()["cards"]], ["broken.json"])
+        self.assertEqual(self.files[answer["id"]], str(self.folder / "ada.json"))
+        self.assertTrue(self.store.due_wakeups(self.clock.now()))                     # and she is due a first wake-up
+
+    def test_a_card_sent_from_the_browser_is_kept_and_then_added(self):
+        upload = lambda body, kind="application/json": self.post("/api/cards/upload", body, kind)
+        self.assertEqual(upload(b"hello")[0], 400)
+        self.assertEqual(upload(self.card("Dee", "Dee."), "text/plain")[0], 415)
+        self.assertEqual(upload(b"x" * 8_000_001)[0], 413)
+        self.assertEqual(list(self.uploads.iterdir()) if self.uploads.exists() else [], [])
+        status, answer = upload(self.card("Dee O'Hara / ../x", "Dee sails. {{user}} crews for her."))
+        self.assertEqual((status, answer), (200, {"file": "dee-o-hara-x.json", "name": "Dee O'Hara / ../x", "exists": False}))
+        self.assertEqual([p.name for p in self.uploads.iterdir()], ["dee-o-hara-x.json"])     # named here, kept inside
+        self.assertEqual(len(self.store.list_characters()), 1)                                # saved, not yet added
+        self.assertIn("dee-o-hara-x.json", [c["file"] for c in self.state()["cards"]])
+        status, answer = self.post("/api/cards/add", json.dumps({"file": "dee-o-hara-x.json"}).encode())
+        self.assertEqual(status, 200)
+        self.assertEqual(self.store.get_character(answer["id"])["seed_card"]["description"], "Dee sails. Rory crews for her.")
+        # A newer card for someone already here becomes their file, to read again when the user chooses.
+        status, answer = upload(self.card("Bo", "Bo mends clocks and is 60."))
+        self.assertEqual((status, answer["exists"]), (200, True))
+        bo = self.store.find_character("Bo")
+        self.assertEqual(self.store.get_character(bo)["seed_card"]["description"], "Bo mends clocks.")
+        self.assertEqual(self.post(f"/api/characters/{bo}/reimport", b"")[1]["changed"], ["description"])
+        self.assertEqual(self.store.get_character(bo)["seed_card"]["description"], "Bo mends clocks and is 60.")
+
+
+class StartUpTests(Base):
+    def test_one_card_setting_can_name_several_files(self):
+        from pach.serve import card_paths
+        self.assertEqual(card_paths(["cards/wren.json, cards/teo.json,", "cards/nkechi.json"]),
+                         ["cards/wren.json", "cards/teo.json", "cards/nkechi.json"])
+        self.assertEqual(card_paths([]), [])
+        cards = Path(__file__).parent.parent / "cards"
+        import_cards(self.store, card_paths([f"{cards / 'teo.json'},{cards / 'nkechi.json'}"]), "Flynn")
+        self.assertEqual([c["name"] for c in self.store.list_characters()], ["Teo", "Nkechi"])
+        self.assertEqual([n["name"] for n in self.store.neighbours(self.store.find_character("Teo"))], ["Nkechi"])
+
+
 class CardEditTests(Base):
     """Changing who a character is after they were imported: from the file, or on the dashboard."""
 
