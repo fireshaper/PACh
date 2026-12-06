@@ -218,6 +218,26 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                   f"(changed: {', '.join(changed) or 'nothing'})", flush=True)
             self._json(200, {"changed": changed})
 
+        def _remove(self, cid: str) -> None:
+            """The dashboard's Remove. It cannot be undone, so the request has to say the character's
+            name, as JSON: the name typed into the box, which a stray click or another page cannot send."""
+            raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 10_000))
+            if not engine or not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                given = json.loads(raw)
+            except ValueError:
+                given = None
+            name = store.get_character(int(cid))["name"]
+            if not isinstance(given, dict) or given.get("name") != name:
+                return self._error(400, f"to remove {name}, send their name exactly")
+            engine.remove(int(cid))
+            card_files.pop(int(cid), None)
+            print(f"[{time.strftime('%H:%M')}] dashboard  {name} removed for good", flush=True)
+            self._json(200, {"removed": name})
+
         def _pause(self, cid: str, paused: bool) -> None:
             """The dashboard's pause button. Like the lore button, it takes nothing from the request."""
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -279,6 +299,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._forget(parts[3], parts[4], parts[5])
             if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):
                 return self._pause(path.split("/")[3], path.endswith("/pause"))
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "remove":
+                return self._remove(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "reimport":
                 return self._reimport(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "card":

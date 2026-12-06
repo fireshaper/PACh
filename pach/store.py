@@ -289,6 +289,25 @@ class RecordStore:
                            meta={"before": {k: before[k] for k in changed if k != "lore"}})
         return changed
 
+    def delete_character(self, cid: int) -> None:
+        """Take a character off the record for good: every row that is theirs, in every table, and what
+        other characters hold of their exchanges with them. All of it or none of it."""
+        with self._lock:
+            tables = [r[0] for r in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+            try:
+                for table in tables:
+                    if "character_id" in {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}:
+                        self._db.execute(f"DELETE FROM {table} WHERE character_id=?", (cid,))
+                # A later character can be given the same number; they must not inherit these.
+                for row in self._db.execute("SELECT id, meta FROM events WHERE type='peer'").fetchall():
+                    if (json.loads(row["meta"]) if row["meta"] else {}).get("with") == cid:
+                        self._db.execute("DELETE FROM events WHERE id=?", (row["id"],))
+                self._db.execute("DELETE FROM characters WHERE id=?", (cid,))
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+
     # -- other characters in the same world --------------------------------
     def neighbours(self, cid: int) -> list[dict]:
         """The other characters whose cards name the same world as this one's. None if hers names none."""

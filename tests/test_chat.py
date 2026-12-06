@@ -242,6 +242,66 @@ class SameWorldTests(Base):
         self.assertEqual([n["name"] for n in self.store.neighbours(self.ada)], ["Eve"])
 
 
+class RemoveTests(Base):
+    """Removing a character for good, from the dashboard."""
+
+    def test_everything_of_theirs_goes_and_nothing_of_anyone_elses(self):
+        person = lambda name: self.store.create_character(
+            name, {"name": name, "description": f"{name}.", "world": "Arlow", "lore": []}, CharacterConfig(user_name="Rory"))
+        ada, bo = person("Ada"), person("Bo")
+        for cid in (ada, bo):
+            self.store.add_memory(cid, "Rory mends clocks.")
+            self.store.add_event(cid, "life", "Trimmed the wick.")
+            self.store.add_topic(cid, "The gull", "it was odd")
+            self.store.set_mood(cid, "pleased")
+        self.script(act("message_character", to="Bo", text="The mail boat is late again, have you seen Tam?"))
+        self.engine.tick(ada, "timer")
+        self.engine.chat(ada, "Hello Ada.")
+        (self.root / "ws" / str(ada)).mkdir(parents=True)
+        (self.root / "ws" / str(ada) / "journal.md").write_text("mine")
+        server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def press(who, body, kind="application/json"):
+            request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/api/characters/{who}/remove",
+                                             data=json.dumps(body).encode(), method="POST", headers={"Content-Type": kind})
+            try:
+                with urllib.request.urlopen(request, timeout=10) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code
+
+        try:
+            self.assertEqual(press(ada, {}), 400)                       # the name has to be given
+            self.assertEqual(press(ada, {"name": "Bo"}), 400)
+            self.assertEqual(press(ada, {"name": "ada"}), 400)          # exactly
+            self.assertEqual(press(ada, {"name": "Ada"}, "text/plain"), 415)
+            self.assertEqual(press(999, {"name": "Ada"}), 404)
+            self.assertEqual([c["name"] for c in self.store.list_characters()], ["Ada", "Bo"])
+            self.assertEqual(press(ada, {"name": "Ada"}), 200)
+            self.assertEqual(press(ada, {"name": "Ada"}), 404)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual([c["name"] for c in self.store.list_characters()], ["Bo"])
+        left = lambda table: self.store._one(f"SELECT COUNT(*) AS n FROM {table} WHERE character_id=?", (ada,))["n"]
+        for table in ("events", "memories", "topics", "moods", "wakeups", "ticks", "messages", "ledger",
+                      "identity_versions", "relationships"):
+            self.assertEqual(left(table), 0, table)
+        self.assertFalse((self.root / "ws" / str(ada)).exists())
+        # Bo keeps his own record, but not his side of the exchange: a new character could get Ada's number.
+        self.assertEqual([m["text"] for m in self.store.memories(bo)], ["Rory mends clocks."])
+        self.assertEqual([e["text"] for e in self.store.events_of_types(bo, ("life",), 5)], ["Trimmed the wick."])
+        self.assertEqual(self.store.events_of_types(bo, ("peer",), 5), [])
+        self.assertEqual(self.store.neighbours(bo), [])
+        # A wake-up of hers that was already queued does nothing, and she can be imported afresh.
+        self.assertEqual(self.engine.tick(ada, "timer").outcome, "idle")
+        again = person("Ada")
+        self.assertEqual(self.store.memories(again), [])
+        self.assertEqual(self.store.between(bo, again), [])
+
+
 class CardEditTests(Base):
     """Changing who a character is after they were imported: from the file, or on the dashboard."""
 

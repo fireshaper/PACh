@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import shutil
 import re
 import threading
 from collections import defaultdict
@@ -445,6 +446,16 @@ class TickEngine:
         self.peer_cap = 3
 
     # -- public ----------------------------------------------------------
+    def remove(self, cid: int) -> None:
+        """Remove a character for good: their record, and the files in their private folder. Waits for
+        a wake-up or reply of theirs that is under way to finish."""
+        with self._locks[cid]:
+            self.store.delete_character(cid)
+            shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
+            self._sleeping.discard(cid)
+            for kept in (self._night_event, self._arcs_asked, self._rhythm_asked):
+                kept.pop(cid, None)
+
     def tick(self, character_id: int, trigger: str, payload: dict | None = None) -> TickResult:
         """Run one wake-up. Work for one character never overlaps; callers queue on the lock."""
         with self._locks[character_id]:
@@ -1157,7 +1168,10 @@ class TickEngine:
 
     # -- the autonomous tick ---------------------------------------------
     def _tick(self, cid: int, trigger: str, payload: dict) -> TickResult:
-        char = self.store.get_character(cid)
+        try:
+            char = self.store.get_character(cid)
+        except KeyError:
+            return TickResult(None, "idle")          # removed while this wake-up was waiting its turn
         cfg: CharacterConfig = char["config"]
         now = self.clock.now()
 
