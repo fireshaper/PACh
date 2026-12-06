@@ -32,6 +32,8 @@ class ToolContext:
     heard: bool = False   # the user has said something to her in the last two days
     waking: bool = False  # this wake-up is her being woken, in the night or for the day
     about: str = ""       # the unfinished thing this wake-up moves on, if any: its title and where it stands
+    others: dict | None = None    # name -> id of the characters in her world she can get in touch with
+    peer_cap: int = 0     # how many times a day she may say something to them; 0 for never
 
 
 @dataclass
@@ -243,6 +245,43 @@ def message_user(ctx: ToolContext, args: dict) -> str:
     return "sent"
 
 
+PEER_WAIT = timedelta(hours=12)       # having spoken, she waits this long for an answer before speaking again
+PEER_DELAY = timedelta(minutes=10)    # how soon the other is woken to hear it
+
+
+def message_character(ctx: ToolContext, args: dict) -> str:
+    """Say something to another character in the same world. Every limit on it is here, in code: it is
+    two models talking to each other, and nothing else would stop them."""
+    others = ctx.others or {}
+    if not others or ctx.peer_cap <= 0:
+        raise ToolError("there is nobody you can reach that way")
+    to = str(args.get("to", "")).strip().lower()
+    found = ([n for n in others if n.lower() == to] or [n for n in others if to and (to in n.lower() or n.lower() in to)]
+             or (list(others) if not to and len(others) == 1 else []))
+    if not found:
+        raise ToolError(f"'to' must be one of: {', '.join(others)}")
+    name, other = found[0], others[found[0]]
+    text = " ".join(re.split(r"(?<=[.!?])\s+", str(args.get("text", "")).strip())[:5])[:800]
+    if len(text) < 2:
+        raise ToolError("text is required: what you say to them")
+    if ctx.store.get_character(other)["status"] == "paused":
+        raise ToolError(f"{name} cannot be reached at the moment. Leave it for another day")
+    if ctx.store.peer_sent_today(ctx.character_id) >= ctx.peer_cap:
+        raise ToolError("you have been in touch with people enough for one day. Leave it until tomorrow")
+    thread = ctx.store.between(ctx.character_id, other, 8)
+    if thread and thread[-1]["provenance"] == "self" and ctx.clock.now() - parse(thread[-1]["ts"]) < PEER_WAIT:
+        raise ToolError(f"you have said your piece to {name} and they have not answered yet. Wait for them")
+    if any(_contained(text, e["text"].partition(": ")[2]) or _same_subject(text, e["text"].partition(": ")[2], 0.8)
+           for e in thread):
+        raise ToolError(f"that has already been said between you and {name}; nothing sent. Say something new, or sleep")
+    ctx.store.add_event(ctx.character_id, "peer", f"To {name}: {text}", ctx.tick_id, importance=0.5,
+                        meta={"with": other})
+    ctx.store.add_event(other, "peer", f"{ctx.name}: {text}", importance=0.5, provenance="peer",
+                        meta={"with": ctx.character_id})
+    ctx.store.replace_pending(other, "peer", ctx.clock.now() + PEER_DELAY, {"from": ctx.character_id})
+    return f"said to {name}. They will answer in their own time; do not wait up for it"
+
+
 # -- inner life -----------------------------------------------------------
 def note_event(ctx: ToolContext, args: dict) -> str:
     text = str(args.get("text", "")).strip()
@@ -427,6 +466,10 @@ def default_tools(workspace: bool = True) -> dict[str, Tool]:
         Tool("workspace_list", "List the files in your private folder.", {}, workspace_list),
         Tool("message_user", "Send the user a message. They are notified. Once per wake-up.", {"text": "message"},
              message_user, blocked_after_taint=True, max_per_tick=1),
+        Tool("message_character", "Get in touch with someone else who lives in your world, the way the two of you "
+             "would: say one thing to them. Only when there is something real to tell or ask them; most days "
+             "there is not. Once per wake-up.", {"to": "their name", "text": "what you say, a sentence or three"},
+             message_character, blocked_after_taint=True, max_per_tick=1, silent=True),
         Tool("commitment_add", "Record something you intend to do.",
              {"text": "what", "to": "who it is owed to (optional)",
               "due_in_minutes": "number (optional)", "due_at": "ISO time (optional)"}, commitment_add),

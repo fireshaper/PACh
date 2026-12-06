@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from dataclasses import asdict, dataclass, fields
@@ -37,10 +38,10 @@ CREATE TABLE IF NOT EXISTS events (
     character_id INTEGER NOT NULL REFERENCES characters(id),
     tick_id INTEGER,
     ts TEXT NOT NULL,
-    type TEXT NOT NULL,                 -- chat | life | action | observation | reflection
+    type TEXT NOT NULL,                 -- chat | life | action | observation | reflection | peer
     text TEXT NOT NULL,
     importance REAL NOT NULL DEFAULT 0.3,
-    provenance TEXT NOT NULL DEFAULT 'self',  -- self | user | web | system
+    provenance TEXT NOT NULL DEFAULT 'self',  -- self | user | web | system | peer (another character)
     meta TEXT,
     embedding BLOB,
     mark TEXT                           -- good | bad: what the user thought of something she wrote
@@ -89,7 +90,7 @@ CREATE TABLE IF NOT EXISTS wakeups (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
     due_at TEXT NOT NULL,
-    trigger TEXT NOT NULL,              -- heartbeat | timer | commitment | bus
+    trigger TEXT NOT NULL,              -- heartbeat | timer | commitment | bus | peer
     payload TEXT,
     fired_at TEXT
 );
@@ -287,6 +288,27 @@ class RecordStore:
                            importance=0.2, provenance="system",
                            meta={"before": {k: before[k] for k in changed if k != "lore"}})
         return changed
+
+    # -- other characters in the same world --------------------------------
+    def neighbours(self, cid: int) -> list[dict]:
+        """The other characters whose cards name the same world as this one's. None if hers names none."""
+        world = lambda card: " ".join(str(card.get("world") or "").lower().split())
+        mine = world(self.get_character(cid)["seed_card"])
+        out = []
+        for c in self.list_characters() if mine else []:
+            card = self.get_character(c["id"])["seed_card"] if c["id"] != cid else {}
+            if world(card) == mine:
+                about = re.split(r"(?<=[.!?])\s+", card.get("description") or "")[0][:240]
+                out.append({"id": c["id"], "name": c["name"], "status": c["status"], "about": about})
+        return out
+
+    def between(self, cid: int, other: int, limit: int = 6) -> list[dict]:
+        """What this character and another have said to each other, as she has it; the latest few."""
+        return [e for e in self.events_of_types(cid, ("peer",), 300) if e["meta"].get("with") == other][-limit:]
+
+    def peer_sent_today(self, cid: int) -> int:
+        return self._one("SELECT COUNT(*) AS n FROM events WHERE character_id=? AND type='peer'"
+                         " AND provenance='self' AND substr(ts,1,10)=?", (cid, self.today()))["n"]
 
     def find_character(self, name: str) -> int | None:
         row = self._one("SELECT id FROM characters WHERE lower(name)=lower(?) ORDER BY id LIMIT 1", (name,))
@@ -691,7 +713,8 @@ class RecordStore:
         return {
             "id": cid, "name": char["name"], "status": char["status"], "user": cfg.user_name,
             "created_at": char["created_at"],
-            "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example")},
+            "neighbours": [n["name"] for n in self.neighbours(cid)],
+            "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example", "world")},
                      "lore": [{"keys": e.get("keys") or [], "content": e.get("content") or ""}
                               for e in card.get("lore", [])]},
             "identity": pick(ident, ("version", "notes", "goals", "created_at")),

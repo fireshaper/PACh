@@ -86,6 +86,10 @@ NIGHT_ASK = ("\n\nYou were asleep and something has just woken you: {cause}. Dec
              "note_event: what woke you and what you did about it. {weight} Then sleep.")
 NIGHT_SERIOUS = ("It is serious enough that {user} should hear of it now: once you have noted it, tell them "
                  "with message_user.")
+PEER_ASK = ("\n\n{other} has been in touch and is waiting to hear back: see 'Between you and {other}' above. "
+            "If you have something to say to them, answer with message_character: a sentence or three in your "
+            "own voice, to what they actually said, not repeating what either of you has said already. If it "
+            "needs no answer, sleep. Nothing else this time.")
 NIGHT_MINOR = "It is not worth waking anyone over; you can tell {user} about it when you next talk."
 
 # A story arc is one unfinished thing in her life. Every few days one of them moves a step; after a
@@ -436,6 +440,9 @@ class TickEngine:
         # Visits: whether the user is away, on the way or with her in person, worked out from what they say.
         self.visits = True
         self.visit_lapse = timedelta(hours=16)       # a visit nobody ended is over after this long without a word
+        # Characters whose cards name the same world can get in touch with each other, this many times
+        # a day each at most. 0 turns it off.
+        self.peer_cap = 3
 
     # -- public ----------------------------------------------------------
     def tick(self, character_id: int, trigger: str, payload: dict | None = None) -> TickResult:
@@ -759,6 +766,38 @@ class TickEngine:
                       "Nothing like these again: not the subject, and not the manner."]
         return parts
 
+    def _peers_block(self, char: dict, chat: bool) -> list[str]:
+        """The other characters in her world and what has passed between them. At a wake-up: who she
+        can reach and where each exchange stands. In a reply to the user: what was said lately, as news."""
+        cid, user = char["id"], char["config"].user_name
+        now, parts = self.clock.now(), []
+        for n in (self.store.neighbours(cid) if self.peer_cap else [])[:4]:
+            thread = self.store.between(cid, n["id"], 3 if chat else 6)
+            said = "\n".join(f"- ({_local(e['ts']).strftime('%a %d %b, %H:%M')}) "
+                             + (e["text"][:400] if e["provenance"] == "peer" else "You: " + e["text"].partition(": ")[2][:400])
+                             for e in thread)
+            since = now - parse(thread[-1]["ts"]) if thread else None
+            if chat:
+                if thread and since < timedelta(days=3):
+                    parts += [f"## Lately between you and {n['name']}", said,
+                              f"{user} was not part of this and has not heard it. You can tell them about it if it "
+                              "fits; do not add to it anything that is not here."]
+                continue
+            if not thread:
+                state = "You have not been in touch yet."
+            elif thread[-1]["provenance"] == "peer" and since < timedelta(days=1):
+                state = f"{n['name']} spoke last and has not had an answer."
+            elif thread[-1]["provenance"] == "self" and since < timedelta(hours=12):
+                state = f"You spoke last. Wait for {n['name']} to answer."
+            else:
+                state = f"Nothing is waiting. You were last in touch {_ago(since.total_seconds())} ago."
+            parts += [f"## Between you and {n['name']}",
+                      f"{n['name']} lives in the same world as you and can be reached with message_character."
+                      + (f" What anyone would know of them: {n['about']}" if n["about"] else "")]
+            parts += [said] if said else []
+            parts.append(state)
+        return parts
+
     def _this_conversation(self, cid: int, history: list[dict]) -> tuple[int, float]:
         """Where the conversation going on now starts in the client's transcript, and how many seconds
         ago the one before it ended. (0, 0) when the transcript is all one conversation.
@@ -850,6 +889,7 @@ class TickEngine:
         if life:
             parts += ["## What has been happening with you lately",
                       "\n".join(f"- ({_local(e['ts']).strftime('%a %d %b, %H:%M')}) {e['text'][:400]}" for e in life)]
+        parts += self._peers_block(char, chat=True)
         if unseen:
             parts += [f"## Messages you sent {user} while they were away (they may not have seen them)",
                       "\n".join(f"- {m['text']}" for m in unseen)]
@@ -1130,6 +1170,12 @@ class TickEngine:
         here, quiet = self._lull(cid)
         if trigger == "heartbeat" and quiet is not None and quiet < VISIT_QUIET:
             return TickResult(None, "idle")          # they are in the middle of talking
+        # Who else is in her world, and which of them said something she has not answered.
+        others = {n["name"]: n["id"] for n in self.store.neighbours(cid)} if self.peer_cap else {}
+        asked = next((n for n, o in others.items() if (self.store.between(cid, o, 1) or [{}])[-1].get("provenance") == "peer"
+                      and o == payload.get("from")), None) if trigger == "peer" else None
+        if trigger == "peer" and not asked:
+            return TickResult(None, "idle")          # already answered, or they can no longer reach each other
 
         if self._available(cid, cfg) <= 0:
             if char["status"] != "out_of_budget":
@@ -1162,12 +1208,12 @@ class TickEngine:
 
         # A story arc that is due to move makes this wake-up about that.
         arc = None
-        if self.arc_days and trigger not in ("night", "after_chat"):
+        if self.arc_days and trigger not in ("night", "after_chat", "peer"):
             tokens += self._list_arcs(char, tick_id, audit)
             arc = next((a for a in self.store.arcs(cid) if a["status"] in ("open", "seed")
                         and parse(a["next_at"]) <= now), None)
 
-        if self.rhythm and trigger not in ("night", "after_chat"):
+        if self.rhythm and trigger not in ("night", "after_chat", "peer"):
             tokens += self._ask_rhythm(char, tick_id, audit)
 
         # A quiet spell in a visit: this wake-up is about whether to say something to them.
@@ -1208,6 +1254,8 @@ class TickEngine:
             focus_ask = LULL_ASK.format(
                 user=cfg.user_name, quiet=_ago(quiet.total_seconds()),
                 topics=" One of the things you plan to bring up would do." if topics else "")
+        if asked:
+            focus, focus_ask = None, PEER_ASK.format(other=asked)
         serious = False
         if trigger == "night":
             serious = self.rng.random() < self.night_serious_chance
@@ -1227,7 +1275,10 @@ class TickEngine:
                       # With a guest and a quiet spell, the choice is to speak or not; having spoken
                       # and not been answered, she leaves it there.
                       and not (lull and n in ("note_event", "workspace_write"))
-                      and not (here and quiet is None and n == "message_user")}
+                      and not (here and quiet is None and n == "message_user")
+                      # Someone in her world to reach, and not in the night or in place of speaking to a guest.
+                      and not (n == "message_character" and (not others or lull or trigger == "night"))
+                      and not (asked and n != "message_character")}
             system = self._decide_system(char, usable, cfg)
             user = (context + "\n\nSteps so far this tick: " + ("\n" + "\n".join(steps) if steps else "(none)")
                     + focus_ask + DECIDE_ASK.format(name=char["name"]))
@@ -1257,7 +1308,7 @@ class TickEngine:
             if action == "sleep":
                 break
 
-            tool = usable.get(action) or (None if trigger == "night" else self.tools.get(action))
+            tool = usable.get(action) or (None if trigger == "night" or asked else self.tools.get(action))
             sig = json.dumps([action, args], sort_keys=True)
             once = (f"{action}:{tool.tick_limit_key(args)}"
                     if tool is not None and tool.tick_limit_key else None)
@@ -1285,7 +1336,7 @@ class TickEngine:
                                       e["content"] for e in char["seed_card"].get("lore", [])),
                                   visit=self.where(cid)["state"], name=char["name"],
                                   heard=bool(spoke) and now - parse(spoke[-1]["ts"]) < timedelta(days=2),
-                                  waking=trigger == "night" or risen,
+                                  waking=trigger == "night" or risen, others=others, peer_cap=self.peer_cap,
                                   about=f"{arc['title']} {arc['stands']}" if moving else "")
                 try:
                     outcome = tool.fn(ctx, args)
@@ -1532,6 +1583,7 @@ class TickEngine:
                "commitment": "something you committed to is due",
                "night": "something has woken you in the night",
                "expected": f"this is about when {user} said they would arrive",
+               "peer": "someone else in your world has been in touch",
                "timer": "the wake-up you set"}.get(trigger, trigger)
         parts = [
             f"Now: {_clock_line(self.clock.now())}; {self._since_last(cid)}"
@@ -1540,7 +1592,10 @@ class TickEngine:
             "## Who you are",
             cards.card_block(card) or char["name"],
         ]
-        lore = self._background(char, " ".join(e["text"] for e in chats[-4:] + life[-3:]))
+        peers = self._peers_block(char, chat=False)
+        # Their names go in with what is looked up, so what her card says of them is in front of her.
+        lore = self._background(char, " ".join([e["text"] for e in chats[-4:] + life[-3:]]
+                                               + [n["name"] for n in self.store.neighbours(cid) if peers]))
         if lore:
             parts += ["## Background that may be relevant", lore]
         # Her self-notes are left out here: they restate the notes listed below, and a small model
@@ -1557,6 +1612,7 @@ class TickEngine:
         parts.append("## What you have already noted about your days (do not repeat)\n"
                      + ("\n".join(ev(e) for e in life) or "(nothing yet)"))
         parts += self._taught(char, "life")
+        parts += peers
         topics = self.store.open_topics(cid)
         parts.append(f"## Things you already plan to bring up with {user}\n"
                      + ("\n".join(f"[t{t['id']}] {t['text']}" for t in topics) or "(none)"))

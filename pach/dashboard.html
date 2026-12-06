@@ -204,11 +204,12 @@ const current = () => state.characters.find((c) => slug(c.name) === sel) || stat
 function kindOf(e) {
   if (e.type === 'chat') return 'chat';
   if (e.type === 'life') return 'life';
+  if (e.type === 'peer') return 'peer';
   if (e.type === 'action') return 'action';
   if (e.type === 'reflection' || e.text.startsWith('Will remember:')) return 'mind';
   return 'system';
 }
-const KINDS = [['all', 'Everything'], ['chat', 'Conversation'], ['life', 'Own life'], ['mind', 'Reflection'],
+const KINDS = [['all', 'Everything'], ['chat', 'Conversation'], ['peer', 'With other characters'], ['life', 'Own life'], ['mind', 'Reflection'],
   ['action', 'Actions'], ['system', 'System']];
 
 function face(c) { return el('span', { class: 'face' }, c.name.slice(0, 1).toUpperCase()); }
@@ -331,6 +332,11 @@ function drawEvent(e, c) {
     const text = e.text.replace(/^[^:\n]{1,40}:\s?/, '');
     body = el('div', { class: `said ${yours ? 'yours' : 'hers'}` }, el('label', {}, yours ? c.user : c.name), text);
     if (!yours) body = el('div', {}, body, marks(c, e));
+  } else if (k === 'peer') {
+    // Hers reads "To Teo: ..."; what the other said reads "Teo: ...".
+    const hers = e.provenance !== 'peer';
+    const m = /^(?:To )?([^:\n]{1,40}):\s?([\s\S]*)$/.exec(e.text) || [null, '?', e.text];
+    body = el('div', { class: `said ${hers ? 'hers' : 'yours'}` }, el('label', {}, hers ? `${c.name} to ${m[1]}` : `${m[1]} to ${c.name}`), m[2]);
   } else if (k === 'life') {
     body = el('div', { class: 'life' }, e.text,
       el('button', { class: 'x', title: 'Take this note off the record', 'aria-label': 'Take this note off the record',
@@ -445,7 +451,7 @@ function drawMind(c) {
 let loreNote = null;     // { id, text, bad }: what the last press of the refresh button did
 let editing = null;      // { id, key, text, note }: the part of a card being rewritten. Nothing redraws under it.
 const FIELDS = [['description', 'Description'], ['personality', 'Personality'], ['scenario', 'Scenario'],
-  ['mes_example', 'How they talk (example lines)']];
+  ['mes_example', 'How they talk (example lines)'], ['world', 'World']];
 
 async function reimport(c) {
   if (!confirm(`Replace ${c.name}'s whole card with ${c.card_file} on the server?\n\nThe description, personality, scenario, example lines and lorebook are all read again from the file. Anything you changed here and did not put in the file is overwritten. Memories and history are kept.`)) return;
@@ -486,6 +492,14 @@ function field(c, key, title) {
           editing.note || `Takes effect at ${c.name}'s next reply or wake-up. {{user}} and {{char}} are filled in.`))];
   }
   const text = c.card[key];
+  if (key === 'world') {
+    return [el('h2', {}, title, el('button', { class: 'mark',
+        onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
+      el('p', { class: text ? 'prose' : 'none' }, text || 'None named.'),
+      el('p', { class: 'hint' }, !text ? `Give ${c.name} and another character the same world name here and they can get in touch with each other without you, a few times a day at most.`
+        : c.neighbours.length ? `Also in this world, and able to get in touch with ${c.name}: ${c.neighbours.join(', ')}.`
+          : `No other character names this world yet. Give another the same name, spelled the same, and the two can get in touch.`)];
+  }
   return [el('h2', {}, title, el('button', { class: 'mark',
       onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
     text ? el('div', { class: 'prose' }, text) : el('p', { class: 'none' }, 'Empty.')];

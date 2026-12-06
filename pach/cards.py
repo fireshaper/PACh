@@ -60,6 +60,11 @@ def normalize(raw: dict, user_name: str = "the user") -> dict:
     for f in TEXT_FIELDS:
         card[f] = fill(d.get(f))
 
+    # Not a card field anywhere else: characters whose cards name the same world can reach each other.
+    ext = d.get("extensions") if isinstance(d.get("extensions"), dict) else {}
+    ours = ext.get("pach") if isinstance(ext.get("pach"), dict) else {}
+    card["world"] = str(d.get("world") or ours.get("world") or ext.get("world") or "").strip()
+
     book = d.get("character_book") or {}
     entries = book.get("entries") or []
     if isinstance(entries, dict):          # SillyTavern world-info export keys entries by index

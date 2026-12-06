@@ -107,6 +107,141 @@ class CardTests(Base):
         self.assertEqual(seed["description"], "Ada keeps bees.")
 
 
+class SameWorldTests(Base):
+    """Two characters whose cards name the same world can get in touch, within limits kept in code."""
+
+    HELLO = "The mail boat brought your parcel of clock oil. Shall I send it on with Tam on Thursday?"
+    REPLY = "Send it with Tam, and tell him the gear he cut for me runs true at last."
+
+    def setUp(self):
+        super().setUp()
+        self.ada = self.person("Ada", "Ada keeps the light on Skerry.", "The Arlow coast")
+        self.bo = self.person("Bo", "Bo mends clocks in Arlow harbour. He is 60.", "the arlow  coast")
+        self.eve = self.person("Eve", "Eve flies cargo between stations.", "The Belt")
+
+    def person(self, name, description, world):
+        return self.store.create_character(name, {"name": name, "description": description, "world": world,
+                                                  "lore": [{"keys": ["bo"], "content": "Bo taught Ada to oil a clock.",
+                                                            "constant": False}]},
+                                           CharacterConfig(user_name="Rory"))
+
+    def say(self, who, to, text, trigger="timer", payload=None):
+        """Have one try to say this to another. Returns what they were told afterwards."""
+        self.script(act("message_character", to=to, text=text))
+        self.engine.tick(who, trigger, payload)
+        return self.model.calls[-1][2]
+
+    def between(self, a, b):
+        return [e["text"] for e in self.store.between(a, b, 20)]
+
+    def due(self, who, minutes):
+        return [w["trigger"] for w in self.store.due_wakeups(self.clock.now() + timedelta(minutes=minutes))
+                if w["character_id"] == who and w["trigger"] == "peer"]
+
+    def test_only_characters_in_the_same_world_can_reach_each_other(self):
+        self.assertEqual([n["name"] for n in self.store.neighbours(self.ada)], ["Bo"])     # however it is spaced
+        self.assertEqual(self.store.neighbours(self.eve), [])
+        self.assertEqual(self.store.neighbours(self.person("Cy", "Cy.", "")), [])          # no world, no one
+        self.engine.tick(self.eve, "timer")
+        self.assertNotIn("message_character", self.model.calls[-1][1])                     # not offered to her
+        self.say(self.eve, "Bo", self.HELLO)
+        self.assertEqual(self.between(self.bo, self.eve), [])
+        self.say(self.ada, "Eve", self.HELLO)
+        self.assertIn("'to' must be one of: Bo", self.model.calls[-1][2])
+        self.engine.peer_cap = 0                                                           # turned off
+        self.say(self.ada, "Bo", self.HELLO)
+        self.assertEqual(self.between(self.bo, self.ada), [])
+
+    def test_one_says_something_and_the_other_is_woken_to_answer(self):
+        self.engine.tick(self.ada, "timer")
+        first = self.model.calls[-1]
+        self.assertIn("message_character", first[1])
+        self.assertIn("## Between you and Bo\nBo lives in the same world as you and can be reached with "
+                      "message_character. What anyone would know of them: Bo mends clocks in Arlow harbour.", first[2])
+        self.assertIn("You have not been in touch yet.", first[2])
+        self.assertIn("Bo taught Ada to oil a clock.", first[2])       # what her own card says of him
+
+        self.say(self.ada, "bo", self.HELLO)
+        self.assertEqual(self.between(self.ada, self.bo), ["To Bo: " + self.HELLO])
+        self.assertEqual(self.between(self.bo, self.ada), ["Ada: " + self.HELLO])
+        self.assertEqual((self.due(self.bo, 9), self.due(self.bo, 11)), ([], ["peer"]))
+
+        # She does not say more until he has answered.
+        self.clock.advance(timedelta(minutes=5))
+        told = self.say(self.ada, "Bo", "And another thing, the lamp glass wants replacing before winter.")
+        self.assertIn("they have not answered yet", told)
+        self.assertEqual(len(self.between(self.bo, self.ada)), 1)
+
+        # His wake-up is about answering her, and nothing else.
+        self.clock.advance(timedelta(minutes=6))
+        self.script(act("note_event", text="Ada wrote to me about the clock oil and I was glad of it."),
+                    act("message_character", to="Ada", text=self.REPLY))
+        calls = len(self.model.calls)
+        self.sched.run_due()
+        asked = self.model.calls[calls]
+        self.assertNotIn("note_event", asked[1])
+        self.assertIn("- (" , asked[2])
+        self.assertIn("Ada: " + self.HELLO, asked[2])
+        self.assertIn("Ada spoke last and has not had an answer.", asked[2])
+        self.assertIn("Ada has been in touch and is waiting to hear back", asked[2])
+        self.assertEqual(self.store.events_of_types(self.bo, ("life",), 5), [])
+        self.assertEqual(self.between(self.ada, self.bo), ["To Bo: " + self.HELLO, "Bo: " + self.REPLY])
+        self.assertEqual(self.due(self.ada, 11), ["peer"])
+
+        # A wake-up for something already answered costs nothing.
+        calls = len(self.model.calls)
+        self.assertEqual(self.engine.tick(self.bo, "peer", {"from": self.ada}).outcome, "idle")
+        self.assertEqual(len(self.model.calls), calls)
+
+    def test_there_is_a_limit_a_day_and_nothing_is_said_twice(self):
+        self.engine.peer_cap = 1
+        self.say(self.ada, "Bo", self.HELLO)
+        self.say(self.bo, "Ada", self.REPLY, "peer", {"from": self.ada})
+        told = self.say(self.ada, "Bo", "I will tell him so. He will be unbearable about it for a week.",
+                        "peer", {"from": self.bo})
+        self.assertIn("enough for one day", told)
+        self.assertEqual(len(self.between(self.ada, self.bo)), 2)
+        self.clock.advance(timedelta(days=1))
+        told = self.say(self.ada, "Bo", "Your parcel of clock oil came on the mail boat. Shall I send it on with "
+                                        "Tam on Thursday?")
+        self.assertIn("that has already been said between you and Bo", told)
+        self.say(self.ada, "Bo", "I will tell him so. He will be unbearable about it for a week.")
+        self.assertEqual(len(self.between(self.bo, self.ada)), 3)
+
+    def test_a_paused_character_is_not_reached(self):
+        self.engine.set_paused(self.bo, True)
+        self.assertIn("Bo cannot be reached at the moment", self.say(self.ada, "Bo", self.HELLO))
+        self.assertEqual(self.between(self.bo, self.ada), [])
+
+    def test_she_can_tell_the_user_what_passed_between_them(self):
+        self.say(self.ada, "Bo", self.HELLO)
+        self.say(self.bo, "Ada", self.REPLY, "peer", {"from": self.ada})
+        self.script("Morning, Rory.", purpose="chat")
+        self.engine.chat(self.ada, "Good morning, Ada. Any news?")
+        system = next(c[1] for c in self.model.calls if "## Who you are" in c[1] and c[0] == "chat")
+        self.assertIn("## Lately between you and Bo", system)
+        self.assertIn("You: " + self.HELLO, system)
+        self.assertIn("Bo: " + self.REPLY, system)
+        self.assertIn("Rory was not part of this", system)
+        # None of it is taken for something the user said.
+        self.assertEqual(len(self.store.events_of_types(self.ada, ("chat",), 9)), 2)
+
+    def test_a_card_names_its_world_and_a_file_without_one_leaves_it_alone(self):
+        from pach.cards import normalize
+        from pach.serve import reimport_card
+        self.assertEqual(normalize({"name": "Ada", "world": " The Arlow coast "})["world"], "The Arlow coast")
+        self.assertEqual(normalize({"data": {"name": "Ada", "extensions": {"pach": {"world": "Arlow"}}}})["world"], "Arlow")
+        self.assertEqual(normalize({"data": {"name": "Ada"}})["world"], "")
+        path = self.root / "ada.json"
+        path.write_text(json.dumps({"data": {"name": "Ada", "description": "Ada keeps goats now."}}))
+        reimport_card(self.store, self.ada, str(path))
+        card = self.store.get_character(self.ada)["seed_card"]
+        self.assertEqual((card["description"], card["world"]), ("Ada keeps goats now.", "The Arlow coast"))
+        path.write_text(json.dumps({"data": {"name": "Ada", "description": "Ada keeps goats now.", "world": "The Belt"}}))
+        reimport_card(self.store, self.ada, str(path))
+        self.assertEqual([n["name"] for n in self.store.neighbours(self.ada)], ["Eve"])
+
+
 class CardEditTests(Base):
     """Changing who a character is after they were imported: from the file, or on the dashboard."""
 

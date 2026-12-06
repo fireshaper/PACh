@@ -35,7 +35,7 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
     return store.replace_lore(cid, lore), len(lore)
 
 
-EDITABLE = ("description", "personality", "scenario", "mes_example")     # what the dashboard may rewrite
+EDITABLE = ("description", "personality", "scenario", "mes_example", "world")     # what the dashboard may rewrite
 
 
 def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
@@ -46,6 +46,8 @@ def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
     if card["name"].lower() != char["name"].lower():
         raise ValueError(f"it is now a card for {card['name']}, not {char['name']}")
     fields = {k: card[k] for k in (*EDITABLE, "first_mes", "lore")}
+    if not card["world"]:
+        del fields["world"]     # a file that names no world leaves the one set on the dashboard alone
     return store.change_card(cid, fields, f"read again from {Path(path).name}")
 
 
@@ -394,6 +396,9 @@ def main() -> None:
     ap.add_argument("--arc-days", default="2-4", metavar="FROM-TO",
                     help="each unfinished thing in a character's life moves a step every so many days "
                          "(default 2-4); 'off' to leave their lives as the card has them")
+    ap.add_argument("--peer-messages", type=int, default=3, metavar="N",
+                    help="characters whose cards name the same world can get in touch with each other, each at "
+                         "most this many times a day (default 3); 0 turns it off")
     ap.add_argument("--no-mood", action="store_true",
                     help="do not ask characters how they feel after something has happened")
     ap.add_argument("--no-visits", action="store_true",
@@ -435,6 +440,7 @@ def main() -> None:
 
     engine.sleep_hours = None if args.sleep == "off" else tuple(int(h) % 24 for h in args.sleep.split("-"))[:2]
     engine.night_event_chance = args.night_events
+    engine.peer_cap = max(args.peer_messages, 0)
     engine.moods, engine.rhythm, engine.visits = not args.no_mood, not args.no_rhythm, not args.no_visits
     engine.arc_days = None if args.arc_days == "off" else tuple(float(d) for d in args.arc_days.split("-"))[:2]
 
