@@ -34,6 +34,7 @@ class ToolContext:
     about: str = ""       # the unfinished thing this wake-up moves on, if any: its title and where it stands
     others: dict | None = None    # name -> id of the characters in her world she can get in touch with
     peer_cap: int = 0     # how many times a day she may say something to them; 0 for never
+    owed: int | None = None       # the character who wrote to her first and is owed an answer this wake-up
 
 
 @dataclass
@@ -119,6 +120,22 @@ def _same_subject(new: str, old: str, threshold: float = 0.6) -> bool:
     """True if `new` is `old` reworded: most of its distinctive words already appear there."""
     mine = _words(new)
     return len(mine) >= 6 and len(mine & _words(old)) / len(mine) >= threshold
+
+
+def _said_before(new: str, old: str) -> bool:
+    """True if `new` is a message she has sent before: the same, a near copy, or the same thing reworded.
+
+    Stricter than _contained, which needs long identical runs and so lets through a short message
+    with one word changed ("Thinking of you today." / "Thinking of you tonight.").
+    """
+    squash = lambda s: " ".join(re.findall(r"[a-z0-9']+", s.lower()))
+    a, b = squash(new), squash(old)
+    if not a or not b:
+        return False
+    if a == b or _contained(new, old, 0.6) or difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.8:
+        return True
+    mine = _words(new)
+    return len(mine) >= 4 and len(mine & _words(old)) / len(mine) >= 0.7
 
 
 def _restates(text: str, source: str) -> bool:
@@ -238,8 +255,17 @@ def message_user(ctx: ToolContext, args: dict) -> str:
         raise ToolError("text is required")
     if ctx.store.initiated_messages_today(ctx.character_id) >= ctx.config.daily_message_cap:
         raise ToolError("daily message cap reached")
-    if any(_contained(text, m["text"]) for m in ctx.store.outbox(ctx.character_id)[-5:]):
+    sent = ctx.store.outbox(ctx.character_id)
+    if any(_contained(text, m["text"]) for m in sent[-5:]):
         raise ToolError("you already told the user almost exactly this; nothing sent")
+    # Her own earlier messages are held to a stricter test, and looked for further back: replies in
+    # a conversation push them out of the last few, and a small model left alone sends the same
+    # thought again in slightly different words for days.
+    for m in [m for m in sent if m["kind"] == "initiated"][-10:]:
+        if _said_before(text, m["text"]):
+            raise ToolError(f"you already sent this on {parse(m['ts']).astimezone():%d %B}, in nearly the same "
+                            f"words: \"{m['text'][:120]}\". Nothing sent. Say something that has happened "
+                            "since, or sleep")
     ctx.store.add_message(ctx.character_id, "out", "initiated", text)
     # Push notification (ntfy etc.) hooks in here.
     return "sent"
@@ -266,7 +292,9 @@ def message_character(ctx: ToolContext, args: dict) -> str:
         raise ToolError("text is required: what you say to them")
     if ctx.store.get_character(other)["status"] == "paused":
         raise ToolError(f"{name} cannot be reached at the moment. Leave it for another day")
-    if ctx.store.peer_sent_today(ctx.character_id) >= ctx.peer_cap:
+    # An answer to something they began always goes, though it counts towards the day like any other.
+    reply = other == ctx.owed
+    if not reply and ctx.store.peer_sent_today(ctx.character_id) >= ctx.peer_cap:
         raise ToolError("you have been in touch with people enough for one day. Leave it until tomorrow")
     thread = ctx.store.between(ctx.character_id, other, 8)
     if thread and thread[-1]["provenance"] == "self" and ctx.clock.now() - parse(thread[-1]["ts"]) < PEER_WAIT:
@@ -274,10 +302,11 @@ def message_character(ctx: ToolContext, args: dict) -> str:
     if any(_contained(text, e["text"].partition(": ")[2]) or _same_subject(text, e["text"].partition(": ")[2], 0.8)
            for e in thread):
         raise ToolError(f"that has already been said between you and {name}; nothing sent. Say something new, or sleep")
+    kind = {"reply": True} if reply else {}
     ctx.store.add_event(ctx.character_id, "peer", f"To {name}: {text}", ctx.tick_id, importance=0.5,
-                        meta={"with": other})
+                        meta={"with": other, **kind})
     ctx.store.add_event(other, "peer", f"{ctx.name}: {text}", importance=0.5, provenance="peer",
-                        meta={"with": ctx.character_id})
+                        meta={"with": ctx.character_id, **kind})
     ctx.store.replace_pending(other, "peer", ctx.clock.now() + PEER_DELAY, {"from": ctx.character_id})
     return f"said to {name}. They will answer in their own time; do not wait up for it"
 

@@ -208,6 +208,38 @@ class SameWorldTests(Base):
         self.say(self.ada, "Bo", "I will tell him so. He will be unbearable about it for a week.")
         self.assertEqual(len(self.between(self.bo, self.ada)), 3)
 
+    def test_something_they_began_is_answered_and_their_answer_need_not_be(self):
+        self.say(self.ada, "Bo", self.HELLO)
+        # He goes to sleep on it and is told to answer first.
+        self.clock.advance(timedelta(minutes=11))
+        self.script(act("sleep"), act("message_character", to="Ada", text=self.REPLY))
+        self.sched.run_due()
+        self.assertTrue(any("Ada wrote to you and is waiting. Answer them with message_character" in c[2]
+                            for c in self.model.calls))
+        self.assertEqual(self.between(self.ada, self.bo), ["To Bo: " + self.HELLO, "Bo: " + self.REPLY])
+        # She hears his answer, may leave it there, and is not pressed.
+        self.clock.advance(timedelta(minutes=11))
+        calls = len(self.model.calls)
+        self.sched.run_due()
+        heard = [c for c in self.model.calls[calls:] if c[0] == "decide" and "What do you, Ada, do next" in c[2]]
+        self.assertEqual(len(heard), 1)
+        self.assertIn("Bo has answered you", heard[0][2])
+        self.assertIn("If it needs no answer, sleep", heard[0][2])
+        self.assertEqual(len(self.between(self.ada, self.bo)), 2)
+
+    def test_an_answer_goes_even_when_the_day_is_used_up(self):
+        cy = self.person("Cy", "Cy runs the Arlow ferry.", "The Arlow coast")
+        self.engine.peer_cap = 1
+        self.say(self.bo, "Cy", "The ferry clock is ready. Come by for it when the tide lets you.")
+        self.assertEqual(len(self.between(cy, self.bo)), 1)
+        self.say(self.ada, "Bo", self.HELLO)
+        self.say(self.bo, "Ada", self.REPLY, "peer", {"from": self.ada})
+        self.assertEqual(self.between(self.ada, self.bo), ["To Bo: " + self.HELLO, "Bo: " + self.REPLY])
+        # Anything he starts himself still waits for tomorrow.
+        self.clock.advance(timedelta(minutes=30))
+        told = self.say(self.bo, "Ada", "One more thing: the lamp glass wants replacing before winter.")
+        self.assertIn("enough for one day", told)
+
     def test_a_paused_character_is_not_reached(self):
         self.engine.set_paused(self.bo, True)
         self.assertIn("Bo cannot be reached at the moment", self.say(self.ada, "Bo", self.HELLO))
@@ -522,6 +554,34 @@ class ChatTests(Base):
         self.assertEqual(self.engine.chat(cid, ask + [{"role": "assistant", "content": once},
                                                       {"role": "user", "content": "Can I light it?"}]).reply,
                          "No. No. Not while the glass is cracked.")
+
+    def test_she_does_not_send_the_same_message_again(self):
+        cid = self.wren(daily_message_cap=10)
+
+        def send(text):
+            self.clock.advance(timedelta(hours=5))
+            self.script(act("message_user", text=text), act("sleep"))
+            return self.engine.tick(cid, "timer").actions
+
+        def sent():
+            return [m["text"] for m in self.store.outbox(cid) if m["kind"] == "initiated"]
+
+        self.assertEqual(send("Thinking of you today."), ["message_user"])
+        self.assertEqual(send("The gear came from Arlow. Forty-one teeth, not forty-two, so it goes back."),
+                         ["message_user"])
+        # Replies in a conversation used to push her own messages out of what was compared.
+        for n in range(6):
+            self.script(f"Reply number {n}, about nothing much at all.", purpose="chat")
+            self.engine.chat(cid, f"Question number {n}?")
+        self.assertNotIn("message_user", send("Thinking of you today."))                 # the same
+        self.assertNotIn("message_user", send("Thinking of you tonight."))               # one word changed
+        self.assertNotIn("message_user", send("That gear from Arlow came with forty-one teeth, not "
+                                              "forty-two. It goes back."))               # reworded
+        self.assertEqual(len(sent()), 2)
+        # Something new about the same thing still goes.
+        self.assertEqual(send("Tam took the gear back on the morning boat. A week, they say, for the right one."),
+                         ["message_user"])
+        self.assertEqual(len(sent()), 3)
 
     def test_reply_draws_on_card_lore_and_offscreen_life(self):
         cid = self.wren()

@@ -88,9 +88,13 @@ NIGHT_ASK = ("\n\nYou were asleep and something has just woken you: {cause}. Dec
 NIGHT_SERIOUS = ("It is serious enough that {user} should hear of it now: once you have noted it, tell them "
                  "with message_user.")
 PEER_ASK = ("\n\n{other} has been in touch and is waiting to hear back: see 'Between you and {other}' above. "
-            "If you have something to say to them, answer with message_character: a sentence or three in your "
-            "own voice, to what they actually said, not repeating what either of you has said already. If it "
-            "needs no answer, sleep. Nothing else this time.")
+            "Answer them now with message_character: a sentence or three in your own voice, to what they "
+            "actually said, not repeating what either of you has said already. A short answer is still an "
+            "answer. Then sleep. Nothing else this time.")
+# They answered something she said. Whether it goes on from there is up to her.
+PEER_MAY = ("\n\n{other} has answered you: see 'Between you and {other}' above. If there is more to say to "
+            "them, say it with message_character: a sentence or three in your own voice, not repeating what "
+            "either of you has said already. If it needs no answer, sleep. Nothing else this time.")
 NIGHT_MINOR = "It is not worth waking anyone over; you can tell {user} about it when you next talk."
 
 # A story arc is one unfinished thing in her life. Every few days one of them moves a step; after a
@@ -1207,10 +1211,18 @@ class TickEngine:
             return TickResult(None, "idle")          # they are in the middle of talking
         # Who else is in her world, and which of them said something she has not answered.
         others = {n["name"]: n["id"] for n in self.store.neighbours(cid)} if self.peer_cap else {}
-        asked = next((n for n, o in others.items() if (self.store.between(cid, o, 1) or [{}])[-1].get("provenance") == "peer"
-                      and o == payload.get("from")), None) if trigger == "peer" else None
+        asked, owed = None, None
+        if trigger == "peer":
+            for n, o in others.items():
+                last = (self.store.between(cid, o, 1) or [{}])[-1]
+                if o == payload.get("from") and last.get("provenance") == "peer":
+                    asked = n
+                    # Something they began is owed an answer. Their answer to her is not: that
+                    # would have the two of them answering each other without end.
+                    owed = None if last["meta"].get("reply") else o
         if trigger == "peer" and not asked:
             return TickResult(None, "idle")          # already answered, or they can no longer reach each other
+        pressed = False
 
         if self._available(cid, cfg) <= 0:
             if char["status"] != "out_of_budget":
@@ -1290,7 +1302,7 @@ class TickEngine:
                 user=cfg.user_name, quiet=_ago(quiet.total_seconds()),
                 topics=" One of the things you plan to bring up would do." if topics else "")
         if asked:
-            focus, focus_ask = None, PEER_ASK.format(other=asked)
+            focus, focus_ask = None, (PEER_ASK if owed else PEER_MAY).format(other=asked)
         serious = False
         if trigger == "night":
             serious = self.rng.random() < self.night_serious_chance
@@ -1341,6 +1353,14 @@ class TickEngine:
             reason = str(decision.get("reason", ""))[:300]
 
             if action == "sleep":
+                if owed and not pressed and "message_character" in usable and not result.actions:
+                    # Told in the prompt to answer, a small model still sometimes goes back to sleep.
+                    pressed = True
+                    outcome = (f"error: {asked} wrote to you and is waiting. Answer them with message_character "
+                               "before you sleep; a short answer will do")
+                    audit.append({"tool": action, "args": args, "result": outcome})
+                    steps.append(f"- sleep() -> {outcome}")
+                    continue
                 break
 
             tool = usable.get(action) or (None if trigger == "night" or asked else self.tools.get(action))
@@ -1371,7 +1391,7 @@ class TickEngine:
                                       e["content"] for e in char["seed_card"].get("lore", [])),
                                   visit=self.where(cid)["state"], name=char["name"],
                                   heard=bool(spoke) and now - parse(spoke[-1]["ts"]) < timedelta(days=2),
-                                  waking=trigger == "night" or risen, others=others, peer_cap=self.peer_cap,
+                                  waking=trigger == "night" or risen, others=others, peer_cap=self.peer_cap, owed=owed,
                                   about=f"{arc['title']} {arc['stands']}" if moving else "")
                 try:
                     outcome = tool.fn(ctx, args)
