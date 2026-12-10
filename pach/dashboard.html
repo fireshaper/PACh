@@ -59,7 +59,7 @@ h1 { font: 600 28px/1.1 var(--serif); margin: 0 0 4px; }
 .bar i { display: block; height: 100%; background: var(--accent); }
 .bar i.hot { background: var(--warn); }
 
-.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-top: 22px; overflow-x: auto; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-top: 22px; overflow-x: auto; overflow-y: hidden; }
 .tab { border: 0; background: none; padding: 9px 14px; cursor: pointer; color: var(--soft); border-bottom: 2px solid transparent;
   margin-bottom: -1px; white-space: nowrap; }
 .tab.on { color: var(--ink); border-color: var(--accent); font-weight: 600; }
@@ -138,7 +138,36 @@ h2 .mark { margin-left: 8px; color: var(--accent); }
 .tools .hint { margin-top: 0; } .hint.bad { color: var(--bad); }
 .hint code { font: 12px var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
 
+/* chat */
+.main.chatting { padding-bottom: 0; }
+.main.chatting .head .face { width: 44px; height: 44px; font-size: 20px; }
+.main.chatting .head > div { min-width: 0; }
+.main.chatting .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.main.chatting .tabs { margin-top: 12px; }
+#talk { display: flex; flex-direction: column; min-height: calc(100vh - 190px); min-height: calc(100dvh - 190px); }
+#lines { flex: 1; padding-top: 6px; }
+.line { margin: 10px 0; }
+.line .said em { font-style: italic; color: var(--soft); }
+.line.yours .said { font-size: 15px; }
+.line small { display: block; color: var(--faint); font-size: 11px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.line.yours small { text-align: right; }
+.line.wait .said { opacity: .6; }
+.line.note { color: var(--soft); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; text-align: center;
+  max-width: 640px; margin: 14px auto; }
+.writing { color: var(--soft); font-style: italic; }
+.ends { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 24px; }
+.ends .hint { margin: 0 6px 0 0; }
+.compose { position: sticky; bottom: 0; background: var(--bg); padding: 8px 0 14px; }
+.compose .hint { margin: 0 0 6px; }
+.composer { display: flex; gap: 8px; align-items: flex-end; }
+.composer textarea { flex: 1; min-width: 0; resize: none; height: 44px; max-height: 200px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 22px; padding: 10px 16px; outline: none; font-size: 16px; line-height: 1.4; }
+.composer textarea:focus { border-color: var(--accent); }
+.composer .chip { flex: none; height: 44px; padding: 0 18px; font-size: 15px; }
+.composer .chip:disabled { opacity: .45; cursor: default; }
+
 @media (max-width: 760px) {
+  #talk { min-height: calc(100vh - 250px); min-height: calc(100dvh - 250px); }
   .app { display: block; }
   .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 12px;
     display: flex; gap: 6px; overflow-x: auto; align-items: center; }
@@ -367,7 +396,7 @@ function drawHead(c) {
 }
 
 function drawTabs(c) {
-  const tabs = [['feed', 'Feed', c.events.length], ['memories', 'Memories', c.memories.length],
+  const tabs = [['chat', 'Chat', null], ['feed', 'Feed', c.events.length], ['memories', 'Memories', c.memories.length],
     ['mind', `On ${c.name}'s mind`, c.topics.length + c.commitments.length + c.arcs.filter((a) => a.status === 'open').length], ['card', 'Card', null]];
   return el('div', { class: 'tabs' }, tabs.map(([id, label, n]) =>
     el('button', { class: `tab${tab === id ? ' on' : ''}`, onclick: () => { location.hash = `${slug(c.name)}/${id}`; } },
@@ -690,9 +719,168 @@ function drawCard(c) {
   ];
 }
 
+/* ---- chat: a conversation kept by PACh itself ---- */
+let talk = null;         // the conversation on screen: { id, lines, rev, writing, can, earlier, failed, note, editing, posting }
+const drafts = {};       // character id -> what is typed and not sent
+const TALK_MS = 4000;
+const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+
+/** Text with *actions* set in italics. Built as nodes, never as markup. */
+function rich(text) {
+  const out = [];
+  let at = 0;
+  for (const m of text.matchAll(/\*([^*\n]+)\*/g)) {
+    if (m.index > at) out.push(text.slice(at, m.index));
+    out.push(el('em', {}, m[1]));
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+function takeTalk(answer) {
+  talk.rev = answer.rev;
+  talk.writing = answer.writing;
+  if (answer.failed) talk.failed = answer.failed;
+  if (answer.same) return;
+  talk.lines = answer.lines; talk.can = answer.can; talk.earlier = answer.earlier;
+}
+
+async function loadTalk(c, toEnd) {
+  const mine = talk;
+  if (!mine || mine.id !== c.id || mine.posting) return;
+  try {
+    const response = await fetch(`api/characters/${c.id}/chat${mine.rev ? `?rev=${mine.rev}` : ''}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(response.status);
+    const answer = await response.json();
+    if (talk !== mine || mine.posting) return;
+    const before = `${mine.rev}/${mine.writing}`;
+    takeTalk(answer);
+    if (before !== `${mine.rev}/${mine.writing}` || toEnd) { if (!answer.same) mine.note = null; drawLines(toEnd); }
+  } catch { /* the side bar says when PACh is not answering */ }
+}
+
+async function talkPost(c, path, body, typed) {
+  const mine = talk;
+  mine.posting = true;
+  try {
+    const response = await fetch(`api/characters/${c.id}/${path}`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const answer = await response.json();
+    mine.posting = false;
+    if (!response.ok) {
+      mine.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.';
+      if (typed && !mine.box.value) { mine.box.value = typed; drafts[c.id] = typed; }
+      mine.rev = null;
+      return loadTalk(c, true);
+    }
+    mine.note = null;
+    takeTalk(answer);
+  } catch {
+    // The line dropped (a phone gone to sleep). PACh carries on writing; the reply turns up when the page asks again.
+    mine.posting = false;
+    mine.note = 'The connection dropped. If your message arrived, the reply will appear here by itself.';
+    mine.rev = null;
+    return loadTalk(c, true);
+  }
+  if (talk === mine) drawLines(true);
+  refresh();
+}
+
+function say(c) {
+  const text = talk.box.value.trim();
+  if (!text || talk.writing || talk.posting) return;
+  const editing = talk.editing;
+  talk.box.value = ''; drafts[c.id] = ''; grow();
+  talk.editing = false; talk.failed = null; talk.note = null;
+  const spoken = talk.lines.filter((l) => l.who !== 'note');
+  if (editing) {
+    const at = spoken.map((l) => l.who).lastIndexOf('user');
+    spoken[at].text = text;
+    talk.lines = talk.lines.filter((l) => l.id <= spoken[at].id);
+  } else talk.lines.push({ id: Infinity, who: 'user', text, ts: new Date().toISOString(), wait: true });
+  talk.writing = !/^\s*![a-z]/i.test(text);
+  talk.can = { again: false, edit: false };
+  drawLines(true);
+  talkPost(c, editing ? 'chat/edit' : 'chat', { text }, text);
+}
+
+function again(c) {
+  if (talk.writing || talk.posting) return;
+  const last = talk.lines.filter((l) => l.who !== 'note').pop();
+  if (last && last.who === 'self') talk.lines = talk.lines.filter((l) => l.id < last.id);
+  talk.failed = null; talk.note = null; talk.writing = true; talk.can = { again: false, edit: false };
+  drawLines(true);
+  talkPost(c, 'chat/again');
+}
+
+function grow() {
+  const box = talk.box;
+  box.style.height = 'auto';
+  box.style.height = `${Math.min(box.scrollHeight + 2, 200)}px`;
+}
+
+/** The lines and what can be done to the last of them. The box being typed in is left alone. */
+function drawLines(toEnd) {
+  const c = current();
+  if (!talk || !talk.list || !c || c.id !== talk.id) return;
+  const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 140;
+  const out = [];
+  if (talk.earlier > 0) out.push(el('p', { class: 'more' }, `Showing the latest ${num(talk.lines.length)} lines. ${num(talk.earlier)} earlier ones are kept on the record.`));
+  let day = null;
+  for (const l of talk.lines) {
+    if (dayKey(l.ts) !== day) { day = dayKey(l.ts); out.push(el('div', { class: 'day' }, dayName(l.ts))); }
+    if (l.who === 'note') { out.push(el('div', { class: 'line note' }, l.text)); continue; }
+    const hers = l.who === 'self';
+    out.push(el('div', { class: `line ${hers ? 'hers' : 'yours'}${l.wait ? ' wait' : ''}` },
+      el('div', { class: `said ${hers ? 'hers' : 'yours'}` }, rich(l.text)),
+      el('small', { title: new Date(l.ts).toLocaleString() }, clock(l.ts), l.started ? ` · ${c.name} wrote first` : '')));
+  }
+  if (!talk.lines.length && talk.rev) out.push(el('p', { class: 'none' }, `Nothing said here yet. Write to ${c.name} below.`));
+  if (talk.writing) out.push(el('div', { class: 'line hers' }, el('div', { class: 'said hers writing' }, `${c.name} is writing…`)));
+  const last = talk.lines.filter((l) => l.who !== 'note').pop();
+  const quiet = !talk.writing && !talk.posting;
+  const unanswered = quiet && talk.can && talk.can.again && last && last.who === 'user';
+  out.push(el('div', { class: 'ends' },
+    talk.note ? el('span', { class: 'hint bad' }, talk.note) : null,
+    unanswered ? el('span', { class: 'hint bad' }, talk.failed ? `No reply: ${talk.failed}` : 'No reply came.') : null,
+    quiet && talk.can && talk.can.again ? el('button', { class: 'mark', onclick: () => again(c),
+      title: unanswered ? `Ask ${c.name} for the reply again` : `${c.name} writes a different reply in place of this one` },
+      unanswered ? 'Try again' : 'Write it again') : null,
+    quiet && talk.can && talk.can.edit && !talk.editing ? el('button', { class: 'mark',
+      title: `Reword your last message; ${c.name} answers the new wording`,
+      onclick: () => {
+        const mine = talk.lines.filter((l) => l.who === 'user').pop();
+        talk.editing = true; talk.box.value = mine.text; grow(); drawLines(); talk.box.focus();
+      } }, 'Change my last message') : null));
+  talk.list.replaceChildren(...out);
+  talk.banner.replaceChildren(...(talk.editing ? ['Changing your last message. ', el('button', { class: 'mark',
+    onclick: () => { talk.editing = false; talk.box.value = ''; grow(); drawLines(); } }, 'Cancel')] : []));
+  talk.banner.style.display = talk.editing ? '' : 'none';
+  talk.send.disabled = talk.writing || talk.posting;
+  talk.send.textContent = talk.editing ? 'Save' : 'Send';
+  if (toEnd || atEnd) window.scrollTo(0, document.documentElement.scrollHeight);
+}
+
+function drawChat(c) {
+  if (!talk || talk.id !== c.id) talk = { id: c.id, lines: [], rev: null, writing: false, can: null, earlier: 0 };
+  talk.list = el('div', { id: 'lines' }, el('p', { class: 'none' }, 'Loading…'));
+  talk.banner = el('div', { class: 'hint', style: 'display:none' });
+  talk.box = el('textarea', { id: 'say', rows: '1', 'aria-label': `Write to ${c.name}`, placeholder: `Write to ${c.name}`,
+    enterkeyhint: touch ? 'enter' : 'send',
+    oninput: (ev) => { drafts[c.id] = ev.target.value; grow(); },
+    onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !touch && !ev.isComposing) { ev.preventDefault(); say(c); } } },
+    drafts[c.id] || '');
+  talk.send = el('button', { class: 'chip on', onclick: () => { say(c); talk.box.focus(); } }, 'Send');
+  talk.rev = null;
+  setTimeout(() => { grow(); loadTalk(c, true); }, 0);
+  return [el('div', { id: 'talk' }, talk.list, el('div', { class: 'compose' }, talk.banner,
+    el('div', { class: 'composer' }, talk.box, talk.send)))];
+}
+
 function drawBody() {
   const c = current();
-  const parts = { feed: drawFeed, memories: drawMemories, mind: drawMind, card: drawCard }[tab](c);
+  const parts = { chat: drawChat, feed: drawFeed, memories: drawMemories, mind: drawMind, card: drawCard }[tab](c);
   document.getElementById('body').replaceChildren(...parts.flat().filter(Boolean));
 }
 
@@ -702,7 +890,17 @@ function drawMain() {
   document.title = `${c.name} · PACh`;
   const typing = document.activeElement && document.activeElement.id === 'find';
   const main = document.getElementById('main');
-  main.replaceChildren(...drawHead(c), drawTabs(c), drawTools(), el('div', { id: 'body' }));
+  // In a chat the statistics make way for the conversation, and nothing is rebuilt under the box
+  // being typed in: only the heading is brought up to date.
+  const top = [...drawHead(c).slice(0, tab === 'chat' ? 1 : 2), drawTabs(c)];
+  const chatting = tab === 'chat' ? String(c.id) : '';
+  main.classList.toggle('chatting', tab === 'chat');
+  if (chatting && main.dataset.chat === chatting && document.getElementById('talk')) {
+    document.getElementById('top').replaceChildren(...top);
+    return;
+  }
+  main.dataset.chat = chatting;
+  main.replaceChildren(el('div', { id: 'top' }, top), drawTools(), el('div', { id: 'body' }));
   drawBody();
   if (typing) {
     const find = document.getElementById('find');
@@ -714,14 +912,15 @@ function draw() {
   if (!state) return;
   if (!state.characters.length) sel = '+';       // nobody yet: the only page is the one that adds somebody
   drawSide();
-  if (sel === '+') drawAdd(); else drawMain();
+  if (sel === '+') { const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting'); drawAdd(); }
+  else drawMain();
 }
 
 function readHash() {
   const [who, what] = location.hash.replace(/^#/, '').split('/');
   const before = `${sel}/${tab}`;
   sel = who || sel;
-  tab = ['feed', 'memories', 'mind', 'card'].includes(what) ? what : 'feed';
+  tab = ['chat', 'feed', 'memories', 'mind', 'card'].includes(what) ? what : 'feed';
   if (`${sel}/${tab}` !== before) query = '';
 }
 
@@ -750,6 +949,11 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 readHash();
 refresh();
 setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, REFRESH_MS);
+const chatOpen = () => state && tab === 'chat' && sel !== '+' && current();
+setInterval(() => { if (document.visibilityState === 'visible' && chatOpen()) loadTalk(current()); }, TALK_MS);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && chatOpen() && talk) { talk.rev = null; loadTalk(current()); }
+});
 </script>
 </body>
 </html>

@@ -26,6 +26,7 @@ from .engine import TickEngine, _local
 from .models import DemoModel, OpenAICompatBackend
 from .scheduler import Scheduler
 from .store import CharacterConfig, RecordStore
+from .talk import Busy, Talk
 from .tools import default_tools
 
 
@@ -102,6 +103,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
     card_files = {} if card_files is None else card_files      # character id -> their card file
     # Where card files are looked for, uploaded ones first, so a newer upload stands in for an older file.
     card_folders = ([uploads] if uploads else []) + list(card_folders or [])
+    # The chat page's conversations.
+    talk = Talk(store, engine, lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True)) if engine else None
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -204,6 +207,12 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 self._json(200, {"now": store._now(), "characters": people, "user_name": user_name,
                                  "can_upload": bool(uploads),
                                  "cards": [{k: v for k, v in card.items() if k != "path"} for card in waiting]})
+            elif path.startswith("/api/characters/") and path.endswith("/chat"):
+                cid = path.split("/")[3]
+                if not talk or not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                    return self._error(404, "no such character")
+                rev = re.search(r"[?&]rev=([\w.]+)", self.path)
+                self._json(200, talk.view(int(cid), rev.group(1) if rev else None))
             elif path == "/feed":
                 lines = []
                 for c in store.list_characters():
@@ -308,6 +317,35 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             print(f"[{time.strftime('%H:%M')}] dashboard  {name}'s daily limits changed "
                   f"({', '.join(f'{k}={body[k]}' for k in changed) or 'nothing'})", flush=True)
             self._json(200, {"changed": changed})
+
+        def _talk(self, cid: str, what: str) -> None:
+            """The chat page: something said, her last reply asked for again, or the user's last message
+            changed. JSON only, like everything else here that takes text from the request."""
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 100_000:
+                self._discard(length)
+                return self._error(413, "too long")
+            raw = self.rfile.read(length)
+            if not talk or not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                body = json.loads(raw or b"{}")
+            except ValueError:
+                body = None
+            if not isinstance(body, dict) or (what != "again" and not isinstance(body.get("text"), str)):
+                return self._error(400, 'send JSON: {"text": "..."}')
+            try:
+                if what == "again":
+                    answer = talk.again(int(cid))
+                else:
+                    answer = (talk.send if what == "send" else talk.edit)(int(cid), body["text"])
+            except Busy:
+                return self._error(409, "a reply is already being written")
+            except ValueError as e:
+                return self._error(400, str(e))
+            self._json(200, answer)
 
         def _add_card(self) -> None:
             """The dashboard's Add: import one of the card files that are waiting. The request names the
@@ -459,6 +497,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._edit_card(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "limits":
                 return self._limits(parts[3])
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "chat":
+                return self._talk(parts[3], "send")
+            if (len(parts) == 6 and parts[:3] == ["", "api", "characters"] and parts[4] == "chat"
+                    and parts[5] in ("again", "edit")):
+                return self._talk(parts[3], parts[5])
             if path.startswith("/api/characters/") and path.endswith("/refresh-lore"):
                 return self._refresh_lore(path.split("/")[3])
             if path not in ("/v1/chat/completions", "/chat/completions"):

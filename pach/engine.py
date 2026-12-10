@@ -494,8 +494,13 @@ class TickEngine:
                     character_id, self.clock.now() + timedelta(minutes=cfg.heartbeat_minutes))
                 return TickResult(tick_id, "error", error=str(e))
 
-    def chat(self, character_id: int, messages: str | list[dict]) -> TickResult:
-        """Reply to the user. `messages` is the conversation so far, ending with their message."""
+    def chat(self, character_id: int, messages: str | list[dict], replace: bool | None = None) -> TickResult:
+        """Reply to the user. `messages` is the conversation so far, ending with their message.
+
+        `replace` is for a caller that keeps the transcript itself and so knows what this request is:
+        True when the reply takes the place of the last one (written again, or the user changed their
+        message), False when it is a new exchange. Left out, it is worked out from the record, which is
+        all that can be done for a chat client that only ever sends its transcript."""
         if isinstance(messages, str):
             messages = [{"role": "user", "content": messages}]
         # Commands never reach the model, so they neither wait for a running wake-up nor interrupt it.
@@ -512,7 +517,7 @@ class TickEngine:
         with self._locks[character_id]:
             self._chat_waiting[character_id] -= 1
             try:
-                return self._chat(character_id, messages)
+                return self._chat(character_id, messages, replace)
             except ModelError as e:
                 tick_id = self.store.close_open_tick(character_id, "error", {"error": str(e)})
                 return TickResult(tick_id, "error", error=str(e))
@@ -576,7 +581,7 @@ class TickEngine:
         return reply.text, reply.tokens
 
     # -- chat ------------------------------------------------------------
-    def _chat(self, cid: int, messages: list[dict]) -> TickResult:
+    def _chat(self, cid: int, messages: list[dict], replace: bool | None = None) -> TickResult:
         char = self.store.get_character(cid)
         cfg: CharacterConfig = char["config"]
         # The client owns the transcript; identity comes from our record, so its system prompt is dropped.
@@ -605,7 +610,15 @@ class TickEngine:
         regen = bool(last_user and last_user["text"] == f"{cfg.user_name}: {said}"
                      and last_user["meta"].get("n") == len(history)
                      and chats[-1]["provenance"] == "self")
-        if not regen:
+        unanswered = False
+        if replace is not None:
+            regen = bool(replace and last_user and chats[-1]["provenance"] == "self")
+            # Their last message is on record with no reply: the model could not be reached. Asking
+            # again, or changing the message first, is still that one message.
+            unanswered = bool(replace and chats and chats[-1]["provenance"] == "user")
+            if (regen or unanswered) and last_user["text"] != f"{cfg.user_name}: {said}":
+                self.store.update_event_text(last_user["id"], f"{cfg.user_name}: {said}")
+        if not regen and not unanswered:
             self.store.add_message(cid, "in", "chat", said, read=True)
             self.store.add_event(cid, "chat", f"{cfg.user_name}: {said}", tick_id, importance=0.5,
                                  provenance="user", meta={"n": len(history)})

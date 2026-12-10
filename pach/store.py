@@ -153,6 +153,15 @@ CREATE TABLE IF NOT EXISTS presence (
     due_at TEXT,                        -- coming: when they said they would arrive, if they said
     ts TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS lines (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    who TEXT NOT NULL,                  -- user | self | note (PACh's own answer to a command, or a notice)
+    text TEXT NOT NULL,
+    message_id INTEGER,                 -- the message she started on her own, when the line is one
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lines_char ON lines(character_id, id);
 CREATE TABLE IF NOT EXISTS ticks (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
@@ -585,6 +594,30 @@ class RecordStore:
 
     def outbox(self, cid: int) -> list[dict]:
         return self._all("SELECT * FROM messages WHERE character_id=? AND direction='out' ORDER BY id", (cid,))
+
+    # -- the chat page's transcript ----------------------------------------
+    # A chat client such as SillyTavern keeps its own transcript and sends all of it each time. The
+    # chat page on the dashboard has none of its own: these lines are it.
+    def add_line(self, cid: int, who: str, text: str, message_id: int | None = None, ts: str | None = None) -> int:
+        return self._exec("INSERT INTO lines(character_id, who, text, message_id, ts) VALUES (?,?,?,?,?)",
+                          (cid, who, text, message_id, ts or self._now()))
+
+    def lines(self, cid: int, limit: int = 400) -> list[dict]:
+        """The latest lines of the chat page's transcript, oldest first."""
+        return self._all("SELECT * FROM lines WHERE character_id=? ORDER BY id DESC LIMIT ?", (cid, limit))[::-1]
+
+    def line_count(self, cid: int) -> int:
+        return self._one("SELECT COUNT(*) AS n FROM lines WHERE character_id=?", (cid,))["n"]
+
+    def update_line(self, line_id: int, text: str) -> None:
+        self._exec("UPDATE lines SET text=?, ts=? WHERE id=?", (text, self._now(), line_id))
+
+    def started_not_shown(self, cid: int, since: str) -> list[dict]:
+        """Messages she started after `since` that are not in the chat page's transcript yet."""
+        return self._all(
+            "SELECT id, text, ts FROM messages WHERE character_id=? AND direction='out' AND kind='initiated'"
+            " AND ts > ? AND id NOT IN (SELECT message_id FROM lines WHERE character_id=? AND message_id IS NOT NULL)"
+            " ORDER BY id", (cid, since, cid))
 
     # -- wakeups ---------------------------------------------------------
     def add_wakeup(self, cid: int, due_at: datetime, trigger: str, payload: dict | None = None) -> int:

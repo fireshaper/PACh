@@ -1849,3 +1849,156 @@ class StoryTests(Base):
         arc = self.store.arcs(cid)[0]
         self.assertEqual(arc["beats"], 0)
         self.assertEqual(arc["next_at"], (self.clock.now() + timedelta(hours=6)).isoformat(timespec="seconds"))
+
+
+class TalkTests(Base):
+    """The chat page: PACh keeps the transcript, so a reply written again or a changed message is
+    known for what it is and never guessed at."""
+
+    def setUp(self):
+        super().setUp()
+        from pach.talk import Talk
+        self.cid = self.store.create_character("Ada", {"name": "Ada", "description": "Ada keeps bees."},
+                                               CharacterConfig(user_name="Rory"))
+        self.talk = Talk(self.store, self.engine)
+
+    def said(self):
+        return [e["text"] for e in self.store.events_of_types(self.cid, ("chat",), 20)]
+
+    def shown(self, view=None):
+        return [(l["who"], l["text"]) for l in (view or self.talk.view(self.cid))["lines"]]
+
+    def test_a_message_is_answered_and_both_are_kept(self):
+        self.assertEqual(self.talk.view(self.cid)["lines"], [])
+        self.script("The hives are quiet today.", purpose="chat")
+        view = self.talk.send(self.cid, "  How are the bees?  ")
+        self.assertEqual(self.shown(view), [("user", "How are the bees?"), ("self", "The hives are quiet today.")])
+        self.assertEqual(view["can"], {"again": True, "edit": True})
+        self.assertFalse(view["writing"])
+        self.assertEqual(self.said(), ["Rory: How are the bees?", "Ada: The hives are quiet today."])
+        # Asked again with what it already has, the page is told nothing changed.
+        self.assertEqual(self.talk.view(self.cid, view["rev"]), {"rev": view["rev"], "writing": False, "same": True})
+        # The same words said twice are two messages, not a reply asked for again.
+        self.script("Still quiet.", purpose="chat")
+        self.talk.send(self.cid, "How are the bees?")
+        self.assertEqual(len(self.said()), 4)
+        for bad in ("", "   ", "x" * 8001):
+            with self.assertRaises(ValueError):
+                self.talk.send(self.cid, bad)
+
+    def test_a_reply_written_again_takes_the_place_of_the_last(self):
+        self.script("The hives are quiet today.", "Two swarmed this morning; I have been up a ladder.", purpose="chat")
+        first = self.talk.send(self.cid, "How are the bees?")
+        again = self.talk.again(self.cid)
+        self.assertEqual(self.shown(again), [("user", "How are the bees?"),
+                                             ("self", "Two swarmed this morning; I have been up a ladder.")])
+        self.assertEqual([l["id"] for l in again["lines"]], [l["id"] for l in first["lines"]])
+        self.assertEqual(self.said(), ["Rory: How are the bees?", "Ada: Two swarmed this morning; I have been up a ladder."])
+
+    def test_the_last_message_can_be_changed(self):
+        self.script("The hives are quiet today.", "The goats? I keep no goats.", purpose="chat")
+        self.talk.send(self.cid, "How are the bees?")
+        view = self.talk.edit(self.cid, "How are the goats?")
+        self.assertEqual(self.shown(view), [("user", "How are the goats?"), ("self", "The goats? I keep no goats.")])
+        self.assertEqual(self.said(), ["Rory: How are the goats?", "Ada: The goats? I keep no goats."])
+        self.assertIn("How are the goats?", self.model.calls[-1][2])
+        self.assertNotIn("How are the bees?", self.model.calls[-1][2])
+        with self.assertRaises(ValueError):
+            self.talk.edit(self.cid, "!forget goats")
+
+    def test_a_reply_that_never_came_can_be_asked_for_again(self):
+        from pach.models import ModelError
+        working = self.model.chat
+
+        def down(*a, **k):
+            raise ModelError("ConnectionRefusedError: [Errno 111] Connection refused")
+        self.model.chat = down
+        view = self.talk.send(self.cid, "How are the bees?")
+        self.assertIn("Errno 111", view["failed"])
+        self.assertEqual(self.shown(view), [("user", "How are the bees?")])
+        self.assertEqual(view["can"], {"again": True, "edit": True})
+        self.assertFalse(view["writing"])
+        self.model.chat = working
+        self.script("Quiet today.", purpose="chat")
+        self.assertEqual(self.shown(self.talk.again(self.cid)), [("user", "How are the bees?"), ("self", "Quiet today.")])
+        self.assertEqual(self.said(), ["Rory: How are the bees?", "Ada: Quiet today."])     # on record once
+
+    def test_commands_are_answered_by_pach_and_never_shown_to_her(self):
+        view = self.talk.send(self.cid, "!remember Rory is allergic to bee stings")
+        self.assertEqual(self.shown(view), [("user", "!remember Rory is allergic to bee stings"),
+                                            ("note", "Ada will remember that.")])
+        self.assertEqual(view["can"], {"again": False, "edit": False})
+        self.assertEqual(self.model.calls, [])
+        self.script("Quiet today.", purpose="chat")
+        self.talk.send(self.cid, "How are the bees?")
+        self.assertNotIn("!remember", self.model.calls[-1][2])
+        self.assertNotIn("will remember that", self.model.calls[-1][2])
+
+    def test_a_message_she_started_turns_up_in_the_conversation(self):
+        self.script("Quiet today.", purpose="chat")
+        self.talk.send(self.cid, "How are the bees?")
+        self.clock.advance(timedelta(hours=5))
+        self.store.add_message(self.cid, "out", "initiated", "A swarm has settled in your pear tree. Come and look.")
+        view = self.talk.view(self.cid)
+        self.assertEqual(self.shown(view)[-1], ("self", "A swarm has settled in your pear tree. Come and look."))
+        self.assertTrue(view["lines"][-1]["started"])
+        self.assertEqual(view["can"], {"again": False, "edit": False})      # nothing of the user's to write again
+        self.assertEqual(len(self.talk.view(self.cid)["lines"]), 3)          # shown once
+        self.script("Bring the skep.", purpose="chat")
+        self.talk.send(self.cid, "On my way.")
+        self.assertIn("pear tree", json.dumps(self.model.calls[-1][1:]))     # she knows what is being answered
+
+    def test_a_first_meeting_opens_with_the_cards_greeting(self):
+        card = {"name": "Bo", "description": "Bo.", "first_mes": "*Bo looks up from the forge.* You are early."}
+        bo = self.store.create_character("Bo", card, CharacterConfig(user_name="Rory"))
+        self.assertEqual(self.shown(self.talk.view(bo)), [("self", "*Bo looks up from the forge.* You are early.")])
+        self.assertEqual(len(self.talk.view(bo)["lines"]), 1)
+        # Someone she has already talked to elsewhere is not greeted as a stranger, and old messages do not flood in.
+        eve = self.store.create_character("Eve", {**card, "name": "Eve"}, CharacterConfig(user_name="Rory"))
+        self.engine.chat(eve, "Hello Eve.")
+        self.store.add_message(eve, "out", "initiated", "Are you coming by this week?")
+        self.clock.advance(timedelta(days=3))
+        self.store.add_message(eve, "out", "initiated", "The kiln is lit, if you want to see it.")
+        self.assertEqual(self.shown(self.talk.view(eve)), [("self", "The kiln is lit, if you want to see it.")])
+
+    def test_the_budget_running_out_is_said_plainly(self):
+        self.store.charge(self.cid, "chat", 200_000, "chat", None)
+        view = self.talk.send(self.cid, "Hello?")
+        self.assertEqual(view["lines"][-1]["who"], "note")
+        self.assertIn("used today's chat budget", view["lines"][-1]["text"])
+        self.assertNotIn("failed", view)
+
+    def test_the_page_talks_to_it_over_http(self):
+        server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/characters/"
+
+        def call(path, body=None, kind="application/json"):
+            request = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                                             method="GET" if body is None else "POST",
+                                             headers={"Content-Type": kind} if body is not None else {})
+            try:
+                with urllib.request.urlopen(request, timeout=10) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.load(e)
+        try:
+            self.assertEqual(call(f"{self.cid}/chat")[1]["lines"], [])
+            self.script("Quiet today.", "Busy today.", "No goats here.", purpose="chat")
+            status, view = call(f"{self.cid}/chat", {"text": "How are the bees?"})
+            self.assertEqual((status, self.shown(view)), (200, [("user", "How are the bees?"), ("self", "Quiet today.")]))
+            self.assertTrue(call(f"{self.cid}/chat?rev={view['rev']}")[1]["same"])
+            self.assertEqual(self.shown(call(f"{self.cid}/chat/again", {})[1])[-1], ("self", "Busy today."))
+            self.assertEqual(self.shown(call(f"{self.cid}/chat/edit", {"text": "And the goats?"})[1]),
+                             [("user", "And the goats?"), ("self", "No goats here.")])
+            self.assertEqual(self.shown(call(f"{self.cid}/chat?rev=stale")[1])[-1], ("self", "No goats here."))
+            self.assertEqual(call(f"{self.cid}/chat", {"text": "Hi"}, "text/plain")[0], 415)
+            self.assertEqual(call(f"{self.cid}/chat", {"words": "Hi"})[0], 400)
+            self.assertEqual(call(f"{self.cid}/chat", {"text": "  "})[0], 400)
+            self.assertEqual(call("999/chat", {"text": "Hi"})[0], 404)
+            self.assertEqual(call("999/chat")[0], 404)
+            self.talk = None
+        finally:
+            server.shutdown()
+            server.server_close()
