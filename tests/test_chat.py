@@ -983,8 +983,10 @@ class ChatTests(Base):
             base = f"http://127.0.0.1:{server.server_address[1]}"
             with urllib.request.urlopen(base + "/") as resp:
                 self.assertIn("text/html", resp.headers["Content-Type"])
+                self.assertEqual(resp.headers["Cache-Control"], "no-store")     # a browser keeps no copy
                 self.assertIn("api/state", resp.read().decode())
             with urllib.request.urlopen(base + "/api/state") as resp:
+                self.assertEqual(resp.headers["Cache-Control"], "no-store")
                 state = json.load(resp)
         finally:
             server.shutdown()

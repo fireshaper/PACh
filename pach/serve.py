@@ -113,6 +113,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            # Nothing here is worth a browser keeping: the page changes with every update of PACh
+            # and the rest is live. Without this a phone goes on showing last week's dashboard.
+            self.send_header("Cache-Control", "no-store")
             try:
                 self.end_headers()
                 self.wfile.write(body)
