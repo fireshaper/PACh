@@ -45,7 +45,12 @@ button, input, textarea { font: inherit; color: inherit; }
 
 /* one character */
 .main { padding: 26px 32px 80px; max-width: 980px; width: 100%; }
-.head { display: flex; gap: 16px; align-items: center; }
+/* The name and the tabs stay in view while the page under them scrolls. #top makes no box of its
+   own, so the two stick within the whole page and not within their wrapper. */
+#top { display: contents; }
+.head { display: flex; gap: 16px; align-items: center; position: sticky; top: 0; z-index: 3; background: var(--bg);
+  margin-top: -12px; padding: 12px 0 8px; }
+.head > div { min-width: 0; }
 .head .face { width: 60px; height: 60px; font-size: 26px; }
 .head .pause { margin-left: auto; flex: none; }
 h1 { font: 600 28px/1.1 var(--serif); margin: 0 0 4px; }
@@ -59,7 +64,8 @@ h1 { font: 600 28px/1.1 var(--serif); margin: 0 0 4px; }
 .bar i { display: block; height: 100%; background: var(--accent); }
 .bar i.hot { background: var(--warn); }
 
-.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-top: 22px; overflow-x: auto; overflow-y: hidden; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-top: 22px; overflow-x: auto; overflow-y: hidden;
+  position: sticky; top: var(--head-h, 76px); z-index: 3; background: var(--bg); }
 .tab { border: 0; background: none; padding: 9px 14px; cursor: pointer; color: var(--soft); border-bottom: 2px solid transparent;
   margin-bottom: -1px; white-space: nowrap; }
 .tab.on { color: var(--ink); border-color: var(--accent); font-weight: 600; }
@@ -175,6 +181,9 @@ h2 .mark { margin-left: 8px; color: var(--accent); }
   .who { width: auto; flex: none; padding: 6px 12px 6px 6px; }
   .who small { display: none; }
   .main { padding: 18px 16px 60px; }
+  .head { gap: 12px; }
+  .head .face { width: 44px; height: 44px; font-size: 20px; }
+  .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ev { grid-template-columns: 38px minmax(0, 1fr); gap: 8px; }
   h1 { font-size: 24px; }
 }
@@ -884,6 +893,12 @@ function drawBody() {
   document.getElementById('body').replaceChildren(...parts.flat().filter(Boolean));
 }
 
+/** The tabs stick just under the heading, however many lines the heading takes. */
+function fitHead() {
+  const head = document.querySelector('.head');
+  if (head) document.documentElement.style.setProperty('--head-h', `${head.offsetHeight - 1}px`);
+}
+
 function drawMain() {
   const c = current();
   document.documentElement.style.setProperty('--hue', hue(c.name));
@@ -897,10 +912,11 @@ function drawMain() {
   main.classList.toggle('chatting', tab === 'chat');
   if (chatting && main.dataset.chat === chatting && document.getElementById('talk')) {
     document.getElementById('top').replaceChildren(...top);
-    return;
+    return fitHead();
   }
   main.dataset.chat = chatting;
   main.replaceChildren(el('div', { id: 'top' }, top), drawTools(), el('div', { id: 'body' }));
+  fitHead();
   drawBody();
   if (typing) {
     const find = document.getElementById('find');
@@ -944,6 +960,7 @@ async function refresh() {
   if (state) drawSide();     // keeps "x min ago" moving
 }
 
+window.addEventListener('resize', fitHead);
 window.addEventListener('hashchange', () => { readHash(); draw(); window.scrollTo(0, 0); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
 readHash();
