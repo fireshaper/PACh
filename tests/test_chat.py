@@ -479,6 +479,36 @@ class CardEditTests(Base):
         self.assertEqual(line["text"], "The card's description, scenario changed (read again from ada.json).")
         self.assertEqual(line["meta"]["before"]["description"], "Ada keeps bees.")
 
+    def test_the_dashboard_changes_the_daily_limits(self):
+        server = make_server(self.store, self.engine, port=0, card_files=self.files)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        save = lambda body, kind="application/json": self.post(server, f"{self.cid}/limits", json.dumps(body).encode(), kind)
+        try:
+            self.assertEqual(save({"daily_tokens_chat": 50_000, "daily_message_cap": 0}),
+                             (200, {"changed": ["daily_tokens_chat", "daily_message_cap"]}))
+            cfg = self.store.get_character(self.cid)["config"]
+            self.assertEqual((cfg.daily_tokens_chat, cfg.daily_tokens_auto, cfg.daily_message_cap, cfg.user_name),
+                             (50_000, 200_000, 0, "Rory"))
+            self.assertEqual(self.store.overview(self.cid)["budget"]["chat"]["cap"], 50_000)
+            self.assertEqual(self.store.events_of_types(self.cid, ("observation",), 1)[0]["text"],
+                             "Daily limits changed on the dashboard: chat tokens a day 200,000 to 50,000; "
+                             "messages started a day 5 to 0.")
+            self.assertEqual(save({"daily_tokens_chat": 50_000})[1], {"changed": []})
+            for bad in ({"daily_tokens_chat": 100}, {"daily_tokens_auto": "lots"}, {"daily_message_cap": 51},
+                        {"daily_tokens_chat": True}, {"max_steps": 50}, {"user_name": "Eve"}, {}):
+                self.assertEqual(save(bad)[0], 400, bad)
+            self.assertEqual(save({"daily_message_cap": 2}, "text/plain")[0], 415)
+            self.assertEqual(self.post(server, "999/limits", b'{"daily_message_cap": 2}', "application/json")[0], 404)
+            # The new limit is the one that stops her.
+            self.store.charge(self.cid, "chat", 50_000, "chat", None)
+            self.assertEqual(self.engine.chat(self.cid, "Hello?").outcome, "out_of_budget")
+            save({"daily_tokens_chat": 90_000})
+            self.script("Morning.", purpose="chat")
+            self.assertEqual(self.engine.chat(self.cid, "Hello?").reply, "Morning.")
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_the_dashboard_reads_the_card_again_or_saves_an_edit(self):
         other = self.store.create_character("Bo", {"name": "Bo", "description": "Bo."})
         server = make_server(self.store, self.engine, port=0, card_files=self.files)

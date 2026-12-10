@@ -270,6 +270,23 @@ class RecordStore:
         self._exec("UPDATE characters SET seed_card=? WHERE id=?", (json.dumps(card), cid))
         return before
 
+    LIMITS = {"daily_tokens_chat": "chat tokens a day", "daily_tokens_auto": "own-time tokens a day",
+              "daily_message_cap": "messages started a day"}
+
+    def set_limits(self, cid: int, values: dict) -> list[str]:
+        """Change a character's daily limits. Returns the names of those that changed; the feed says what to what."""
+        cfg = self.get_character(cid)["config"]
+        changed = [k for k, v in values.items() if k in self.LIMITS and getattr(cfg, k) != v]
+        if changed:
+            was = {k: getattr(cfg, k) for k in changed}
+            for k in changed:
+                setattr(cfg, k, values[k])
+            self._exec("UPDATE characters SET config=? WHERE id=?", (cfg.to_json(), cid))
+            self.add_event(cid, "observation", "Daily limits changed on the dashboard: " + "; ".join(
+                f"{self.LIMITS[k]} {was[k]:,} to {values[k]:,}" for k in changed) + ".",
+                importance=0.2, provenance="system", meta={"before": was})
+        return changed
+
     def change_card(self, cid: int, fields: dict, how: str) -> list[str]:
         """Rewrite parts of the card: its text fields, its lore. Returns the names of those that changed.
 

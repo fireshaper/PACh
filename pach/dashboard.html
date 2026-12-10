@@ -565,6 +565,53 @@ async function saveCard(c) {
   drawBody();
 }
 
+const LIMITS = [['daily_tokens_chat', 'chat', 'Chat', 'tokens a day for replies to you'],
+  ['daily_tokens_auto', 'auto', 'Own time', 'tokens a day for wake-ups, notes and thinking things over'],
+  ['daily_message_cap', 'messages', 'Messages started', 'a day, written to you without being asked']];
+
+async function saveLimits(c) {
+  const mine = editing, body = {};
+  for (const [key, pool, title] of LIMITS) {
+    const typed = String(mine.values[key]).replace(/[,\s]/g, '');
+    if (!/^\d+$/.test(typed)) { mine.note = `${title}: a whole number, please.`; return drawBody(); }
+    if (Number(typed) !== c.budget[pool].cap) body[key] = Number(typed);
+  }
+  if (Object.keys(body).length) {
+    try {
+      const response = await fetch(`api/characters/${c.id}/limits`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!response.ok) { mine.note = (await response.json()).error.message; return drawBody(); }
+    } catch { mine.note = 'PACh did not answer. Nothing was saved.'; return drawBody(); }
+  }
+  editing = null;
+  await refresh();
+  drawBody();
+}
+
+/** The daily limits: what they are and what has been used, or the boxes they are being changed in. */
+function limits(c) {
+  if (editing && editing.id === c.id && editing.key === 'limits') {
+    return [el('h2', {}, 'Daily limits'),
+      rows(LIMITS.map(([key, pool, title, what]) => el('div', { class: 'row cardfile' },
+        el('div', {}, el('b', {}, title), el('small', {}, what)),
+        el('input', { class: 'find calls', inputmode: 'numeric', 'aria-label': `${title}, ${what}`, value: editing.values[key],
+          oninput: (ev) => { editing.values[key] = ev.target.value; } })))),
+      el('div', { class: 'tools' },
+        el('button', { class: 'chip on', onclick: () => saveLimits(c) }, 'Save'),
+        el('button', { class: 'chip', onclick: () => { editing = null; refresh().then(drawBody); } }, 'Cancel'),
+        el('span', { class: editing.note ? 'hint bad' : 'hint' },
+          editing.note || 'Takes effect at once. What has been used today still counts.'))];
+  }
+  const b = c.budget;
+  return [el('h2', {}, 'Daily limits', el('button', { class: 'mark', onclick: () => {
+      editing = { id: c.id, key: 'limits', values: Object.fromEntries(LIMITS.map(([key, pool]) => [key, String(b[pool].cap)])) };
+      drawBody(); } }, 'Edit')),
+    rows(LIMITS.map(([key, pool, title, what]) => el('div', { class: 'row' },
+      el('b', {}, `${title}: ${num(b[pool].cap)}`), ` ${what}`,
+      el('small', {}, `${num(b[pool].spent)} used today`)))),
+    el('p', { class: 'hint' }, `When a token limit is reached ${c.name} stops until the reset at midnight UTC: no replies once chat is used up, no wake-ups once own time is. The two are kept apart so a long conversation cannot use up their own life. With your own model server the limits cost nothing; they are a brake on a loop.`)];
+}
+
 /** One part of the card: its text and an Edit button, or the box it is being rewritten in. */
 function field(c, key, title) {
   if (editing && editing.id === c.id && editing.key === key) {
@@ -632,6 +679,7 @@ function drawCard(c) {
     rows(c.card.lore.map((e) => el('div', { class: 'row' }, e.content,
       e.keys.length ? el('small', {}, `Comes up with: ${e.keys.join(', ')}`) : el('small', {}, 'Always in view'))), 'The card has no lorebook.'),
     el('p', { class: 'hint' }, `The card is who ${c.name} is. Press Edit on a part to rewrite it here, or change the card file and read it again. Memories and history are kept either way. Things already worked out from the old card (the ordinary day, the threads going on in ${c.name}'s life) are not worked out again.`),
+    ...limits(c),
     el('h2', {}, `Remove ${c.name}`),
     el('div', { class: 'tools' },
       el('button', { class: 'chip danger', onclick: () => removeCharacter(c) }, `Remove ${c.name} for good…`),

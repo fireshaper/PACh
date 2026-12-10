@@ -36,6 +36,10 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
     return store.replace_lore(cid, lore), len(lore)
 
 
+# What the dashboard may set a daily limit to. The token pools must leave room for a reply and
+# for the slice held back for reflection; 0 messages means she never writes first.
+LIMIT_BOUNDS = {"daily_tokens_chat": (5_000, 1_000_000_000), "daily_tokens_auto": (5_000, 1_000_000_000),
+                "daily_message_cap": (0, 50)}
 EDITABLE = ("description", "personality", "scenario", "mes_example", "world")     # what the dashboard may rewrite
 
 
@@ -279,6 +283,29 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                   f"(changed: {', '.join(changed) or 'nothing'})", flush=True)
             self._json(200, {"changed": changed})
 
+        def _limits(self, cid: str) -> None:
+            """The dashboard's Save on the daily limits: whole numbers, within bounds, as JSON."""
+            raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 10_000))
+            if not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                return self._error(400, "body must be JSON")
+            if not isinstance(body, dict) or not body or any(k not in LIMIT_BOUNDS for k in body):
+                return self._error(400, f"give one or more of: {', '.join(LIMIT_BOUNDS)}")
+            for k, v in body.items():
+                low, high = LIMIT_BOUNDS[k]
+                if isinstance(v, bool) or not isinstance(v, int) or not low <= v <= high:
+                    return self._error(400, f"{store.LIMITS[k]} must be a whole number from {low:,} to {high:,}")
+            changed = store.set_limits(int(cid), body)
+            name = store.get_character(int(cid))["name"]
+            print(f"[{time.strftime('%H:%M')}] dashboard  {name}'s daily limits changed "
+                  f"({', '.join(f'{k}={body[k]}' for k in changed) or 'nothing'})", flush=True)
+            self._json(200, {"changed": changed})
+
         def _add_card(self) -> None:
             """The dashboard's Add: import one of the card files that are waiting. The request names the
             file, which must be one of those found on this machine, and what the character calls the user."""
@@ -427,6 +454,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._reimport(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "card":
                 return self._edit_card(parts[3])
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "limits":
+                return self._limits(parts[3])
             if path.startswith("/api/characters/") and path.endswith("/refresh-lore"):
                 return self._refresh_lore(path.split("/")[3])
             if path not in ("/v1/chat/completions", "/chat/completions"):
