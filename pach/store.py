@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS lines (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
     who TEXT NOT NULL,                  -- user | self | note (PACh's own answer to a command, or a notice)
+                                        -- | open (never shown: when the page was first opened for her)
     text TEXT NOT NULL,
     message_id INTEGER,                 -- the message she started on her own, when the line is one
     ts TEXT NOT NULL
@@ -604,10 +605,15 @@ class RecordStore:
 
     def lines(self, cid: int, limit: int = 400) -> list[dict]:
         """The latest lines of the chat page's transcript, oldest first."""
-        return self._all("SELECT * FROM lines WHERE character_id=? ORDER BY id DESC LIMIT ?", (cid, limit))[::-1]
+        return self._all("SELECT * FROM lines WHERE character_id=? AND who != 'open' ORDER BY id DESC LIMIT ?",
+                         (cid, limit))[::-1]
 
     def line_count(self, cid: int) -> int:
-        return self._one("SELECT COUNT(*) AS n FROM lines WHERE character_id=?", (cid,))["n"]
+        return self._one("SELECT COUNT(*) AS n FROM lines WHERE character_id=? AND who != 'open'", (cid,))["n"]
+
+    def chat_opened(self, cid: int) -> str | None:
+        """When the chat page was first opened for this character, if it has been."""
+        return self._one("SELECT MIN(ts) AS ts FROM lines WHERE character_id=? AND who='open'", (cid,))["ts"]
 
     def update_line(self, line_id: int, text: str) -> None:
         self._exec("UPDATE lines SET text=?, ts=? WHERE id=?", (text, self._now(), line_id))

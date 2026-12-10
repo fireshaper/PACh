@@ -1953,13 +1953,38 @@ class TalkTests(Base):
         bo = self.store.create_character("Bo", card, CharacterConfig(user_name="Rory"))
         self.assertEqual(self.shown(self.talk.view(bo)), [("self", "*Bo looks up from the forge.* You are early.")])
         self.assertEqual(len(self.talk.view(bo)["lines"]), 1)
-        # Someone she has already talked to elsewhere is not greeted as a stranger, and old messages do not flood in.
-        eve = self.store.create_character("Eve", {**card, "name": "Eve"}, CharacterConfig(user_name="Rory"))
-        self.engine.chat(eve, "Hello Eve.")
+
+    def test_someone_she_already_knows_finds_the_last_of_what_was_said(self):
+        # Talked to in SillyTavern before the page existed: no greeting, the end of that conversation,
+        # and only what she wrote on her own in the last day.
+        card = {"name": "Eve", "description": "Eve.", "first_mes": "*Eve looks up.* You are early."}
+        eve = self.store.create_character("Eve", card, CharacterConfig(user_name="Rory"))
+        asked = []
+        for n in range(1, 6):
+            self.clock.advance(timedelta(minutes=5))
+            self.script(f"Answer number {n}, said at some length.", purpose="chat")
+            asked += [{"role": "user", "content": f"Question number {n}, asked at some length?"}]
+            self.engine.chat(eve, asked)
+            asked += [{"role": "assistant", "content": f"Answer number {n}, said at some length."}]
+        self.clock.advance(timedelta(hours=1))
         self.store.add_message(eve, "out", "initiated", "Are you coming by this week?")
         self.clock.advance(timedelta(days=3))
         self.store.add_message(eve, "out", "initiated", "The kiln is lit, if you want to see it.")
-        self.assertEqual(self.shown(self.talk.view(eve)), [("self", "The kiln is lit, if you want to see it.")])
+        view = self.talk.view(eve)
+        self.assertEqual(self.shown(view), [
+            ("user", "Question number 3, asked at some length?"), ("self", "Answer number 3, said at some length."),
+            ("user", "Question number 4, asked at some length?"), ("self", "Answer number 4, said at some length."),
+            ("user", "Question number 5, asked at some length?"), ("self", "Answer number 5, said at some length."),
+            ("self", "The kiln is lit, if you want to see it.")])
+        self.assertLess(view["lines"][0]["ts"], view["lines"][-1]["ts"])        # each keeps the time it was said
+        self.assertEqual(len(self.talk.view(eve)["lines"]), 7)                   # brought over once
+        self.clock.advance(timedelta(days=2))
+        self.assertEqual(len(self.talk.view(eve)["lines"]), 7)                   # and the older message never follows
+        before = len(self.store.events_of_types(eve, ("chat",), 50))
+        self.script("Then come and see it.", purpose="chat")
+        self.talk.send(eve, "On my way.")
+        self.assertEqual(len(self.store.events_of_types(eve, ("chat",), 50)), before + 2)
+        self.assertIn("Answer number 5", json.dumps(self.model.calls[-1][1:]))
 
     def test_the_budget_running_out_is_said_plainly(self):
         self.store.charge(self.cid, "chat", 200_000, "chat", None)

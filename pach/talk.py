@@ -12,12 +12,13 @@ import threading
 import time
 from datetime import timedelta
 
-from .clock import iso
+from .clock import iso, parse
 from .engine import TickEngine
 from .store import RecordStore
 
 MAX_TEXT = 8_000          # characters in one message from the page
 HISTORY = 80              # spoken lines handed to the engine; it keeps what fits and is current
+CARRIED = 6               # lines of an earlier conversation, held elsewhere, that a new transcript opens with
 _COMMAND = re.compile(r"\s*![a-z]+\b", re.I)
 
 
@@ -44,17 +45,39 @@ class Talk:
         first time, and any message she started on her own."""
         with self._lock:
             char = self.store.get_character(cid)
-            first = self.store.lines(cid, 1) if self.store.line_count(cid) else []
-            day_ago = iso(self.store.clock.now() - timedelta(days=1))
-            if not first:
+            opened = self.store.chat_opened(cid)
+            if not opened:
+                first = self.store.line_count(cid) == 0
+                opened = iso(self.store.clock.now())
+                self.store.add_line(cid, "open", "", ts=opened)
+            else:
+                first = False
+            # What she wrote on her own counts from a day before the page was first opened: what was
+            # waiting then, and everything since. Older ones stay on the feed.
+            day_ago = iso(parse(opened) - timedelta(days=1))
+            if first:
                 greeting = (char["seed_card"].get("first_mes") or "").strip()
-                # A greeting is how a card opens a first meeting. Someone she already knows is not met again.
-                if greeting and not self.store.last_event_of_type(cid, "chat"):
+                before = self.store.events_of_types(cid, ("chat",), CARRIED)
+                # A greeting is how a card opens a first meeting. Someone she already knows is not met
+                # again: the page opens with the end of what was last said, wherever it was said, along
+                # with anything she has written on her own in the last day, in the order it happened.
+                if greeting and not before:
                     self.store.add_line(cid, "self", greeting)
                     self._changes += 1
-            oldest = self.store._one("SELECT MIN(ts) AS ts FROM lines WHERE character_id=?", (cid,))["ts"]
-            # On the first visit, what she wrote in the last day is waiting; after that, everything since.
-            for m in self.store.started_not_shown(cid, min(oldest or day_ago, day_ago)):
+                opening = []
+                for e in before:
+                    who = "user" if e["provenance"] == "user" else "self"
+                    name = char["config"].user_name if who == "user" else char["name"]
+                    text = e["text"][len(name) + 2:] if e["text"].startswith(name + ": ") else e["text"]
+                    if text.strip():
+                        opening.append((e["ts"], 0, who, text, None))
+                shown = {" ".join(o[3].split()) for o in opening}
+                opening += [(m["ts"], 1, "self", m["text"], m["id"]) for m in self.store.started_not_shown(cid, day_ago)
+                            if " ".join(m["text"].split()) not in shown]
+                for ts, _, who, text, message_id in sorted(opening, key=lambda o: o[:2]):
+                    self.store.add_line(cid, who, text, message_id=message_id, ts=ts)
+                    self._changes += 1
+            for m in self.store.started_not_shown(cid, day_ago):
                 self.store.add_line(cid, "self", m["text"], message_id=m["id"], ts=m["ts"])
                 self._changes += 1
 
