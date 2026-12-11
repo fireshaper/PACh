@@ -23,7 +23,8 @@ from pathlib import Path
 from .cards import fill_macros, load_card
 from .clock import SystemClock
 from .engine import TickEngine, _local
-from .models import DemoModel, OpenAICompatBackend
+from .models import (ModelError, ask_model_server, build_models, check_model_settings, model_from_start,
+                     same_server)
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
 from .store import CharacterConfig, RecordStore
@@ -46,14 +47,38 @@ EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "l
             "picture_tags")                                    # what the dashboard may rewrite
 
 
-def picture_settings(store: RecordStore, started: dict) -> tuple[dict, list[str]]:
-    """The picture settings in force: what PACh was started with, under what the Settings page saved.
-    Also the names of those saved on the page."""
+def settings_in_force(store: RecordStore, group: str, started: dict, check) -> tuple[dict, list[str]]:
+    """A group of settings as in force: what PACh was started with, under what the Settings page
+    saved. Also the names of those saved on the page."""
     try:
-        saved = check_settings(store.setting("pictures") or {})
+        saved = check(store.setting(group) or {})
     except ValueError:
         saved = {}              # written by some other version; what PACh was started with stands
     return {**started, **saved}, sorted(saved)
+
+
+def keep_settings(store: RecordStore, group: str, started: dict, check, typed: dict) -> None:
+    """Add what was typed on the Settings page to what is saved for a group. Only what differs from
+    what PACh was started with is kept, so the rest still follows the .env file when that changes."""
+    _, here = settings_in_force(store, group, started, check)
+    saved = {**{k: v for k, v in (store.setting(group) or {}).items() if k in here}, **typed}
+    store.set_setting(group, {k: v for k, v in saved.items() if v != started[k]} or None)
+
+
+def picture_settings(store: RecordStore, started: dict) -> tuple[dict, list[str]]:
+    return settings_in_force(store, "pictures", started, check_settings)
+
+
+def model_settings(store: RecordStore, started: dict) -> tuple[dict, list[str]]:
+    return settings_in_force(store, "model", started, check_model_settings)
+
+
+def apply_model_settings(store: RecordStore, engine: TickEngine, started: dict, api_key: str | None = None) -> dict:
+    """Have every reply and thought from now on come from the model the settings in force name.
+    One being written at this moment finishes with the model it began with."""
+    values, _ = model_settings(store, started)
+    engine.main, engine.triage = build_models(values, api_key, started["url"])
+    return values
 
 
 def apply_picture_settings(store: RecordStore, talk: Talk, started: dict) -> dict:
@@ -120,7 +145,8 @@ def waiting_cards(store: RecordStore, folders, card_files: dict[int, str]) -> li
 def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1", port: int = 8000,
                 card_files: dict[int, str] | None = None, password: str | None = None,
                 card_folders: list | None = None, uploads: str | Path | None = None,
-                user_name: str = "the user", talk: Talk | None = None, pictures_started: dict | None = None):
+                user_name: str = "the user", talk: Talk | None = None, pictures_started: dict | None = None,
+                model_started: dict | None = None, api_key: str | None = None):
     card_files = {} if card_files is None else card_files      # character id -> their card file
     # Where card files are looked for, uploaded ones first, so a newer upload stands in for an older file.
     card_folders = ([uploads] if uploads else []) + list(card_folders or [])
@@ -271,8 +297,15 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
 
         def _settings(self) -> dict:
             values, here = picture_settings(store, pictures_started)
-            return {"pictures": {"values": values, "set_here": here, "started": pictures_started,
-                                 "linked": bool(talk and talk.painter), "can_keep": bool(talk and talk.folder)}}
+            out = {"model": None,           # not offered unless the server was started with its model settings
+                   "pictures": {"values": values, "set_here": here, "started": pictures_started,
+                                "linked": bool(talk and talk.painter), "can_keep": bool(talk and talk.folder)}}
+            if model_started is not None and engine:
+                values, here = model_settings(store, model_started)
+                out["model"] = {"values": values, "set_here": here, "started": model_started,
+                                "demo": not values["url"], "has_key": bool(api_key),
+                                "key_sent": bool(api_key) and same_server(values["url"], model_started["url"])}
+            return out
 
         def _object(self) -> dict | None:
             """The JSON object a Settings button sent, or None once the reason it will not do has been sent."""
@@ -306,14 +339,55 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     typed = check_settings(body)
                 except ValueError as e:
                     return self._error(400, str(e))
-                _, here = picture_settings(store, pictures_started)
-                saved = {**{k: v for k, v in (store.setting("pictures") or {}).items() if k in here}, **typed}
-                # Only what differs is kept, so the rest still follows the .env file when that changes.
-                store.set_setting("pictures", {k: v for k, v in saved.items() if v != pictures_started[k]} or None)
-            values = apply_picture_settings(store, talk, pictures_started)
+                keep_settings(store, "pictures", pictures_started, check_settings, typed)
+            apply_picture_settings(store, talk, pictures_started)
             print(f"[{time.strftime('%H:%M')}] dashboard  picture settings saved "
                   f"({'drawn by ' + talk.painter.url if talk.painter else 'no image server'})", flush=True)
             self._json(200, self._settings())
+
+        def _save_model(self) -> None:
+            """The Settings page's Save on the chat model, or its button back to what PACh was started
+            with. The next reply and the next wake-up use it. The API key is not among the settings."""
+            body = self._object()
+            if body is None:
+                return
+            if model_started is None or not engine:
+                return self._error(404, "the model cannot be changed on this server")
+            if body == {"reset": True}:
+                store.set_setting("model", None)
+            else:
+                try:
+                    typed = check_model_settings(body)
+                except ValueError as e:
+                    return self._error(400, str(e))
+                if "url" in typed and not typed["url"]:
+                    typed["url"] = model_started["url"]      # an empty box is the server PACh was started with
+                keep_settings(store, "model", model_started, check_model_settings, typed)
+            values = apply_model_settings(store, engine, model_started, api_key)
+            print(f"[{time.strftime('%H:%M')}] dashboard  model settings saved "
+                  f"({values['model'] + ' at ' + values['url'] if values['url'] else 'the built-in demo model'})", flush=True)
+            self._json(200, self._settings())
+
+        def _test_model(self) -> None:
+            """The Settings page's Test button on the model server: does it answer, and which models
+            does it list? Nothing is written by it."""
+            body = self._object()
+            if body is None:
+                return
+            if model_started is None:
+                return self._error(404, "the model cannot be changed on this server")
+            try:
+                url = check_model_settings({"url": body.get("url", "")})["url"]
+            except ValueError as e:
+                return self._error(400, str(e))
+            url = url or model_settings(store, model_started)[0]["url"]
+            if not url:
+                return self._error(400, "give the model server's address first")
+            try:
+                key = api_key if same_server(url, model_started["url"]) else None
+                self._json(200, {"ok": True, "url": url, **ask_model_server(url, key)})
+            except ModelError as e:
+                self._json(200, {"ok": False, "url": url, "error": str(e)})
 
         def _test_pictures(self) -> None:
             """The Settings page's Test button: does the image server at this address answer, and what
@@ -599,6 +673,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._forget(parts[3], parts[4], parts[5])
             if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):
                 return self._pause(path.split("/")[3], path.endswith("/pause"))
+            if path == "/api/settings/model":
+                return self._save_model()
+            if path == "/api/settings/model/test":
+                return self._test_model()
             if path == "/api/settings/pictures":
                 return self._save_pictures()
             if path == "/api/settings/pictures/test":
@@ -796,14 +874,21 @@ def main() -> None:
     if not store.list_characters():
         print("No characters yet. Add one on the dashboard, or start with --card path/to/card.json (or .png).")
 
-    if args.base_url:
-        main_model = OpenAICompatBackend(args.base_url, args.model, args.api_key, json_mode=args.json_mode,
-                                         chat_params=json.loads(args.chat_params) if args.chat_params else None)
-        triage_model = OpenAICompatBackend(args.base_url, args.triage_model or args.model, args.api_key,
-                                           json_mode=args.json_mode)
-    else:
-        main_model = triage_model = DemoModel()
-        print("No --base-url given: using the built-in demo model.")
+    try:
+        chat_params = json.loads(args.chat_params) if args.chat_params else {}
+        if not isinstance(chat_params, dict):
+            raise ValueError("not a JSON object")
+    except ValueError as e:
+        raise SystemExit(f'--chat-params must be a JSON object, like {{"temperature": 0.9}}: {e}')
+    # What the flags and the .env file say about the model; the dashboard's Settings page can change
+    # it, and what was saved there is kept in the record and wins. The API key stays a flag.
+    model_started = model_from_start(args.base_url, args.model, args.triage_model, args.json_mode, chat_params)
+    model_now, _ = model_settings(store, model_started)
+    main_model, triage_model = build_models(model_now, args.api_key, model_started["url"])
+    if not model_now["url"]:
+        print("No model server is set (--base-url, or the dashboard's Settings page): using the built-in demo model.")
+    elif model_now["url"] != model_started["url"] or model_now["model"] != model_started["model"]:
+        print(f"Replies come from {model_now['model']} at {model_now['url']}, as saved on the dashboard's Settings page.")
     engine = TickEngine(store, clock, main_model, triage_model, root / "workspaces",
                         default_tools(workspace=args.workspace))
 
@@ -842,7 +927,8 @@ def main() -> None:
     apply_picture_settings(store, talk, pictures_started)
     painter = talk.painter
     server = make_server(store, engine, args.host, args.port, card_files, password or None,
-                         card_folders, uploads, args.user_name, talk, pictures_started)
+                         card_folders, uploads, args.user_name, talk, pictures_started,
+                         model_started, args.api_key)
     names = ", ".join(c["name"] for c in store.list_characters()) or "nobody yet"
     print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")

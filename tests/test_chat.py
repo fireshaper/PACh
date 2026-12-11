@@ -2393,3 +2393,112 @@ class PictureTests(Base):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class ModelSettingsTests(Base):
+    """The chat model, changed on the dashboard's Settings page while PACh runs."""
+
+    def test_the_settings_page_changes_the_model_that_answers(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from pach.models import DemoModel, OpenAICompatBackend, build_models, model_from_start
+        from pach.serve import apply_model_settings
+        got = []
+
+        class Fake(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def answer(self, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                got.append((self.path, self.headers.get("Authorization"), None))
+                self.answer({"object": "list", "data": [{"id": "pantheon"}, {"id": "small"}]})
+
+            def do_POST(self):
+                sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                got.append((self.path, self.headers.get("Authorization"), sent))
+                self.answer({"choices": [{"message": {"content": "Hello from the fake."}}], "usage": {"total_tokens": 5}})
+
+        fake = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        llm = f"http://127.0.0.1:{fake.server_address[1]}/v1"
+        # What PACh was started with: no model server, and some sampling of its own.
+        started = model_from_start(None, "local", "local", False, {"temperature": 0.8, "rep_pen": 1.1})
+        self.assertEqual((started["url"], started["triage_model"], started["temperature"], started["extra"]),
+                         ("", "", 0.8, {"rep_pen": 1.1}))
+        scripted = self.engine.main
+        server = make_server(self.store, self.engine, port=0, model_started=started, api_key="sekret")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/"
+
+        def post(path, body):
+            request = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
+                                             headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=20) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.load(e)
+
+        try:
+            with urllib.request.urlopen(base + "settings") as resp:
+                shown = json.load(resp)["model"]
+            self.assertEqual((shown["values"]["url"], shown["set_here"], shown["demo"]), ("", [], True))
+            self.assertNotIn("sekret", json.dumps(shown))
+            # The Test button: nothing to ask, a server that answers, an address nothing answers at.
+            self.assertEqual(post("settings/model/test", {})[0], 400)
+            self.assertEqual(post("settings/model/test", {"url": llm + "/"}), (200, {"ok": True, "url": llm + "/", "models": ["pantheon", "small"]}))
+            self.assertEqual(got[-1][:2], ("/v1/models", None))       # the key is for another server: not sent
+            self.assertEqual(post("settings/model/test", {"url": "http://127.0.0.1:9/v1"})[1]["ok"], False)
+            # What will not do is refused, and nothing is kept or changed.
+            for bad in ({"url": "ftp://somewhere"}, {"temperature": 9}, {"top_p": "high"}, {"json_mode": "yes"},
+                        {"extra": []}, {"api_key": "x"}):
+                self.assertEqual(post("settings/model", bad)[0], 400, bad)
+            self.assertIsNone(self.store.setting("model"))
+            self.assertIs(self.engine.main, scripted)
+            # Saved, the next reply comes from it. What is the same as PACh was started with is not kept.
+            status, saved = post("settings/model", {"url": llm, "model": "pantheon", "triage_model": "small", "top_p": 0.9,
+                                                    "temperature": 0.8, "json_mode": True})
+            self.assertEqual((status, saved["model"]["set_here"], saved["model"]["demo"], saved["model"]["key_sent"]),
+                             (200, ["json_mode", "model", "top_p", "triage_model", "url"], False, False))
+            self.assertIsInstance(self.engine.main, OpenAICompatBackend)
+            self.assertEqual((self.engine.triage.model, self.engine.main.json_mode), ("small", True))
+            self.assertEqual(self.engine.main.chat("You are Ada.", [{"role": "user", "content": "Hi"}]).text, "Hello from the fake.")
+            path, auth, sent = got[-1]
+            self.assertEqual((path, auth, sent["model"], sent["temperature"], sent["top_p"], sent["rep_pen"]),
+                             ("/v1/chat/completions", None, "pantheon", 0.8, 0.9, 1.1))
+            # The key goes to the server PACh was started with, and to no other.
+            self.assertEqual(build_models(saved["model"]["values"], "sekret", llm)[0].api_key, "sekret")
+            self.assertIsNone(build_models(saved["model"]["values"], "sekret", "http://elsewhere:5001/v1")[0].api_key)
+            # It is in the record, so it is still so after a restart.
+            self.engine.main = self.engine.triage = None
+            apply_model_settings(self.store, self.engine, started, "sekret")
+            self.assertEqual(self.engine.main.url, llm + "/chat/completions")
+            # An empty address is the one PACh was started with: here none, so the demo model.
+            status, saved = post("settings/model", {"url": ""})
+            self.assertEqual((saved["model"]["set_here"], saved["model"]["demo"]), (["json_mode", "model", "top_p", "triage_model"], True))
+            self.assertIsInstance(self.engine.main, DemoModel)
+            # And back to what PACh was started with.
+            status, saved = post("settings/model", {"reset": True})
+            self.assertEqual((saved["model"]["set_here"], saved["model"]["values"]["model"]), ([], "local"))
+            self.assertIsNone(self.store.setting("model"))
+            # A server not started with model settings does not offer them.
+            plain = make_server(self.store, self.engine, port=0)
+            threading.Thread(target=plain.serve_forever, daemon=True).start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{plain.server_address[1]}/api/settings") as resp:
+                    self.assertIsNone(json.load(resp)["model"])
+            finally:
+                plain.shutdown()
+                plain.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            fake.shutdown()
+            fake.server_close()

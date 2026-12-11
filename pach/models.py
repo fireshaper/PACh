@@ -241,3 +241,100 @@ class DemoModel:
     def _reflect(self, user: str) -> str:
         ids = [int(i) for i in re.findall(r"\[e(\d+)\]", user)][:2]
         return json.dumps({"notes": "I keep a journal and follow up on what I start.", "cites": ids})
+
+
+# The chat model settings, as the dashboard's Settings page shows them. A number left empty is left
+# to the model server; `extra` is any other field of a chat reply's request.
+MODEL_BLANK = {"url": "", "model": "local", "triage_model": "", "json_mode": False, "temperature": None,
+               "top_p": None, "extra": {}}
+_MODEL_NUMBERS = {"temperature": (0, 5), "top_p": (0, 1)}
+
+
+def model_from_start(base_url: str | None = None, model: str = "local", triage_model: str | None = None,
+                     json_mode: bool = False, chat_params: dict | None = None) -> dict:
+    """The model settings PACh was started with (its flags, the .env file), in the page's shape."""
+    params = dict(chat_params or {})
+    out = dict(MODEL_BLANK, url=(base_url or "").strip(), model=model or "local",
+               triage_model="" if not triage_model or triage_model == model else triage_model,
+               json_mode=bool(json_mode))
+    for key in _MODEL_NUMBERS:
+        if key in params:
+            out[key] = params.pop(key)
+    out["extra"] = params
+    return out
+
+
+def check_model_settings(given: dict) -> dict:
+    """Model settings as typed on the page, made tidy. ValueError says what is wrong with them."""
+    if not isinstance(given, dict):
+        raise ValueError("send the settings as a JSON object")
+    out = {}
+    for key, value in given.items():
+        if key not in MODEL_BLANK:
+            raise ValueError(f"there is no model setting called {key}")
+        if key in _MODEL_NUMBERS:
+            low, high = _MODEL_NUMBERS[key]
+            if value is None or value == "":
+                out[key] = None
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+                raise ValueError(f"{key.replace('_', ' ')}: a number from {low} to {high}, or empty")
+            out[key] = float(value)
+        elif key == "json_mode":
+            if not isinstance(value, bool):
+                raise ValueError("json mode is on or off")
+            out[key] = value
+        elif key == "extra":
+            if not isinstance(value, dict) or len(json.dumps(value)) > 5000:
+                raise ValueError('the other fields are a JSON object, like {"rep_pen": 1.1}')
+            out[key] = value
+        else:
+            if not isinstance(value, str) or len(value) > 500:
+                raise ValueError(f"{key.replace('_', ' ')}: text, 500 characters at most")
+            out[key] = " ".join(value.split())
+            if key == "url" and out[key] and not re.match(r"https?://[^\s/]", out[key], re.I):
+                raise ValueError("the model server's address starts with http:// or https://")
+            if key == "model" and not out[key]:
+                out[key] = MODEL_BLANK["model"]
+    return out
+
+
+def same_server(a: str, b: str) -> bool:
+    """Whether two addresses are the same machine and port."""
+    from urllib.parse import urlsplit
+    return bool(a and b) and urlsplit(a).netloc.lower() == urlsplit(b).netloc.lower()
+
+
+def build_models(settings: dict, api_key: str | None = None, key_for: str = ""):
+    """(main model, small model) for these settings: the demo model when no server is named.
+
+    The API key belongs to the server PACh was started with (`key_for`), and is sent nowhere else:
+    an address typed on a page must not be handed a secret meant for another machine."""
+    if not settings["url"]:
+        demo = DemoModel()
+        return demo, demo
+    key = api_key if api_key and same_server(settings["url"], key_for) else None
+    params = dict(settings["extra"])
+    for name in _MODEL_NUMBERS:
+        if settings[name] is not None:
+            params[name] = settings[name]
+    main = OpenAICompatBackend(settings["url"], settings["model"], key, json_mode=settings["json_mode"],
+                               chat_params=params or None)
+    small = OpenAICompatBackend(settings["url"], settings["triage_model"] or settings["model"], key,
+                                json_mode=settings["json_mode"])
+    return main, small
+
+
+def ask_model_server(url: str, api_key: str | None = None, timeout: float = 8) -> dict:
+    """The models a server says it has. ModelError if it does not answer as a model server would."""
+    request = urllib.request.Request(url.rstrip("/") + "/models",
+                                     headers={"Authorization": f"Bearer {api_key}"} if api_key else {})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            data = json.loads(resp.read(4_000_000))
+        found = data["data"] if isinstance(data, dict) else data
+        if not isinstance(found, list):
+            raise ValueError("it answered, but not with a list of models")
+    except (OSError, ValueError, KeyError) as e:
+        raise ModelError(f"{type(e).__name__}: {e}"[:300]) from e
+    return {"models": [str(m["id"]) for m in found if isinstance(m, dict) and m.get("id")]}
