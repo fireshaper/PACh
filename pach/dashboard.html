@@ -172,6 +172,9 @@ h2 .mark { margin-left: 8px; color: var(--accent); }
 .pic .mark { padding-left: 0; margin-top: 2px; }
 .pic .hint { margin: 0 8px 0 0; }
 .pic .mark + .mark { margin-left: 12px; }
+.life label { display: block; font: 600 11px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--soft); margin-bottom: 2px; }
+.life .met { margin-top: 8px; padding: 8px 12px; border-left: 2px solid var(--line); font: 15px/1.5 var(--serif); }
+.life .met p { margin: 0 0 6px; } .life .met b { font: 600 12px var(--sans); color: var(--soft); }
 .pic .prompt { margin-top: 4px; max-width: 420px; font-size: 12.5px; line-height: 1.45; opacity: .8; text-align: left;
   user-select: text; overflow-wrap: anywhere; }
 .line.note .pic .prompt { margin-left: auto; margin-right: auto; }
@@ -423,8 +426,8 @@ const SETTING_GROUPS = {
       ['extra', 'Other fields', 'sent with every picture request, as JSON, for anything not listed here: {"clip_skip": 2}', 'wide']] } };
 
 SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character lives by it from their next wake-up.',
-  numbers: ['sleep_from', 'sleep_until', 'night_events', 'arc_from', 'arc_to', 'peer_messages'],
-  needed: ['sleep_from', 'sleep_until', 'night_events', 'arc_from', 'arc_to', 'peer_messages'], lists: () => ({}), fields: [
+  numbers: ['sleep_from', 'sleep_until', 'night_events', 'arc_from', 'arc_to', 'peer_messages', 'meetings'],
+  needed: ['sleep_from', 'sleep_until', 'night_events', 'arc_from', 'arc_to', 'peer_messages', 'meetings'], lists: () => ({}), fields: [
     ['user_name', 'What new characters call you', 'The name offered when you add a character. Those already added keep the name they know you by.'],
     ['sleep', 'They sleep', 'Characters nobody is talking to are asleep between the two hours below, and do nothing until morning.', 'check'],
     ['sleep_from', 'Asleep from', 'the hour, 0 to 23, by the server\'s clock'],
@@ -434,6 +437,7 @@ SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character l
     ['arc_from', 'A step at the soonest after', 'days'],
     ['arc_to', 'A step at the latest after', 'days'],
     ['peer_messages', 'Messages to each other', 'how many times a day a character may get in touch with others whose cards name the same world; 0 for never'],
+    ['meetings', 'Meetings in person', 'how many times a day a character may meet another from the same world face to face, played out between them a line each in turn; 0 for never'],
     ['moods', 'Moods', 'Ask characters how they feel after something has happened, and let it colour what they say.', 'check'],
     ['rhythm', 'An ordinary day', 'Give each character a usual day, so they know what they would be doing at this hour.', 'check'],
     ['visits', 'Visits', 'Work out from what you say whether you are with a character in person, on your way, or gone.', 'check']] };
@@ -635,6 +639,8 @@ function drawTools() {
   return box;
 }
 
+const openMeetings = new Set();   // meetings whose transcript is showing in the feed
+
 function drawEvent(e, c) {
   const k = kindOf(e);
   let body;
@@ -649,7 +655,14 @@ function drawEvent(e, c) {
     const m = /^(?:To )?([^:\n]{1,40}):\s?([\s\S]*)$/.exec(e.text) || [null, '?', e.text];
     body = el('div', { class: `said ${hers ? 'hers' : 'yours'}` }, el('label', {}, hers ? `${c.name} to ${m[1]}` : `${m[1]} to ${c.name}`), m[2]);
   } else if (k === 'life') {
-    body = el('div', { class: 'life' }, e.text,
+    const met = (c.meetings || []).find((m) => m.event_id === e.id);
+    const open = met && openMeetings.has(met.id);
+    body = el('div', { class: 'life' },
+      met ? el('label', {}, `Met ${met.with} at ${met.place}`) : null, e.text,
+      met ? el('button', { class: 'mark', 'aria-expanded': String(open),
+        onclick: () => { open ? openMeetings.delete(met.id) : openMeetings.add(met.id); drawBody(); } },
+        open ? 'Hide what was said' : 'What was said') : null,
+      open ? el('div', { class: 'met' }, met.lines.map((l) => el('p', {}, el('b', {}, `${l.name}: `), l.text))) : null,
       el('button', { class: 'x', title: 'Take this note off the record', 'aria-label': 'Take this note off the record',
         onclick: () => forget(c, 'notes', e, `Take this note off ${c.name}'s record? It cannot be brought back.\n\n${e.text}`) }, '×'),
       marks(c, e));

@@ -174,6 +174,18 @@ CREATE TABLE IF NOT EXISTS pictures (
     ts TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS pictures_line ON pictures(character_id, line_id);
+CREATE TABLE IF NOT EXISTS meetings (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL,      -- the one who asked
+    other_id INTEGER NOT NULL,          -- the one who was asked
+    place TEXT NOT NULL,
+    status TEXT NOT NULL,               -- asked | agreed | held | lapsed
+    lines TEXT,                         -- JSON: what each said and did, in turn, once it is held
+    notes TEXT,                         -- JSON: character id -> the note of it in their own record
+    asked_at TEXT NOT NULL,
+    agreed_at TEXT,
+    held_at TEXT
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,               -- a group of settings changed on the dashboard, e.g. "pictures"
     value TEXT NOT NULL                 -- JSON: only what differs from what PACh was started with
@@ -343,6 +355,7 @@ class RecordStore:
                     if "character_id" in {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}:
                         self._db.execute(f"DELETE FROM {table} WHERE character_id=?", (cid,))
                 # A later character can be given the same number; they must not inherit these.
+                self._db.execute("DELETE FROM meetings WHERE other_id=?", (cid,))
                 for row in self._db.execute("SELECT id, meta FROM events WHERE type='peer'").fetchall():
                     if (json.loads(row["meta"]) if row["meta"] else {}).get("with") == cid:
                         self._db.execute("DELETE FROM events WHERE id=?", (row["id"],))
@@ -368,6 +381,45 @@ class RecordStore:
     def between(self, cid: int, other: int, limit: int = 6) -> list[dict]:
         """What this character and another have said to each other, as she has it; the latest few."""
         return [e for e in self.events_of_types(cid, ("peer",), 300) if e["meta"].get("with") == other][-limit:]
+
+    # -- meeting in person -------------------------------------------------
+    def add_meeting(self, cid: int, other: int, place: str) -> int:
+        return self._exec("INSERT INTO meetings(character_id, other_id, place, status, asked_at) VALUES (?,?,?,?,?)",
+                          (cid, other, place, "asked", self._now()))
+
+    @staticmethod
+    def _meeting(row: dict | None) -> dict | None:
+        if row:
+            row["lines"] = json.loads(row["lines"]) if row["lines"] else []
+            row["notes"] = json.loads(row["notes"]) if row["notes"] else {}
+        return row
+
+    def meeting(self, mid: int) -> dict | None:
+        return self._meeting(self._one("SELECT * FROM meetings WHERE id=?", (mid,)))
+
+    def open_meeting(self, cid: int, other: int) -> dict | None:
+        """The meeting these two have asked for or agreed on and not yet had, whoever asked."""
+        return self._meeting(self._one(
+            "SELECT * FROM meetings WHERE status IN ('asked','agreed') AND ((character_id=? AND other_id=?)"
+            " OR (character_id=? AND other_id=?)) ORDER BY id DESC LIMIT 1", (cid, other, other, cid)))
+
+    def set_meeting(self, mid: int, **fields) -> None:
+        for key in ("lines", "notes"):
+            if key in fields:
+                fields[key] = json.dumps(fields[key])
+        self._exec(f"UPDATE meetings SET {', '.join(k + '=?' for k in fields)} WHERE id=?", (*fields.values(), mid))
+
+    def meetings_today(self, cid: int) -> int:
+        """Meetings this character has agreed to today, held or still to come."""
+        return self._one("SELECT COUNT(*) AS n FROM meetings WHERE status IN ('agreed','held')"
+                         " AND (character_id=? OR other_id=?) AND substr(agreed_at,1,10)=?",
+                         (cid, cid, self.today()))["n"]
+
+    def meetings_held(self, cid: int, limit: int = 8) -> list[dict]:
+        """The meetings this character has had, newest first."""
+        return [self._meeting(r) for r in self._all(
+            "SELECT * FROM meetings WHERE status='held' AND (character_id=? OR other_id=?) ORDER BY id DESC LIMIT ?",
+            (cid, cid, limit))]
 
     def peer_sent_today(self, cid: int) -> int:
         return self._one("SELECT COUNT(*) AS n FROM events WHERE character_id=? AND type='peer'"
@@ -873,12 +925,21 @@ class RecordStore:
             "arcs": [pick(a, ("id", "title", "stands", "beats", "status", "next_at", "created_at", "closed_at"))
                      for a in self.arcs(cid) if a["status"] != "seed"],
             "mood": self.mood(cid),
+            "meetings": self._meetings_shown(cid),
             "rhythm": self.rhythm(cid),
             "presence": self.presence(cid),
             "events": rows[::-1],
             "marked": self.marked(cid, limit=200),
             "events_total": self._one("SELECT COUNT(*) AS n FROM events WHERE character_id=?", (cid,))["n"],
         }
+
+    def _meetings_shown(self, cid: int) -> list[dict]:
+        """Her latest meetings with other characters, for the dashboard: who, where, and what was said."""
+        names = {c["id"]: c["name"] for c in self.list_characters()}
+        return [{"id": m["id"], "with": names.get(m["other_id"] if m["character_id"] == cid else m["character_id"], "?"),
+                 "place": m["place"], "held_at": m["held_at"], "event_id": m["notes"].get(str(cid)),
+                 "lines": [{"name": names.get(l["who"], "?"), "own": l["who"] == cid, "text": l["text"]}
+                           for l in m["lines"]]} for m in self.meetings_held(cid)]
 
     # -- feed ------------------------------------------------------------
     def feed(self, cid: int, after_event_id: int = 0) -> list[dict]:

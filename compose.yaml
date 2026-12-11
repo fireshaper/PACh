@@ -21,6 +21,8 @@ services:
       PACH_REFRESH_CARD: ${PACH_REFRESH_CARD:-0}
       # How many times a day each character may get in touch with others in the same world. 0 = never.
       PACH_PEER_MESSAGES: ${PACH_PEER_MESSAGES:-3}
+      # How many times a day each character may meet another from the same world in person. 0 = never.
+      PACH_MEETINGS: ${PACH_MEETINGS:-1}
       # A Stable Diffusion server (AUTOMATIC1111 API), so characters can send pictures on the chat page.
       # Empty = no pictures. The rest only matter with it set; see .env.example.
       PACH_IMAGE_URL: ${PACH_IMAGE_URL:-}

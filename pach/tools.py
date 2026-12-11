@@ -34,6 +34,7 @@ class ToolContext:
     about: str = ""       # the unfinished thing this wake-up moves on, if any: its title and where it stands
     others: dict | None = None    # name -> id of the characters in her world she can get in touch with
     peer_cap: int = 0     # how many times a day she may say something to them; 0 for never
+    meet_cap: int = 0     # how many times a day she may meet one of them in person; 0 for never
     owed: int | None = None       # the character who wrote to her first and is owed an answer this wake-up
 
 
@@ -308,7 +309,71 @@ def message_character(ctx: ToolContext, args: dict) -> str:
     ctx.store.add_event(other, "peer", f"{ctx.name}: {text}", importance=0.5, provenance="peer",
                         meta={"with": ctx.character_id, **kind})
     ctx.store.replace_pending(other, "peer", ctx.clock.now() + PEER_DELAY, {"from": ctx.character_id})
+    asked = ctx.store.open_meeting(ctx.character_id, other)
+    if asked and asked["status"] == "asked" and asked["character_id"] == other:
+        ctx.store.set_meeting(asked["id"], status="lapsed")     # they asked to meet, and this is the answer
     return f"said to {name}. They will answer in their own time; do not wait up for it"
+
+
+MEET_DELAY = timedelta(minutes=15)    # once both have agreed, how soon they are together
+MEET_KEEP = timedelta(hours=24)       # an invitation nobody took up, or a meeting that could not be had, lapses
+
+
+def meet_character(ctx: ToolContext, args: dict) -> str:
+    """Ask another character in the same world to meet in person, or say yes to their asking. The
+    meeting itself is played out by the engine once both have agreed. As with messages, every limit
+    is here in code."""
+    others = ctx.others or {}
+    if not others or ctx.meet_cap <= 0:
+        raise ToolError("there is nobody you can meet that way")
+    to = str(args.get("to", "")).strip().lower()
+    found = ([n for n in others if n.lower() == to] or [n for n in others if to and (to in n.lower() or n.lower() in to)]
+             or (list(others) if not to and len(others) == 1 else []))
+    if not found:
+        raise ToolError(f"'to' must be one of: {', '.join(others)}")
+    name, other = found[0], others[found[0]]
+    if ctx.store.get_character(other)["status"] == "paused":
+        raise ToolError(f"{name} cannot be reached at the moment. Leave it for another day")
+    now = ctx.clock.now()
+    had = ctx.store.open_meeting(ctx.character_id, other)
+    if had and had["status"] == "asked" and now - parse(had["asked_at"]) > MEET_KEEP:
+        ctx.store.set_meeting(had["id"], status="lapsed")       # nobody took it up
+        had = None
+    if had and had["status"] == "agreed":
+        raise ToolError(f"you and {name} have already agreed to meet at {had['place']}. It will happen shortly; sleep")
+    if had and had["character_id"] == ctx.character_id:
+        raise ToolError(f"you have asked {name} to meet at {had['place']} and they have not answered yet. Wait for them")
+    for who, whose in ((ctx.character_id, "you have"), (other, f"{name} has")):
+        if ctx.store.meetings_today(who) >= ctx.meet_cap:
+            raise ToolError(f"{whose} already met someone today. Leave it until tomorrow")
+    text = " ".join(re.split(r"(?<=[.!?])\s+", str(args.get("text", "")).strip())[:3])[:500]
+    if had:      # they asked: this is yes
+        said = text if len(text) >= 2 else f"Yes. I will see you at {had['place']}."
+        meta = {"reply": True, "meeting": had["id"]}
+        ctx.store.add_event(ctx.character_id, "peer", f"To {name}: {said}", ctx.tick_id, importance=0.5,
+                            meta={"with": other, **meta})
+        ctx.store.add_event(other, "peer", f"{ctx.name}: {said}", importance=0.5, provenance="peer",
+                            meta={"with": ctx.character_id, **meta})
+        ctx.store.set_meeting(had["id"], status="agreed", agreed_at=iso(now))
+        ctx.store.add_wakeup(had["character_id"], now + MEET_DELAY, "meeting", {"meeting": had["id"]})
+        return f"agreed. You and {name} will meet at {had['place']} shortly; sleep now"
+    place = " ".join(str(args.get("place", "")).split()).strip(" .")[:120]
+    if len(place) < 2:
+        raise ToolError("place is required: where the two of you would meet, in a few words")
+    if len(text) < 2:
+        raise ToolError("text is required: what you say to them in asking")
+    if other != ctx.owed and ctx.store.peer_sent_today(ctx.character_id) >= ctx.peer_cap:
+        raise ToolError("you have been in touch with people enough for one day. Leave it until tomorrow")
+    thread = ctx.store.between(ctx.character_id, other, 8)
+    if thread and thread[-1]["provenance"] == "self" and now - parse(thread[-1]["ts"]) < PEER_WAIT:
+        raise ToolError(f"you have said your piece to {name} and they have not answered yet. Wait for them")
+    mid = ctx.store.add_meeting(ctx.character_id, other, place)
+    ctx.store.add_event(ctx.character_id, "peer", f"To {name}: {text}", ctx.tick_id, importance=0.5,
+                        meta={"with": other, "meeting": mid})
+    ctx.store.add_event(other, "peer", f"{ctx.name}: {text}", importance=0.5, provenance="peer",
+                        meta={"with": ctx.character_id, "meeting": mid})
+    ctx.store.replace_pending(other, "peer", now + PEER_DELAY, {"from": ctx.character_id})
+    return f"asked {name} to meet at {place}. They will answer in their own time; do not wait up for it"
 
 
 # -- inner life -----------------------------------------------------------
@@ -499,6 +564,12 @@ def default_tools(workspace: bool = True) -> dict[str, Tool]:
              "would: say one thing to them. Only when there is something real to tell or ask them; most days "
              "there is not. Once per wake-up.", {"to": "their name", "text": "what you say, a sentence or three"},
              message_character, blocked_after_taint=True, max_per_tick=1, silent=True),
+        Tool("meet_character", "Ask someone else who lives in your world to meet you in person, or say yes when "
+             "they have asked you. Only when there is a real reason to see them face to face; most days there "
+             "is not. Once per wake-up.",
+             {"to": "their name", "place": "where you would meet, in a few words",
+              "text": "what you say to them, a sentence or two"},
+             meet_character, blocked_after_taint=True, max_per_tick=1, silent=True),
         Tool("commitment_add", "Record something you intend to do.",
              {"text": "what", "to": "who it is owed to (optional)",
               "due_in_minutes": "number (optional)", "due_at": "ISO time (optional)"}, commitment_add),

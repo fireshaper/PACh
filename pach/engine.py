@@ -27,7 +27,7 @@ from .pictures import ASKED as _PICTURE_ASKED
 from .store import CharacterConfig, RecordStore
 from .tools import ENDED as _ENDED
 from .tools import sealed as _sealed
-from .tools import Tool, ToolContext, ToolError, _contained, _same_subject, _words, default_tools
+from .tools import MEET_KEEP, Tool, ToolContext, ToolError, _contained, _same_subject, _words, default_tools
 
 TRIAGED_TRIGGERS = {"heartbeat", "bus"}  # timers, due commitments and post-chat wakes always reach the main model
 
@@ -96,6 +96,15 @@ PEER_ASK = ("\n\n{other} has been in touch and is waiting to hear back: see 'Bet
 PEER_MAY = ("\n\n{other} has answered you: see 'Between you and {other}' above. If there is more to say to "
             "them, say it with message_character: a sentence or three in your own voice, not repeating what "
             "either of you has said already. If it needs no answer, sleep. Nothing else this time.")
+# They asked to meet in person. Going is one call; not going is said in words.
+MEET_ASK = ("\n\n{other} has asked you to meet in person at {place}: see 'Between you and {other}' above. "
+            "To go, call meet_character with to \"{other}\" and a word to them. To say no, tell them why with "
+            "message_character. Then sleep. Nothing else this time.")
+MEET_SYSTEM = """You are {name}. You are with {other} in person, at {place}: the two of you arranged to meet. {user} is not here and is not part of this.
+Write only what {name} says and does next, in {name}'s own voice: one to three sentences. Do not write {other}'s words or actions, do not narrate time passing, and do not repeat what either of you has already said. Say only what {name} would know."""
+MEET_CLOSE = "\nIt is nearly time to part. Bring it to a close and say goodbye in your own way."
+MEET_NOTE = """You are {name}. You have just come from meeting {other} at {place}. Below is what the two of you said and did.
+Write the note of it for your own record, as "I": one to three sentences on what happened and what you made of it. Only what is in the meeting below; no greeting, no heading, no quotation marks."""
 NIGHT_MINOR = "It is not worth waking anyone over; you can tell {user} about it when you next talk."
 
 # A story arc is one unfinished thing in her life. Every few days one of them moves a step; after a
@@ -470,6 +479,9 @@ class TickEngine:
         # Characters whose cards name the same world can get in touch with each other, this many times
         # a day each at most. 0 turns it off.
         self.peer_cap = 3
+        # And meet in person: this many times a day each at most, played out in this many lines. 0 for never.
+        self.meet_cap = 1
+        self.meet_lines = 8
         # Set where pictures can be made and shown (the chat page, with an image server linked).
         self.pictures = False
 
@@ -830,6 +842,16 @@ class TickEngine:
                              for e in thread)
             since = now - parse(thread[-1]["ts"]) if thread else None
             if chat:
+                met = next((m for m in self.store.meetings_held(cid, 4)
+                            if n["id"] in (m["character_id"], m["other_id"])
+                            and now - parse(m["held_at"]) < timedelta(days=3)), None)
+                if met:
+                    parts += [f"## When you met {n['name']} in person",
+                              f"({_local(met['held_at']).strftime('%a %d %b, %H:%M')}) At {met['place']}. How it went:",
+                              "\n".join(f"- {'You' if l['who'] == cid else n['name']}: {l['text'][:300]}"
+                                        for l in met["lines"][-6:]),
+                              f"{user} was not there and has not heard about it. You can tell them about it if it "
+                              "fits; do not add to it anything that is not here."]
                 if thread and since < timedelta(days=3):
                     parts += [f"## Lately between you and {n['name']}", said,
                               f"{user} was not part of this and has not heard it. You can tell them about it if it "
@@ -848,6 +870,14 @@ class TickEngine:
                       + (f" What anyone would know of them: {n['about']}" if n["about"] else "")]
             parts += [said] if said else []
             parts.append(state)
+            due = self.store.open_meeting(cid, n["id"]) if self.meet_cap else None
+            if due and due["status"] == "agreed":
+                parts.append(f"You and {n['name']} have agreed to meet in person at {due['place']}. It will happen shortly.")
+            elif due and due["character_id"] == cid:
+                parts.append(f"You have asked {n['name']} to meet in person at {due['place']}; they have not answered yet.")
+            elif due and now - parse(due["asked_at"]) <= MEET_KEEP:
+                parts.append(f"{n['name']} has asked you to meet in person at {due['place']}. To go, use meet_character; "
+                             "to say no, tell them with message_character.")
         return parts
 
     def _this_conversation(self, cid: int, history: list[dict]) -> tuple[int, float]:
@@ -1214,6 +1244,8 @@ class TickEngine:
 
     # -- the autonomous tick ---------------------------------------------
     def _tick(self, cid: int, trigger: str, payload: dict) -> TickResult:
+        if trigger == "meeting":
+            return self._meeting(cid, payload)
         try:
             char = self.store.get_character(cid)
         except KeyError:
@@ -1243,6 +1275,11 @@ class TickEngine:
                     owed = None if last["meta"].get("reply") else o
         if trigger == "peer" and not asked:
             return TickResult(None, "idle")          # already answered, or they can no longer reach each other
+        # Whether what they said was asking to meet: then going is among the answers.
+        invited = self.store.open_meeting(cid, others[asked]) if asked and self.meet_cap else None
+        if invited and (invited["status"] != "asked" or invited["character_id"] == cid
+                        or now - parse(invited["asked_at"]) > MEET_KEEP):
+            invited = None
         pressed = False
 
         if self._available(cid, cfg) <= 0:
@@ -1324,6 +1361,8 @@ class TickEngine:
                 topics=" One of the things you plan to bring up would do." if topics else "")
         if asked:
             focus, focus_ask = None, (PEER_ASK if owed else PEER_MAY).format(other=asked)
+            if invited:
+                focus_ask = MEET_ASK.format(other=asked, place=invited["place"])
         serious = False
         if trigger == "night":
             serious = self.rng.random() < self.night_serious_chance
@@ -1346,7 +1385,9 @@ class TickEngine:
                       and not (here and quiet is None and n == "message_user")
                       # Someone in her world to reach, and not in the night or in place of speaking to a guest.
                       and not (n == "message_character" and (not others or lull or trigger == "night"))
-                      and not (asked and n != "message_character")}
+                      and not (n == "meet_character" and (not others or not self.meet_cap or lull
+                                                           or trigger == "night" or (asked and not invited)))
+                      and not (asked and n not in ("message_character", "meet_character"))}
             system = self._decide_system(char, usable, cfg)
             user = (context + "\n\nSteps so far this tick: " + ("\n" + "\n".join(steps) if steps else "(none)")
                     + focus_ask + DECIDE_ASK.format(name=char["name"]))
@@ -1412,7 +1453,8 @@ class TickEngine:
                                       e["content"] for e in char["seed_card"].get("lore", [])),
                                   visit=self.where(cid)["state"], name=char["name"],
                                   heard=bool(spoke) and now - parse(spoke[-1]["ts"]) < timedelta(days=2),
-                                  waking=trigger == "night" or risen, others=others, peer_cap=self.peer_cap, owed=owed,
+                                  waking=trigger == "night" or risen, others=others, peer_cap=self.peer_cap,
+                                  meet_cap=self.meet_cap, owed=owed,
                                   about=f"{arc['title']} {arc['stands']}" if moving else "")
                 try:
                     outcome = tool.fn(ctx, args)
@@ -1450,6 +1492,130 @@ class TickEngine:
                 tokens += self._feel(char, happened + noted, tick_id, audit)
         # Thinking a conversation over always ends with updating what the character knows about the user.
         return self._finish(char, result, result.outcome, tokens, audit, force_reflect or trigger == "after_chat")
+
+    # -- two characters meeting in person ------------------------------------
+    def _meeting(self, cid: int, payload: dict) -> TickResult:
+        """The wake-up for a meeting two characters agreed on. If both are free it is held now; if not
+        it waits, and after a day of waiting it is let go."""
+        m = self.store.meeting(payload.get("meeting", -1))
+        if not m or m["status"] != "agreed" or cid != m["character_id"]:
+            return TickResult(None, "idle")
+        now, pair = self.clock.now(), (m["character_id"], m["other_id"])
+        try:
+            chars = {x: self.store.get_character(x) for x in pair}
+        except KeyError:
+            self.store.set_meeting(m["id"], status="lapsed")       # one of them has been removed
+            return TickResult(None, "idle")
+        if not self.meet_cap or now - parse(m["agreed_at"]) > MEET_KEEP or any(c["status"] == "paused" for c in chars.values()):
+            self.store.set_meeting(m["id"], status="lapsed")
+            for x, y in (pair, pair[::-1]):
+                self.store.add_event(x, "observation", f"The meeting with {chars[y]['name']} at {m['place']} did not "
+                                                       "happen after all.", importance=0.3, provenance="system")
+            return TickResult(None, "idle")
+
+        def later(when: datetime) -> TickResult:
+            self.store.add_wakeup(cid, when, "meeting", payload)
+            return TickResult(None, "idle")
+
+        for x in pair:
+            wake = self.asleep_until(x)
+            if wake:
+                return later(wake + timedelta(minutes=20))          # not in the night
+            last = self.store.events_of_types(x, ("chat",), 1)
+            if (self.where(x)["state"] == "here" or self._chat_waiting[x]
+                    or (last and now - parse(last[-1]["ts"]) < timedelta(minutes=15))):
+                return later(now + timedelta(minutes=30))           # the user is with them, or talking to them
+            if self._available(x, chars[x]["config"]) <= 0:
+                return later(now + timedelta(hours=2))
+        # This wake-up holds the lock of the one who asked. The other's is taken too, so nothing else of
+        # theirs runs meanwhile; only wake-ups take a second lock, and they run one at a time.
+        with self._locks[m["other_id"]]:
+            ticks = {x: self.store.start_tick(x, "meeting") for x in pair}
+            try:
+                return self._hold(m, chars, ticks)
+            except ModelError as e:
+                for x in pair:
+                    self.store.end_tick(ticks[x], "error", 0, {"error": str(e)})
+                later(now + timedelta(minutes=30))                  # nothing of it is kept; try again
+                return TickResult(ticks[cid], "error", error=str(e))
+
+    def _meet_system(self, char: dict, other: dict, place: str, closing: bool) -> str:
+        cid, user = char["id"], char["config"].user_name
+        parts = [MEET_SYSTEM.format(name=char["name"], other=other["name"], place=place, user=user)
+                 + (MEET_CLOSE if closing else ""),
+                 "## Who you are", cards.card_block(char["seed_card"]) or char["name"]]
+        if char["seed_card"].get("mes_example"):
+            parts += ["## How you talk (examples)", char["seed_card"]["mes_example"][:1000]]
+        about = next((n["about"] for n in self.store.neighbours(cid) if n["id"] == other["id"]), "")
+        lore = self._background(char, other["name"] + " " + place)
+        if about or lore:
+            parts += [f"## What you know of {other['name']}"] + [p for p in (about, lore) if p]
+        parts += self._arcs_block(cid) + self._mood_block(cid)
+        life = self.store.events_of_types(cid, ("life",), 4)
+        if life:
+            parts += ["## What has been happening with you lately", "\n".join(f"- {e['text'][:300]}" for e in life)]
+        thread = self.store.between(cid, other["id"], 6)
+        if thread:
+            parts += [f"## What passed between you and {other['name']} before today",
+                      "\n".join("- " + (e["text"][:300] if e["provenance"] == "peer"
+                                        else "You: " + e["text"].partition(": ")[2][:300]) for e in thread)]
+        return "\n".join(parts)
+
+    def _hold(self, m: dict, chars: dict, ticks: dict) -> TickResult:
+        """Play the meeting: the two take turns, each from their own card and memory, so neither knows
+        more than they would. Then each keeps a note of it in their own words."""
+        a, b = m["character_id"], m["other_id"]
+        lines, tokens, audit = [], {a: 0, b: 0}, []
+        interrupted = lambda: self._chat_waiting[a] or self._chat_waiting[b]     # the user comes first
+        for i in range(self.meet_lines):
+            who, whom = (a, b) if i % 2 == 0 else (b, a)
+            if interrupted():
+                break
+            system = self._meet_system(chars[who], chars[whom], m["place"], closing=i >= self.meet_lines - 2)
+            turns = [{"role": "user", "content": f"[You are at {m['place']}. {chars[whom]['name']} is here with you.]"}]
+            for l in lines:
+                role = "assistant" if l["who"] == who else "user"
+                if turns[-1]["role"] == role:
+                    turns[-1]["content"] += "\n" + l["text"]
+                else:
+                    turns.append({"role": role, "content": l["text"]})
+            reply = self.main.chat(system, turns, 220)
+            self.store.charge(who, "auto", reply.tokens, "meeting", ticks[who])
+            tokens[who] += reply.tokens
+            text = reply.text.strip()
+            for name in (chars[who]["name"], chars[whom]["name"]):
+                if text.lower().startswith(name.lower() + ":"):
+                    text = text[len(name) + 1:].strip()
+            text = " ".join(re.split(r"(?<=[.!?*\"])\s+", _drop_doubled(_one_moment(text)))[:4])[:600]
+            audit.append({"purpose": "meeting", "speaker": chars[who]["name"], "system": system, "response": reply.text,
+                          "tokens": reply.tokens})
+            # A line that says again what was said is the model running dry: the meeting ends there.
+            if len(text) < 2 or any(_contained(text, l["text"], 0.7) for l in lines if len(l["text"]) >= 25) \
+                    or any(text.lower() == l["text"].lower() for l in lines):
+                break
+            lines.append({"who": who, "text": text})
+        if len(lines) < 2:
+            self.store.set_meeting(m["id"], status="lapsed")
+            for x in (a, b):
+                self.store.end_tick(ticks[x], "idle", tokens[x], audit)
+            return TickResult(ticks[a], "idle", tokens=tokens[a])
+        said = "\n".join(f"{chars[l['who']]['name']}: {l['text']}" for l in lines)
+        notes = {}
+        for x, y in ((a, b), (b, a)):
+            note = ""
+            if not interrupted() and self._available(x, chars[x]["config"]) > 0:
+                raw, used = self._call(self.main, "meetnote", MEET_NOTE.format(
+                    name=chars[x]["name"], other=chars[y]["name"], place=m["place"]), said, x, 1.0, ticks[x], audit)
+                tokens[x] += used
+                note = " ".join(re.split(r"(?<=[.!?])\s+", raw.strip().strip('"'))[:3])[:500]
+            if len(note) < 15 or not _FIRST_PERSON.search(note):
+                note = f"I met {chars[y]['name']} at {m['place']}, as we had arranged."
+            notes[str(x)] = self.store.add_event(x, "life", note, ticks[x], importance=0.6,
+                                                 meta={"meeting": m["id"], "with": y})
+        self.store.set_meeting(m["id"], status="held", lines=lines, notes=notes, held_at=iso(self.clock.now()))
+        for x in (a, b):
+            self.store.end_tick(ticks[x], "acted", tokens[x], audit)
+        return TickResult(ticks[a], "acted", tokens=tokens[a] + tokens[b], actions=["meeting"])
 
     # -- mood and rhythm ---------------------------------------------------
     def _feel(self, char: dict, happened: list[str], tick_id: int, audit: list) -> int:

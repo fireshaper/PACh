@@ -240,6 +240,117 @@ class SameWorldTests(Base):
         told = self.say(self.bo, "Ada", "One more thing: the lamp glass wants replacing before winter.")
         self.assertIn("enough for one day", told)
 
+    def meet(self, who, to, place="", text="", trigger="timer", payload=None):
+        """Have one ask another to meet, or say yes to them. Returns what they were told afterwards."""
+        self.script(act("meet_character", to=to, place=place, text=text))
+        self.engine.tick(who, trigger, payload)
+        return self.model.calls[-1][2]
+
+    ASK = "Come down to the harbour wall on Thursday? I have the oil for you."
+
+    def test_two_agree_to_meet_and_the_meeting_is_played_a_line_each_in_turn(self):
+        self.engine.meet_lines = 6
+        self.engine.tick(self.ada, "timer")
+        self.assertIn("meet_character", self.model.calls[-1][1])
+        self.assertIn("asked Bo to meet at the harbour wall", self.meet(self.ada, "Bo", "the harbour wall.", self.ASK))
+        self.assertEqual(self.between(self.bo, self.ada), ["Ada: " + self.ASK])
+        self.assertEqual(self.store.open_meeting(self.bo, self.ada)["status"], "asked")
+        self.clock.advance(timedelta(minutes=5))
+        self.assertIn("they have not answered yet", self.meet(self.ada, "Bo", "the quay", "Or the quay?"))
+
+        # His wake-up is about her asking: going is one of the two answers.
+        self.clock.advance(timedelta(minutes=6))
+        self.script(act("meet_character", to="Ada", text="I will be there."))
+        calls = len(self.model.calls)
+        self.sched.run_due()
+        asked = self.model.calls[calls]
+        self.assertIn("meet_character", asked[1])
+        self.assertNotIn("note_event", asked[1])
+        self.assertIn("Ada has asked you to meet in person at the harbour wall. To go, use meet_character", asked[2])
+        self.assertIn('To go, call meet_character with to "Ada"', asked[2])
+        self.assertEqual(self.store.open_meeting(self.ada, self.bo)["status"], "agreed")
+        self.assertEqual(self.between(self.ada, self.bo)[-1], "Bo: I will be there.")
+        self.engine.tick(self.ada, "timer")
+        self.assertIn("You and Bo have agreed to meet in person at the harbour wall.", self.model.calls[-1][2])
+
+        # A quarter of an hour on they are together, and each speaks only for themselves.
+        said = ["*Ada sets the tin of oil on the wall.* There. It came on the mail boat.",
+                "Bo: You carried it all this way. *He turns the tin over.* It is the good kind.",
+                "Tam says the gear he cut for you runs true now.",
+                "It does. I will show you the clock when it is back together.",
+                "I should get back before the lamp wants lighting.",
+                "Go on, then. Thank you for the oil, Ada."]
+        self.script(*said, purpose="chat")
+        self.script("I met Bo at the harbour wall and gave him the oil. He was pleased with it.",
+                    "Bo was glad of the oil.", purpose="meetnote")
+        self.clock.advance(timedelta(minutes=16))
+        calls = len(self.model.calls)
+        results = self.sched.run_due()
+        self.assertIn(["meeting"], [r.actions for r in results])
+        held = self.store.meetings_held(self.bo)[0]
+        self.assertEqual([l["who"] for l in held["lines"]], [self.ada, self.bo] * 3)
+        self.assertEqual(held["lines"][1]["text"], "You carried it all this way. *He turns the tin over.* It is the good kind.")
+        turns = [c for c in self.model.calls[calls:] if c[0] == "chat"]
+        self.assertEqual(len(turns), 6)
+        self.assertIn("You are Ada. You are with Bo in person, at the harbour wall", turns[0][1])
+        self.assertIn("Ada keeps the light on Skerry.", turns[0][1])
+        self.assertNotIn("nearly time to part", turns[0][1])
+        self.assertIn("You are Bo. You are with Ada in person", turns[1][1])
+        # Of the other, each has what anyone would know and what their own card says; not the other's card.
+        self.assertIn("## What you know of Bo\nBo mends clocks in Arlow harbour.", turns[0][1])
+        self.assertNotIn("He is 60.", turns[0][1])
+        self.assertIn("It came on the mail boat.", turns[1][2])
+        self.assertIn("nearly time to part", turns[4][1])
+        # Each keeps a note of it in their own words; one that is not theirs to say is put plainly.
+        mine = self.store.events_of_types(self.ada, ("life",), 1)[-1]
+        self.assertEqual(mine["text"], "I met Bo at the harbour wall and gave him the oil. He was pleased with it.")
+        self.assertEqual(self.store.events_of_types(self.bo, ("life",), 1)[-1]["text"],
+                         "I met Ada at the harbour wall, as we had arranged.")
+        self.assertTrue(self.store.spent(self.ada, "auto") and self.store.spent(self.bo, "auto"))
+        # The dashboard has what was said, and she can tell the user about it.
+        shown = self.store.overview(self.ada)["meetings"][0]
+        self.assertEqual((shown["with"], shown["place"], shown["event_id"], len(shown["lines"]), shown["lines"][0]["own"]),
+                         ("Bo", "the harbour wall", mine["id"], 6, True))
+        self.script("Bo and I met at the harbour wall.", purpose="chat")
+        self.engine.chat(self.ada, "Anything new?")
+        system = next(c for c in reversed(self.model.calls) if c[0] == "chat")[1]
+        self.assertIn("## When you met Bo in person", system)
+        self.assertIn("- Bo: Go on, then. Thank you for the oil, Ada.", system)
+        self.assertIn("Rory was not there and has not heard about it.", system)
+        # Once a day is enough.
+        self.assertIn("already met someone today", self.meet(self.bo, "Ada", "the quay", "Again tomorrow?"))
+
+    def test_a_meeting_waits_for_the_user_and_is_let_go_if_it_cannot_be_had(self):
+        self.meet(self.ada, "Bo", "the harbour wall", self.ASK)
+        self.assertIn("agreed", self.meet(self.bo, "Ada", text="Yes.", trigger="peer", payload={"from": self.ada}))
+        waiting = lambda: [w for w in self.store.due_wakeups(self.clock.now() + timedelta(days=2))
+                           if w["trigger"] == "meeting"]
+        self.assertEqual([w["character_id"] for w in waiting()], [self.ada])
+        # The user is talking to him when the time comes: the meeting is put off, not held around them.
+        self.clock.advance(timedelta(minutes=16))
+        self.script("Good morning, Rory.", purpose="chat")
+        self.engine.chat(self.bo, "Good morning, Bo.")
+        self.engine.tick(self.ada, "meeting", {"meeting": self.store.open_meeting(self.ada, self.bo)["id"]})
+        self.assertEqual((self.store.open_meeting(self.ada, self.bo)["status"], self.store.meetings_held(self.ada)), ("agreed", []))
+        self.assertTrue(waiting())
+        # Paused, he cannot go at all, and she is told it did not happen.
+        self.engine.set_paused(self.bo, True)
+        self.engine.tick(self.ada, "meeting", {"meeting": self.store.open_meeting(self.ada, self.bo)["id"]})
+        self.assertIsNone(self.store.open_meeting(self.ada, self.bo))
+        self.assertIn("The meeting with Bo at the harbour wall did not happen after all.",
+                      [e["text"] for e in self.store.events_of_types(self.ada, ("observation",), 5)])
+
+    def test_saying_no_in_words_closes_the_invitation_and_it_can_be_turned_off(self):
+        self.meet(self.ada, "Bo", "the harbour wall", self.ASK)
+        self.say(self.bo, "Ada", "Not this week, the shop is full of clocks. After the fair.", "peer", {"from": self.ada})
+        self.assertIsNone(self.store.open_meeting(self.ada, self.bo))
+        self.assertEqual(self.store.meetings_today(self.ada), 0)
+        self.engine.meet_cap = 0
+        self.engine.tick(self.ada, "timer")
+        self.assertNotIn("meet_character", self.model.calls[-1][1])
+        self.clock.advance(timedelta(hours=13))
+        self.assertIn("nobody you can meet", self.meet(self.ada, "Bo", "the quay", "Then after the fair?"))
+
     def test_a_paused_character_is_not_reached(self):
         self.engine.set_paused(self.bo, True)
         self.assertIn("Bo cannot be reached at the moment", self.say(self.ada, "Bo", self.HELLO))

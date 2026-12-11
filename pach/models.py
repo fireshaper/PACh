@@ -52,7 +52,7 @@ class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
     MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500, "presence": 60,
-                  "picture": 220, "looks": 160}
+                  "picture": 220, "looks": 160, "meetnote": 160}
 
     # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
     # not enough: KoboldCpp 1.123 with a roleplay model answers it with an empty array.
@@ -146,6 +146,7 @@ class ScriptedModel:
         "presence": '{"where": "same", "minutes": null}',
         "picture": '{"in_picture": true, "prompt": "standing in a doorway, morning light"}',
         "looks": "woman in her thirties, dark hair tied back, grey eyes, a worn wool jumper",
+        "meetnote": "",
     }
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:
@@ -179,6 +180,13 @@ class DemoModel:
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
              temperature: float | None = None) -> ModelReply:
         text = "I was just writing. (This is the built-in demo model; pass --base-url to use a real one.)"
+        if "in person" in system[:200]:      # a meeting between two characters: a few stock lines, in turn
+            stock = ["You came. Sit down, the kettle is on.", "I said I would. It is good to see you.",
+                     "Tell me how things have been since you wrote.", "Busy, mostly. I will not bore you with it.",
+                     "Bore me. I have all afternoon.", "Then I will start at the beginning.",
+                     "I should let you get back before dark.", "Until the next time, then."]
+            said = sum(m["content"].count("\n") + 1 for m in messages) - 1     # lines so far, however they are grouped
+            text = stock[min(said, len(stock) - 1)]
         return ModelReply(text, estimate_tokens(system, text))
 
     def _triage(self, user: str) -> str:
@@ -220,6 +228,9 @@ class DemoModel:
 
     def _looks(self, user: str) -> str:
         return "a person in a plain coat, short dark hair"
+
+    def _meetnote(self, user: str) -> str:
+        return "I met them as we had arranged, and we sat and talked a good while. I was glad I went."
 
     def _mood(self, user: str) -> str:
         return json.dumps({"mood": "content with the day so far"})

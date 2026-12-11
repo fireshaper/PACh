@@ -67,17 +67,19 @@ def keep_settings(store: RecordStore, group: str, started: dict, check, typed: d
 
 # How characters behave, as the dashboard's Settings page shows it.
 BEHAVIOUR_BLANK = {"user_name": "the user", "sleep": True, "sleep_from": 0, "sleep_until": 7, "night_events": 0.02,
-                   "arcs": True, "arc_from": 2.0, "arc_to": 4.0, "peer_messages": 3,
+                   "arcs": True, "arc_from": 2.0, "arc_to": 4.0, "peer_messages": 3, "meetings": 1,
                    "moods": True, "rhythm": True, "visits": True}
 _BEHAVIOUR_NUMBERS = {"sleep_from": (int, 0, 23), "sleep_until": (int, 0, 23), "night_events": (float, 0, 1),
-                      "arc_from": (float, 0.5, 60), "arc_to": (float, 0.5, 60), "peer_messages": (int, 0, 50)}
+                      "arc_from": (float, 0.5, 60), "arc_to": (float, 0.5, 60), "peer_messages": (int, 0, 50),
+                      "meetings": (int, 0, 5)}
 
 
 def behaviour_from_start(sleep: str = "0-7", night_events: float = 0.02, arc_days: str = "2-4", peer_messages: int = 3,
                          moods: bool = True, rhythm: bool = True, visits: bool = True,
-                         user_name: str = "the user") -> dict:
+                         user_name: str = "the user", meetings: int = 1) -> dict:
     """The behaviour settings PACh was started with (its flags, the .env file), in the page's shape."""
     out = dict(BEHAVIOUR_BLANK, night_events=night_events, peer_messages=max(peer_messages, 0), moods=moods,
+               meetings=min(max(meetings, 0), 5),
                rhythm=rhythm, visits=visits, user_name=user_name or "the user")
     if sleep == "off":
         out["sleep"] = False
@@ -94,6 +96,7 @@ def behaviour_of(engine: TickEngine, user_name: str = "the user") -> dict:
     """The same, read off an engine as it is running."""
     out = dict(BEHAVIOUR_BLANK, sleep=bool(engine.sleep_hours), arcs=bool(engine.arc_days),
                night_events=engine.night_event_chance, peer_messages=engine.peer_cap, moods=engine.moods,
+               meetings=engine.meet_cap,
                rhythm=engine.rhythm, visits=engine.visits, user_name=user_name)
     if engine.sleep_hours:
         out["sleep_from"], out["sleep_until"] = engine.sleep_hours
@@ -108,7 +111,7 @@ def check_behaviour(given: dict) -> dict:
         raise ValueError("send the settings as a JSON object")
     names = {"sleep_from": "asleep from", "sleep_until": "awake at", "night_events": "the chance of being woken",
              "arc_from": "days between steps, at the soonest", "arc_to": "days between steps, at the latest",
-             "peer_messages": "messages to each other"}
+             "peer_messages": "messages to each other", "meetings": "meetings in person"}
     out = {}
     for key, value in given.items():
         if key not in BEHAVIOUR_BLANK:
@@ -141,6 +144,7 @@ def apply_behaviour(store: RecordStore, engine: TickEngine, started: dict) -> di
     engine.night_event_chance = values["night_events"]
     engine.arc_days = (values["arc_from"], values["arc_to"]) if values["arcs"] else None
     engine.peer_cap = values["peer_messages"]
+    engine.meet_cap = values["meetings"]
     engine.moods, engine.rhythm, engine.visits = values["moods"], values["rhythm"], values["visits"]
     return values
 
@@ -943,6 +947,9 @@ def main() -> None:
     ap.add_argument("--peer-messages", type=int, default=int(os.environ.get("PACH_PEER_MESSAGES") or 3), metavar="N",
                     help="characters whose cards name the same world can get in touch with each other, each at "
                          "most this many times a day (default 3); 0 turns it off; also PACH_PEER_MESSAGES")
+    ap.add_argument("--meetings", type=int, default=int(os.environ.get("PACH_MEETINGS") or 1), metavar="N",
+                    help="characters in the same world can also arrange to meet in person, each at most this many "
+                         "times a day (default 1); 0 turns it off; also PACH_MEETINGS")
     ap.add_argument("--no-mood", action="store_true",
                     help="do not ask characters how they feel after something has happened")
     ap.add_argument("--no-visits", action="store_true",
@@ -1011,7 +1018,8 @@ def main() -> None:
     # What the flags say about how characters behave; the Settings page can change it, as above.
     try:
         behaviour_started = behaviour_from_start(args.sleep, args.night_events, args.arc_days, args.peer_messages,
-                                                 not args.no_mood, not args.no_rhythm, not args.no_visits, args.user_name)
+                                                 not args.no_mood, not args.no_rhythm, not args.no_visits, args.user_name,
+                                                 args.meetings)
     except ValueError:
         raise SystemExit("--sleep takes two hours like 0-7 and --arc-days two numbers of days like 2-4, or 'off'")
     apply_behaviour(store, engine, behaviour_started)
