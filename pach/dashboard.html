@@ -161,6 +161,13 @@ h2 .mark { margin-left: 8px; color: var(--accent); }
 .line.note { color: var(--soft); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; text-align: center;
   max-width: 640px; margin: 14px auto; }
 .writing { color: var(--soft); font-style: italic; }
+.pic { margin: 8px 0 2px; }
+.pic a { display: block; width: fit-content; max-width: 100%; }
+.pic img { display: block; max-width: min(100%, 420px); max-height: 70vh; height: auto; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--panel); }
+.pic .mark { padding-left: 0; margin-top: 2px; }
+.pic .hint { margin: 0 8px 0 0; }
+.line.note .pic a, .line.note .pic img { margin-left: auto; margin-right: auto; }
 .ends { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 24px; }
 .ends .hint { margin: 0 6px 0 0; }
 .compose { position: sticky; bottom: 0; background: var(--bg); padding: 8px 0 14px; }
@@ -558,7 +565,7 @@ function drawMind(c) {
 let loreNote = null;     // { id, text, bad }: what the last press of the refresh button did
 let editing = null;      // { id, key, text, note }: the part of a card being rewritten. Nothing redraws under it.
 const FIELDS = [['description', 'Description'], ['personality', 'Personality'], ['scenario', 'Scenario'],
-  ['mes_example', 'How they talk (example lines)'], ['world', 'World']];
+  ['mes_example', 'How they talk (example lines)'], ['world', 'World'], ['looks', 'How they look in pictures']];
 
 async function reimport(c) {
   if (!confirm(`Replace ${c.name}'s whole card with ${c.card_file} on the server?\n\nThe description, personality, scenario, example lines and lorebook are all read again from the file. Anything you changed here and did not put in the file is overwritten. Memories and history are kept.`)) return;
@@ -605,7 +612,8 @@ async function saveCard(c) {
 
 const LIMITS = [['daily_tokens_chat', 'chat', 'Chat', 'tokens a day for replies to you'],
   ['daily_tokens_auto', 'auto', 'Own time', 'tokens a day for wake-ups, notes and thinking things over'],
-  ['daily_message_cap', 'messages', 'Messages started', 'a day, written to you without being asked']];
+  ['daily_message_cap', 'messages', 'Messages started', 'a day, written to you without being asked'],
+  ['daily_picture_cap', 'pictures', 'Pictures', 'a day, sent on the Chat tab when an image server is linked']];
 
 async function saveLimits(c) {
   const mine = editing, body = {};
@@ -669,6 +677,14 @@ function field(c, key, title) {
       el('p', { class: 'hint' }, !text ? `Give ${c.name} and another character the same world name here and they can get in touch with each other without you, a few times a day at most.`
         : c.neighbours.length ? `Also in this world, and able to get in touch with ${c.name}: ${c.neighbours.join(', ')}.`
           : `No other character names this world yet. Give another the same name, spelled the same, and the two can get in touch.`)];
+  }
+  if (key === 'looks') {
+    return [el('h2', {}, title, el('button', { class: 'mark',
+        onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
+      el('p', { class: text ? 'prose' : 'none' }, text || 'Not set.'),
+      el('p', { class: 'hint' }, !state.pictures ? `Used once an image server is linked (PACH_IMAGE_URL): ${c.name} can then send pictures on the Chat tab.`
+        : text ? `Goes into every picture ${c.name} is in, so they look the same from one to the next. Short phrases an image generator takes: age, hair, eyes, build, clothes.`
+          : `Worked out from the description the first time ${c.name} sends a picture, and kept here to change.`)];
   }
   return [el('h2', {}, title, el('button', { class: 'mark',
       onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
@@ -829,6 +845,45 @@ function grow() {
   box.style.height = `${Math.min(box.scrollHeight + 2, 200)}px`;
 }
 
+const shownPictures = {};     // picture id -> its element, kept so a redraw of the lines does not load it again
+
+async function redraw(c, p) {
+  const mine = talk;
+  try {
+    const response = await fetch(`api/characters/${c.id}/chat/pictures/${p.id}/again`, { method: 'POST' });
+    const answer = await response.json();
+    if (talk !== mine) return;
+    if (response.ok) { mine.note = null; takeTalk(answer); }
+    else mine.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.';
+  } catch { if (talk === mine) mine.note = 'PACh did not answer. The picture is as it was.'; }
+  if (talk === mine) drawLines();
+}
+
+/** The picture that goes with a line: on its way, here, or why it never came. */
+function picture(c, l) {
+  const p = l.picture;
+  if (!p) return null;
+  if (p.status === 'making') {
+    return el('div', { class: 'pic writing' }, l.who === 'note' ? 'Drawing…' : `${c.name} is getting a picture ready…`);
+  }
+  if (p.status === 'failed') {
+    return el('div', { class: 'pic' }, el('span', { class: 'hint bad' }, `The picture did not come: ${p.error || 'no reason given'}`),
+      el('button', { class: 'mark', onclick: () => redraw(c, p) }, 'Try again'));
+  }
+  if (!shownPictures[p.id]) {
+    const src = `api/characters/${c.id}/pictures/${p.id}`;
+    shownPictures[p.id] = el('a', { href: src, target: '_blank', rel: 'noopener', title: 'Open at full size' },
+      el('img', { src, alt: `A picture from ${c.name}`,
+        onload: (ev) => {      // it arrives after the lines were drawn: stay at the end if that is where we were
+          const page = document.documentElement;
+          if (window.innerHeight + window.scrollY >= page.scrollHeight - ev.target.height - 200) window.scrollTo(0, page.scrollHeight);
+        } }));
+  }
+  return el('div', { class: 'pic' }, shownPictures[p.id],
+    el('button', { class: 'mark', title: p.prompt ? `Asked for: ${p.prompt}` : 'The same words, a different picture',
+      onclick: () => redraw(c, p) }, 'Draw it again'));
+}
+
 /** The lines and what can be done to the last of them. The box being typed in is left alone. */
 function drawLines(toEnd) {
   const c = current();
@@ -839,10 +894,11 @@ function drawLines(toEnd) {
   let day = null;
   for (const l of talk.lines) {
     if (dayKey(l.ts) !== day) { day = dayKey(l.ts); out.push(el('div', { class: 'day' }, dayName(l.ts))); }
-    if (l.who === 'note') { out.push(el('div', { class: 'line note' }, l.text)); continue; }
+    if (l.who === 'note') { out.push(el('div', { class: 'line note' }, l.text, picture(c, l))); continue; }
     const hers = l.who === 'self';
     out.push(el('div', { class: `line ${hers ? 'hers' : 'yours'}${l.wait ? ' wait' : ''}` },
       el('div', { class: `said ${hers ? 'hers' : 'yours'}` }, rich(l.text)),
+      picture(c, l),
       el('small', { title: new Date(l.ts).toLocaleString() }, clock(l.ts), l.started ? ` · ${c.name} wrote first` : '')));
   }
   if (!talk.lines.length && talk.rev) out.push(el('p', { class: 'none' }, `Nothing said here yet. Write to ${c.name} below.`));

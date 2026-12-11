@@ -21,6 +21,13 @@ services:
       PACH_REFRESH_CARD: ${PACH_REFRESH_CARD:-0}
       # How many times a day each character may get in touch with others in the same world. 0 = never.
       PACH_PEER_MESSAGES: ${PACH_PEER_MESSAGES:-3}
+      # A Stable Diffusion server (AUTOMATIC1111 API), so characters can send pictures on the chat page.
+      # Empty = no pictures. The rest only matter with it set; see .env.example.
+      PACH_IMAGE_URL: ${PACH_IMAGE_URL:-}
+      PACH_IMAGE_PARAMS: ${PACH_IMAGE_PARAMS:-}
+      PACH_IMAGE_STYLE: ${PACH_IMAGE_STYLE:-}
+      PACH_IMAGE_NEGATIVE: ${PACH_IMAGE_NEGATIVE:-}
+      PACH_PICTURE_CHANCE: ${PACH_PICTURE_CHANCE:-0.25}
     volumes:
       # The characters' records. Set PACH_DATA to an absolute path outside the repository folder
       # when a tool (Komodo, a CI job) may delete and re-clone that folder.

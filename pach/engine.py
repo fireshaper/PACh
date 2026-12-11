@@ -23,6 +23,7 @@ from pathlib import Path
 from . import cards, memory
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
+from .pictures import ASKED as _PICTURE_ASKED
 from .store import CharacterConfig, RecordStore
 from .tools import ENDED as _ENDED
 from .tools import sealed as _sealed
@@ -469,6 +470,8 @@ class TickEngine:
         # Characters whose cards name the same world can get in touch with each other, this many times
         # a day each at most. 0 turns it off.
         self.peer_cap = 3
+        # Set where pictures can be made and shown (the chat page, with an image server linked).
+        self.pictures = False
 
     # -- public ----------------------------------------------------------
     def remove(self, cid: int) -> None:
@@ -954,6 +957,11 @@ class TickEngine:
                     if e["type"] == "chat" and e["id"] not in in_view][:5]
         if memories:
             parts += ["## Things you remember", "\n".join(f"- {e['text'][:300]}" for e in memories)]
+        if self.pictures and history and _PICTURE_ASKED.search(history[-1]["content"]):
+            parts += ["## A picture",
+                      f"{user} is asking for a picture. You can send one, and it goes out with your reply by "
+                      "itself: say in a few words what you are sending. Do not say you are unable to, and do "
+                      "not describe it at length."]
         # Last, where it carries most weight with small models.
         parts += ["## Before you answer", CHAT_HONESTY.format(user=user)]
         if news:

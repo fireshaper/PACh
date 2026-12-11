@@ -51,7 +51,8 @@ def extract_json(text: str) -> dict | None:
 class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
-    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500, "presence": 60}
+    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500, "presence": 60,
+                  "picture": 220, "looks": 160}
 
     # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
     # not enough: KoboldCpp 1.123 with a roleplay model answers it with an empty array.
@@ -76,6 +77,8 @@ class OpenAICompatBackend:
                        "type": "object", "properties": {"from": {"type": "integer"}, "doing": _TEXT},
                        "required": ["from", "doing"]}}},
                    "required": ["day"]},
+        "picture": {"type": "object", "properties": {"in_picture": {"type": "boolean"}, "prompt": _TEXT},
+                    "required": ["in_picture", "prompt"]},
         "presence": {"type": "object",
                      "properties": {"where": {"type": "string", "enum": ["here", "coming", "away", "same"]},
                                     "minutes": {"type": ["integer", "null"]}},
@@ -141,6 +144,8 @@ class ScriptedModel:
         "mood": '{"mood": ""}',
         "rhythm": '{"day": []}',
         "presence": '{"where": "same", "minutes": null}',
+        "picture": '{"in_picture": true, "prompt": "standing in a doorway, morning light"}',
+        "looks": "woman in her thirties, dark hair tied back, grey eyes, a worn wool jumper",
     }
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:
@@ -209,6 +214,12 @@ class DemoModel:
 
     def _arcs(self, user: str) -> str:
         return json.dumps({"threads": []})
+
+    def _picture(self, user: str) -> str:
+        return json.dumps({"in_picture": True, "prompt": "at a desk by a window, writing, late afternoon light"})
+
+    def _looks(self, user: str) -> str:
+        return "a person in a plain coat, short dark hair"
 
     def _mood(self, user: str) -> str:
         return json.dumps({"mood": "content with the day so far"})

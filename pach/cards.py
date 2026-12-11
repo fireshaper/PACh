@@ -64,6 +64,9 @@ def normalize(raw: dict, user_name: str = "the user") -> dict:
     ext = d.get("extensions") if isinstance(d.get("extensions"), dict) else {}
     ours = ext.get("pach") if isinstance(ext.get("pach"), dict) else {}
     card["world"] = str(d.get("world") or ours.get("world") or ext.get("world") or "").strip()
+    # Ours too: how the character looks, in the words an image generator takes. Worked out from the
+    # description the first time a picture is made, if the card does not say.
+    card["looks"] = " ".join(str(ours.get("looks") or "").split())
 
     book = d.get("character_book") or {}
     entries = book.get("entries") or []

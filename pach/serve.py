@@ -24,6 +24,7 @@ from .cards import fill_macros, load_card
 from .clock import SystemClock
 from .engine import TickEngine, _local
 from .models import DemoModel, OpenAICompatBackend
+from .pictures import A1111
 from .scheduler import Scheduler
 from .store import CharacterConfig, RecordStore
 from .talk import Busy, Talk
@@ -40,8 +41,8 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
 # What the dashboard may set a daily limit to. The token pools must leave room for a reply and
 # for the slice held back for reflection; 0 messages means she never writes first.
 LIMIT_BOUNDS = {"daily_tokens_chat": (5_000, 1_000_000_000), "daily_tokens_auto": (5_000, 1_000_000_000),
-                "daily_message_cap": (0, 50)}
-EDITABLE = ("description", "personality", "scenario", "mes_example", "world")     # what the dashboard may rewrite
+                "daily_message_cap": (0, 50), "daily_picture_cap": (0, 200)}
+EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "looks")   # what the dashboard may rewrite
 
 
 def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
@@ -52,8 +53,9 @@ def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
     if card["name"].lower() != char["name"].lower():
         raise ValueError(f"it is now a card for {card['name']}, not {char['name']}")
     fields = {k: card[k] for k in (*EDITABLE, "first_mes", "lore")}
-    if not card["world"]:
-        del fields["world"]     # a file that names no world leaves the one set on the dashboard alone
+    for ours in ("world", "looks"):
+        if not card[ours]:
+            del fields[ours]    # a file that does not say leaves what was set on the dashboard alone
     return store.change_card(cid, fields, f"read again from {Path(path).name}")
 
 
@@ -99,12 +101,13 @@ def waiting_cards(store: RecordStore, folders, card_files: dict[int, str]) -> li
 def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1", port: int = 8000,
                 card_files: dict[int, str] | None = None, password: str | None = None,
                 card_folders: list | None = None, uploads: str | Path | None = None,
-                user_name: str = "the user"):
+                user_name: str = "the user", talk: Talk | None = None):
     card_files = {} if card_files is None else card_files      # character id -> their card file
     # Where card files are looked for, uploaded ones first, so a newer upload stands in for an older file.
     card_folders = ([uploads] if uploads else []) + list(card_folders or [])
     # The chat page's conversations.
-    talk = Talk(store, engine, lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True)) if engine else None
+    say = lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True)
+    talk = talk or (Talk(store, engine, say) if engine else None)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -112,13 +115,14 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
         def log_message(self, fmt, *args):  # keep the console for tick output
             pass
 
-        def _send(self, status: int, body: bytes, content_type: str = "application/json") -> None:
+        def _send(self, status: int, body: bytes, content_type: str = "application/json",
+                  cache: str = "no-store") -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             # Nothing here is worth a browser keeping: the page changes with every update of PACh
             # and the rest is live. Without this a phone goes on showing last week's dashboard.
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             try:
                 self.end_headers()
                 self.wfile.write(body)
@@ -205,7 +209,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     file = card_files.get(person["id"])
                     person["card_file"] = Path(file).name if file else None
                 self._json(200, {"now": store._now(), "characters": people, "user_name": user_name,
-                                 "can_upload": bool(uploads),
+                                 "can_upload": bool(uploads), "pictures": bool(talk and talk.painter),
                                  "cards": [{k: v for k, v in card.items() if k != "path"} for card in waiting]})
             elif path.startswith("/api/characters/") and path.endswith("/chat"):
                 cid = path.split("/")[3]
@@ -213,6 +217,12 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     return self._error(404, "no such character")
                 rev = re.search(r"[?&]rev=([\w.]+)", self.path)
                 self._json(200, talk.view(int(cid), rev.group(1) if rev else None))
+            elif re.fullmatch(r"/api/characters/\d+/pictures/\d+", path):
+                found = talk.picture_file(int(path.split("/")[3]), int(path.split("/")[5])) if talk else None
+                if not found:
+                    return self._error(404, "no such picture")
+                # A picture never changes once made (drawn again, it is a new one), so a browser may keep it.
+                self._send(200, found[0], found[1], cache="private, max-age=31536000, immutable")
             elif path == "/feed":
                 lines = []
                 for c in store.list_characters():
@@ -347,6 +357,19 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._error(400, str(e))
             self._json(200, answer)
 
+        def _repaint(self, cid: str, pid: str) -> None:
+            """The chat page's "Draw it again" on a picture. It takes nothing from the request but which."""
+            self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 10_000))
+            if (not talk or not cid.isdigit() or not pid.isdigit()
+                    or int(cid) not in {c["id"] for c in store.list_characters()}):
+                return self._error(404, "no such picture")
+            try:
+                self._json(200, talk.repaint(int(cid), int(pid)))
+            except Busy:
+                self._error(409, "that picture is still being made")
+            except ValueError as e:
+                self._error(404, str(e))
+
         def _add_card(self) -> None:
             """The dashboard's Add: import one of the card files that are waiting. The request names the
             file, which must be one of those found on this machine, and what the character calls the user."""
@@ -420,6 +443,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if not isinstance(given, dict) or given.get("name") != name:
                 return self._error(400, f"to remove {name}, send their name exactly")
             engine.remove(int(cid))
+            if talk:
+                talk.forget(int(cid))
             card_files.pop(int(cid), None)
             print(f"[{time.strftime('%H:%M')}] dashboard  {name} removed for good", flush=True)
             self._json(200, {"removed": name})
@@ -502,6 +527,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if (len(parts) == 6 and parts[:3] == ["", "api", "characters"] and parts[4] == "chat"
                     and parts[5] in ("again", "edit")):
                 return self._talk(parts[3], parts[5])
+            if (len(parts) == 8 and parts[:3] == ["", "api", "characters"] and parts[4:6] == ["chat", "pictures"]
+                    and parts[7] == "again"):
+                return self._repaint(parts[3], parts[6])
             if path.startswith("/api/characters/") and path.endswith("/refresh-lore"):
                 return self._refresh_lore(path.split("/")[3])
             if path not in ("/v1/chat/completions", "/chat/completions"):
@@ -634,6 +662,23 @@ def main() -> None:
                     help="do not work out from what you say whether you are with a character in person")
     ap.add_argument("--no-rhythm", action="store_true",
                     help="do not give characters an ordinary day (what they are usually doing at each hour)")
+    ap.add_argument("--image-url", default=os.environ.get("PACH_IMAGE_URL", "").strip() or None, metavar="URL",
+                    help="a Stable Diffusion server with the AUTOMATIC1111 API (A1111, Forge, SD.Next, or KoboldCpp "
+                         "with an image model), e.g. http://192.168.1.50:7860: characters can then send pictures "
+                         "on the chat page; also PACH_IMAGE_URL")
+    ap.add_argument("--image-params", default=os.environ.get("PACH_IMAGE_PARAMS", "").strip() or None, metavar="JSON",
+                    help="extra fields sent with every picture request, e.g. "
+                         "'{\"width\": 832, \"height\": 1216, \"steps\": 28, \"cfg_scale\": 6, "
+                         "\"sampler_name\": \"Euler a\"}'; also PACH_IMAGE_PARAMS")
+    ap.add_argument("--image-style", default=os.environ.get("PACH_IMAGE_STYLE", ""), metavar="WORDS",
+                    help="put in front of every picture's prompt: the look of the pictures, or the quality words "
+                         "your image model wants; also PACH_IMAGE_STYLE")
+    ap.add_argument("--image-negative", default=os.environ.get("PACH_IMAGE_NEGATIVE") or None, metavar="WORDS",
+                    help="the negative prompt sent with every picture, in place of PACh's own; also PACH_IMAGE_NEGATIVE")
+    ap.add_argument("--picture-chance", type=float, default=float(os.environ.get("PACH_PICTURE_CHANCE") or 0.25),
+                    metavar="CHANCE",
+                    help="chance that a message a character starts on her own comes with a picture (default 0.25; "
+                         "0 for only when she says she is sending one); also PACH_PICTURE_CHANCE")
     ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept other machines; set a password with it")
     ap.add_argument("--password-file", metavar="FILE",
                     help="file holding the password every request must carry: the dashboard asks for it, and "
@@ -688,11 +733,23 @@ def main() -> None:
     scheduler = Scheduler(store, engine, clock, on_tick=show)
     stop = threading.Event()
     threading.Thread(target=run_scheduler, args=(scheduler, stop), daemon=True).start()
+    try:
+        image_params = json.loads(args.image_params) if args.image_params else {}
+        if not isinstance(image_params, dict):
+            raise ValueError("not a JSON object")
+    except ValueError as e:
+        raise SystemExit(f"--image-params (PACH_IMAGE_PARAMS) must be a JSON object, like "
+                         f'{{"width": 832, "height": 1216}}: {e}')
+    painter = A1111(args.image_url, image_params) if args.image_url else None
+    talk = Talk(store, engine, lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True),
+                painter, root / "pictures", args.image_style, args.image_negative, args.picture_chance)
     server = make_server(store, engine, args.host, args.port, card_files, password or None,
-                         card_folders, uploads, args.user_name)
+                         card_folders, uploads, args.user_name, talk)
     names = ", ".join(c["name"] for c in store.list_characters()) or "nobody yet"
     print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")
+    if painter:
+        print(f"Pictures are drawn by {painter.url}")
     if password:
         print("A password is required: the dashboard asks for it, and SillyTavern sends it as the API key.")
     elif args.host not in ("127.0.0.1", "localhost", "::1"):

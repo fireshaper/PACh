@@ -2027,3 +2027,244 @@ class TalkTests(Base):
         finally:
             server.shutdown()
             server.server_close()
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
+
+
+class Easel:
+    """A stand-in image server: remembers what it was asked for and hands back a small file."""
+
+    def __init__(self):
+        self.asked, self.fail = [], None
+
+    def make(self, prompt, negative=""):
+        self.asked.append((prompt, negative))
+        if self.fail:
+            from pach.pictures import PictureError
+            raise PictureError(self.fail)
+        return PNG + bytes([len(self.asked)]), "png"
+
+
+class PictureTests(Base):
+    """Pictures on the chat page: asked for, or her own idea, drawn by an image server PACh is linked to."""
+
+    def setUp(self):
+        super().setUp()
+        from pach.talk import Talk
+        self.cid = self.store.create_character(
+            "Ada", {"name": "Ada", "description": "Ada keeps bees. She is 41, with red hair."},
+            CharacterConfig(user_name="Rory"))
+        self.easel = Easel()
+        self.talk = Talk(self.store, self.engine, painter=self.easel, folder=self.root / "pictures",
+                         style="oil painting", chance=0)
+        self.talk._spawn = lambda work: work()        # drawn before the call returns, not on a thread
+
+    def pictures(self, view=None):
+        return [(l["who"], l["picture"]["status"]) for l in (view or self.talk.view(self.cid))["lines"] if "picture" in l]
+
+    def purposes(self):
+        return [c[0] for c in self.model.calls]
+
+    def test_a_picture_asked_for_comes_with_her_reply(self):
+        self.script("*holds the phone up to the hive* There.", purpose="chat")
+        self.script("Prompt: woman, 41, red hair, Ada's bee veil", purpose="looks")
+        self.script('{"in_picture": true, "prompt": "Ada beside a hive, holding a frame of honeycomb, sunlight"}',
+                    purpose="picture")
+        view = self.talk.send(self.cid, "Can you send me a photo of you with the bees?")
+        self.assertEqual(self.pictures(view), [("self", "done")])
+        # The look of the pictures, how she looks, then the moment. Her name is not a word to draw.
+        prompt, negative = self.easel.asked[0]
+        self.assertEqual(prompt, "oil painting, woman, 41, red hair, bee veil, beside a hive, holding a frame of honeycomb, sunlight")
+        self.assertIn("watermark", negative)
+        self.assertEqual(view["lines"][-1]["picture"]["prompt"], prompt)
+        # She was told she can send one, and how she looks is kept on the card and not asked for twice.
+        chat = next(c for c in self.model.calls if c[0] == "chat")
+        self.assertIn("is asking for a picture", chat[1])
+        self.assertEqual(self.store.get_character(self.cid)["seed_card"]["looks"], "woman, 41, red hair, bee veil")
+        self.script("*sends a photo of the garden*", purpose="chat")
+        self.talk.send(self.cid, "And one more picture, please?")
+        self.assertEqual(self.purposes().count("looks"), 1)
+        # The file is there to be shown.
+        raw, kind = self.talk.picture_file(self.cid, view["lines"][-1]["picture"]["id"])
+        self.assertEqual((raw[:8], kind), (PNG[:8], "image/png"))
+        self.assertIsNone(self.talk.picture_file(self.cid, 999))
+
+    def test_nothing_is_drawn_when_nothing_calls_for_it(self):
+        self.script("The hives are quiet today.", purpose="chat")
+        view = self.talk.send(self.cid, "How are the bees? I saw a picture of a wasp once.")
+        self.assertEqual((self.pictures(view), self.easel.asked), ([], []))
+        self.assertNotIn("picture", self.purposes())
+
+    def test_she_can_send_one_without_being_asked(self):
+        self.script("Look at this. *sends a photo of the swarm in the apple tree*", purpose="chat")
+        self.script('{"in_picture": false, "prompt": "a swarm of bees hanging in an apple tree"}', purpose="picture")
+        view = self.talk.send(self.cid, "Anything happen today?")
+        self.assertEqual(self.pictures(view), [("self", "done")])
+        # She is not in it, so how she looks is left out.
+        self.assertEqual(self.easel.asked[0][0], "oil painting, a swarm of bees hanging in an apple tree")
+        self.assertNotIn("is asking for a picture", next(c for c in self.model.calls if c[0] == "chat")[1])
+
+    def test_a_message_she_started_may_come_with_one(self):
+        self.talk.view(self.cid)
+        self.store.add_message(self.cid, "out", "initiated", "The first frost came overnight.")
+        self.assertEqual(self.pictures(), [])                      # chance is 0 here
+        self.store.add_message(self.cid, "out", "initiated", "*sends a picture of the frost on the hives*")
+        self.assertEqual(self.pictures(), [("self", "done")])
+        self.talk.chance = 1
+        self.store.add_message(self.cid, "out", "initiated", "Maud is laying again.")
+        view = self.talk.view(self.cid)
+        self.assertEqual(self.pictures(view), [("self", "done"), ("self", "done")])
+        self.assertTrue(view["lines"][-1]["started"])
+
+    def test_the_daily_limit_and_asking_outright(self):
+        self.store.set_limits(self.cid, {"daily_picture_cap": 1})
+        self.script("*sends a photo*", "*sends another photo*", purpose="chat")
+        self.talk.send(self.cid, "Send me a picture of the hives?")
+        view = self.talk.send(self.cid, "Send me another picture?")
+        self.assertEqual(len(self.easel.asked), 1)
+        self.assertEqual(view["lines"][-1]["who"], "note")
+        self.assertIn("today's 1", view["lines"][-1]["text"])
+        # Asked outright, one is always drawn, and she is not asked to answer.
+        calls = self.purposes().count("chat")
+        view = self.talk.send(self.cid, "!picture the hives   at dusk")
+        self.assertEqual(self.pictures(view)[-1], ("note", "done"))
+        self.assertEqual(view["lines"][-1]["text"], "A picture: the hives at dusk")
+        self.assertEqual(self.purposes().count("chat"), calls)
+        self.assertIn("has asked for a picture of: the hives at dusk", self.model.calls[-1][2])
+        self.assertEqual(self.store.overview(self.cid)["budget"]["pictures"], {"spent": 2, "cap": 1})
+
+    def test_a_picture_that_did_not_come_can_be_tried_again(self):
+        self.easel.fail = "URLError: connection refused"
+        self.script("*sends a photo*", purpose="chat")
+        view = self.talk.send(self.cid, "Send me a picture of the hives?")
+        failed = view["lines"][-1]["picture"]
+        self.assertEqual((failed["status"], failed["error"]), ("failed", "URLError: connection refused"))
+        self.assertEqual(self.store.pictures_today(self.cid), 0)       # one that never came is not counted
+        self.easel.fail = None
+        asked = self.purposes().count("picture")
+        view = self.talk.repaint(self.cid, failed["id"])
+        again = view["lines"][-1]["picture"]
+        self.assertEqual((again["status"], again["prompt"]), ("done", failed["prompt"]))
+        self.assertNotEqual(again["id"], failed["id"])
+        self.assertEqual(self.purposes().count("picture"), asked)       # the same words, not written again
+        # Drawn again, the old file goes.
+        self.talk.repaint(self.cid, again["id"])
+        self.assertEqual(len(list((self.root / "pictures" / str(self.cid)).iterdir())), 1)
+        with self.assertRaises(ValueError):
+            self.talk.repaint(self.cid, again["id"])
+
+    def test_a_reply_written_again_loses_its_picture(self):
+        self.script("*sends a photo of the hives*", "No, the camera is broken.", purpose="chat")
+        self.talk.send(self.cid, "What are you up to?")
+        self.assertEqual(self.pictures(), [("self", "done")])
+        view = self.talk.again(self.cid)
+        self.assertEqual(self.pictures(view), [])
+        self.assertEqual(list((self.root / "pictures" / str(self.cid)).iterdir()), [])
+
+    def test_without_an_image_server_there_are_no_pictures(self):
+        from pach.talk import Talk
+        self.engine.pictures = False
+        plain = Talk(self.store, self.engine)
+        self.script("*sends a photo*", purpose="chat")
+        view = plain.send(self.cid, "Send me a picture?")
+        self.assertEqual(self.pictures(view), [])
+        self.assertFalse(self.engine.pictures)
+        self.assertIn("No image server", plain.send(self.cid, "!picture the hives")["lines"][-1]["text"])
+
+    def test_the_words_that_ask_for_a_picture(self):
+        from pach.pictures import ASKED, SENT, one_line, read_prompt
+        for yes in ("send me a pic", "Can I see a photo of the lamp?", "draw me a sketch of it", "Selfie?",
+                    "take a picture for me", "show me a photograph of the harbour"):
+            self.assertTrue(ASKED.search(yes), yes)
+        for no in ("I saw a picture of my dad today", "that paints a grim picture", "what a day",
+                   "The picture on the wall fell down."):
+            self.assertFalse(ASKED.search(no), no)
+        for yes in ("*sends a photo of the tide*", "Here's a picture of it.", "I took a snapshot for you"):
+            self.assertTrue(SENT.search(yes), yes)
+        self.assertFalse(SENT.search("I can picture it now."))
+        self.assertEqual(read_prompt('Sure! {"in_picture": false, "prompt": "a harbour at dusk,  boats"}'),
+                         (False, "a harbour at dusk, boats"))
+        self.assertEqual(read_prompt('"a harbour at dusk, boats"\n\nThis shows the harbour.'), (True, "a harbour at dusk, boats"))
+        self.assertLessEqual(len(one_line("a, " * 400)), 500)
+
+    def test_the_link_to_the_image_server(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from pach.pictures import A1111, PictureError
+        got, answer = [], [{"images": [base64.b64encode(PNG).decode()]}]
+
+        class Fake(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                got.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                body = json.dumps(answer[0]).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        fake = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{fake.server_address[1]}"
+            for url in (base, base + "/", base + "/sdapi/v1", base + "/sdapi/v1/txt2img"):
+                self.assertEqual(A1111(url).url, base + "/sdapi/v1/txt2img")
+            raw, ext = A1111(base, {"width": 832, "steps": 30}).make("a hive", "blurry")
+            self.assertEqual((raw, ext), (PNG, "png"))
+            path, sent = got[-1]
+            self.assertEqual(path, "/sdapi/v1/txt2img")
+            self.assertEqual((sent["prompt"], sent["negative_prompt"], sent["width"], sent["steps"]),
+                             ("a hive", "blurry", 832, 30))
+            for bad in ({"images": []}, {"error": "no model loaded"}, {"images": [base64.b64encode(b"<html>").decode()]}):
+                answer[0] = bad
+                with self.assertRaises(PictureError):
+                    A1111(base).make("a hive")
+        finally:
+            fake.shutdown()
+            fake.server_close()
+        with self.assertRaises(PictureError):
+            A1111("http://127.0.0.1:9", timeout=2).make("a hive")
+
+    def test_the_page_over_http(self):
+        self.script("*sends a photo of the hives*", purpose="chat")
+        view = self.talk.send(self.cid, "What are you up to?")
+        pid = view["lines"][-1]["picture"]["id"]
+        server = make_server(self.store, self.engine, port=0, talk=self.talk)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/"
+
+        def post(path, body=b"", kind=None):
+            request = urllib.request.Request(base + path, data=body, method="POST",
+                                             headers={"Content-Type": kind} if kind else {})
+            try:
+                with urllib.request.urlopen(request, timeout=10) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.load(e)
+
+        try:
+            with urllib.request.urlopen(base + "state") as resp:
+                self.assertTrue(json.load(resp)["pictures"])
+            with urllib.request.urlopen(f"{base}characters/{self.cid}/pictures/{pid}") as resp:
+                self.assertEqual((resp.headers["Content-Type"], resp.read()[:8]), ("image/png", PNG[:8]))
+                self.assertIn("immutable", resp.headers["Cache-Control"])
+            with self.assertRaises(urllib.error.HTTPError) as missing:
+                urllib.request.urlopen(f"{base}characters/{self.cid}/pictures/999")
+            self.assertEqual(missing.exception.code, 404)
+            missing.exception.close()
+            status, answer = post(f"characters/{self.cid}/chat/pictures/{pid}/again")
+            self.assertEqual((status, answer["lines"][-1]["picture"]["status"]), (200, "done"))
+            self.assertEqual(post(f"characters/{self.cid}/chat/pictures/{pid}/again")[0], 404)
+            self.assertEqual(post(f"characters/{self.cid}/limits", b'{"daily_picture_cap": 0}', "application/json"),
+                             (200, {"changed": ["daily_picture_cap"]}))
+            self.assertEqual(post(f"characters/{self.cid}/card", json.dumps({"looks": "red hair, bee veil"}).encode(),
+                                  "application/json"), (200, {"changed": ["looks"]}))
+            # Removed, her pictures go with her.
+            self.assertEqual(post(f"characters/{self.cid}/remove", b'{"name": "Ada"}', "application/json")[0], 200)
+            self.assertFalse((self.root / "pictures" / str(self.cid)).exists())
+        finally:
+            server.shutdown()
+            server.server_close()

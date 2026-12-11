@@ -7,19 +7,26 @@ is a table of ours (`lines`), and the page says which it is.
 
 from __future__ import annotations
 
+import random
 import re
+import shutil
 import threading
 import time
 from datetime import timedelta
+from pathlib import Path
 
+from .cards import card_block
 from .clock import iso, parse
 from .engine import TickEngine
+from .models import ModelError
+from .pictures import ASKED, LOOKS_SYSTEM, NEGATIVE, PROMPT_SYSTEM, SENT, PictureError, kind_of, one_line, read_prompt
 from .store import RecordStore
 
 MAX_TEXT = 8_000          # characters in one message from the page
 HISTORY = 80              # spoken lines handed to the engine; it keeps what fits and is current
 CARRIED = 6               # lines of an earlier conversation, held elsewhere, that a new transcript opens with
 _COMMAND = re.compile(r"\s*![a-z]+\b", re.I)
+_PICTURE = re.compile(r"\s*!(?:picture|pic|photo)\b\s*(.*)", re.I | re.S)     # a picture, asked for outright
 
 
 class Busy(Exception):
@@ -27,13 +34,27 @@ class Busy(Exception):
 
 
 class Talk:
-    def __init__(self, store: RecordStore, engine: TickEngine, log=None):
+    def __init__(self, store: RecordStore, engine: TickEngine, log=None, painter=None, folder=None,
+                 style: str = "", negative: str | None = None, chance: float = 0.25):
         self.store, self.engine = store, engine
         self.log = log or (lambda line: None)      # the server's console
         self._lock = threading.Lock()
         self._writing: set[int] = set()
         self._changes = 0
         self._born = int(time.time())      # so a page open across a restart asks for everything again
+        # Pictures: `painter` is the image server (anything with make(prompt, negative) -> (bytes, ext)),
+        # `folder` where the files are kept. Without both there are none.
+        self.painter = painter if folder else None
+        self.folder = Path(folder) if folder else None
+        self.style = style.strip()                 # put in front of every prompt: the look of the pictures
+        self.negative = NEGATIVE if negative is None else negative
+        self.chance = chance                       # that a message she starts on her own comes with one
+        self.rng = random.Random()
+        self._easel = threading.Lock()             # one picture at a time: the image server has one GPU
+        self._spawn = lambda work: threading.Thread(target=work, daemon=True).start()
+        if self.painter:
+            engine.pictures = True
+            store.fail_unfinished_pictures("PACh was restarted while it was being made")
 
     # -- reading ---------------------------------------------------------
     def _touch(self) -> None:
@@ -77,9 +98,15 @@ class Talk:
                 for ts, _, who, text, message_id in sorted(opening, key=lambda o: o[:2]):
                     self.store.add_line(cid, who, text, message_id=message_id, ts=ts)
                     self._changes += 1
+            fresh = []
             for m in self.store.started_not_shown(cid, day_ago):
-                self.store.add_line(cid, "self", m["text"], message_id=m["id"], ts=m["ts"])
+                fresh.append((self.store.add_line(cid, "self", m["text"], message_id=m["id"], ts=m["ts"]), m["text"]))
                 self._changes += 1
+        # Something she wrote on her own may come with a picture: when she says she is sending one,
+        # and now and then when she does not.
+        for line_id, text in fresh:
+            if self.painter and (SENT.search(text) or self.rng.random() < self.chance):
+                self._picture(cid, line_id)
 
     def view(self, cid: int, rev: str | None = None, failed: str | None = None) -> dict:
         """What the page shows. Given the `rev` it already has, the answer is short when nothing changed."""
@@ -94,8 +121,11 @@ class Talk:
         total = self.store.line_count(cid)
         spoken = [l for l in lines if l["who"] != "note"]
         last = spoken[-1] if spoken else None
+        pictures = self.store.line_pictures(cid) if self.painter else {}
         out["lines"] = [{"id": l["id"], "who": l["who"], "text": l["text"], "ts": l["ts"],
-                         "started": l["message_id"] is not None} for l in lines]
+                         "started": l["message_id"] is not None,
+                         **({"picture": {k: pictures[l["id"]][k] for k in ("id", "status", "error", "prompt")}}
+                            if l["id"] in pictures else {})} for l in lines]
         out["earlier"] = total - len(lines)
         # What can be done to the end of the conversation, so the page does not have to work it out.
         out["can"] = {
@@ -149,10 +179,16 @@ class Talk:
                 self.log(f"chat       {name}: FAILED: {failed}")
             elif not (result.reply or "").strip():
                 failed = "the reply came back empty"
-            elif hers:
-                self.store.update_line(hers["id"], result.reply)
             else:
-                self.store.add_line(cid, "self", result.reply)
+                if hers:
+                    self.store.update_line(hers["id"], result.reply)
+                    self._drop(cid, line_id=hers["id"])        # the picture went with the reply that is gone
+                at = hers["id"] if hers else self.store.add_line(cid, "self", result.reply)
+                asked = ASKED.search((self.store.line(cid, mine["id"]) or {}).get("text") or "")
+                if self.painter and (asked or SENT.search(result.reply)) and not self._picture(cid, at) and asked:
+                    cap = self.store.get_character(cid)["config"].daily_picture_cap
+                    self.store.add_line(cid, "note", f"No picture: {name} has sent today's {cap}. The limit is under "
+                                                     "Daily limits on the Card tab, and !picture always draws one.")
             if not failed and result.outcome == "replied":
                 self.log(f"chat       {name}: {result.reply[:90]!r}  ({result.tokens} tok)")
         finally:
@@ -169,6 +205,18 @@ class Talk:
         if len(text) > MAX_TEXT:
             raise ValueError(f"that is over {MAX_TEXT:,} characters")
         self._sync(cid)       # a message she started just now comes before the answer to it
+        wanted = _PICTURE.match(text)
+        if wanted:
+            what = " ".join(wanted.group(1).split())
+            self.store.add_line(cid, "user", text)
+            if not self.painter:
+                self.store.add_line(cid, "note", "No image server is linked. Start PACh with --image-url "
+                                                 "(PACH_IMAGE_URL in the .env file).")
+            else:
+                at = self.store.add_line(cid, "note", f"A picture: {what}" if what else "A picture of this moment.")
+                self._picture(cid, at, what or None, forced=True)
+            self._touch()
+            return self.view(cid)
         if _COMMAND.match(text):
             answer = self.engine.chat(cid, text).reply or ""
             self.store.add_line(cid, "user", text)
@@ -205,3 +253,126 @@ class Talk:
         self.store.update_line(mine["id"], text)
         hers = spoken[-1] if spoken[-1]["who"] == "self" else None
         return self._reply(cid, mine, hers, replace=True)
+
+    # -- pictures --------------------------------------------------------
+    def _picture(self, cid: int, line_id: int, asked: str | None = None, forced: bool = False,
+                 prompt: str | None = None) -> bool:
+        """Start a picture to go with a line. False if there is no image server, or she has sent
+        today's share and nobody insisted."""
+        if not self.painter:
+            return False
+        if not forced and self.store.pictures_today(cid) >= self.store.get_character(cid)["config"].daily_picture_cap:
+            return False
+        pid = self.store.add_picture(cid, line_id, prompt or "")
+        self._touch()
+        self._spawn(lambda: self._paint(cid, pid, line_id, asked, prompt))
+        return True
+
+    def _paint(self, cid: int, pid: int, line_id: int, asked: str | None, prompt: str | None) -> None:
+        """Write the prompt, have the image server draw it, keep the file. Runs on its own thread:
+        her reply is on the page long before the picture is."""
+        try:
+            with self._easel:
+                name = self.store.get_character(cid)["name"]
+                if not prompt:
+                    prompt = self._describe(cid, line_id, asked)
+                    self.store.set_picture(pid, "making", prompt=prompt)
+                raw, _ = self.painter.make(prompt, self.negative)
+                ext = kind_of(raw)[0]
+                folder = self.folder / str(cid)
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / f"{pid}.{ext}").write_bytes(raw)
+                self.store.set_picture(pid, "done", file=f"{pid}.{ext}")
+                if not self.store.picture(cid, pid):          # the line it went with was rewritten meanwhile
+                    (folder / f"{pid}.{ext}").unlink(missing_ok=True)
+                self.log(f"picture    {name}: {prompt[:110]!r}")
+        except (PictureError, ModelError, OSError) as e:
+            self.store.set_picture(pid, "failed", error=str(e)[:300])
+            self.log(f"picture    FAILED: {e}")
+        except KeyError:
+            pass                                              # the character was removed meanwhile
+        finally:
+            self._touch()
+
+    def _looks(self, char: dict) -> str:
+        """How she looks, in an image generator's words. Taken from the card; worked out from the
+        description once, and kept on the card, if the card does not say."""
+        looks = (char["seed_card"].get("looks") or "").strip()
+        if looks:
+            return looks
+        reply = self.engine.main.complete("looks", LOOKS_SYSTEM,
+                                          f"The description of {char['name']}:\n{card_block(char['seed_card'])[:3000]}")
+        self.store.charge(char["id"], "chat", reply.tokens, "looks")
+        looks = self._unnamed(one_line(reply.text, 300), char)
+        if looks:
+            self.store.change_card(char["id"], {"looks": looks}, "worked out from the description, for pictures")
+        return looks
+
+    @staticmethod
+    def _unnamed(text: str, char: dict) -> str:
+        """Without her name or the user's: to an image server a name is a stray word, or a real person."""
+        for name in (char["name"], char["config"].user_name):
+            if name and name.lower() != "the user":
+                text = re.sub(rf"\b{re.escape(name)}(?:'s)?\b", "", text, flags=re.I)
+        return re.sub(r"\s*,(?:\s*,)+", ",", " ".join(text.split())).strip(" ,")
+
+    def _describe(self, cid: int, line_id: int, asked: str | None) -> str:
+        """The prompt for the picture that goes with a line: the look of the pictures, how she looks
+        if she is in it, and what the moment shows."""
+        char = self.store.get_character(cid)
+        name, user = char["name"], char["config"].user_name
+        looks = self._looks(char)
+        said = [l for l in self.store.lines(cid) if l["who"] in ("user", "self") and l["id"] <= line_id
+                and not self._is_command(l)][-5:]
+        with_it = self.store.line(cid, line_id) or {}
+        doing = self.engine.usual_part(cid)
+        ask = [f"How {name} looks: {looks or '(not known)'}"]
+        if doing:
+            ask.append(f"What {name} is usually doing at this hour: {doing['doing']}")
+        if said:
+            ask.append("The conversation, newest last:\n" + "\n".join(
+                f"{user if l['who'] == 'user' else name}: {l['text'][:500]}" for l in said))
+        if asked:
+            ask.append(f"{user} has asked for a picture of: {asked[:300]}")
+        elif with_it.get("who") == "self":
+            ask.append(f"The picture goes with {name}'s last message above: what {name} is sending or showing "
+                       f"{user}, or failing that the moment {name} is in.")
+        else:
+            ask.append(f"The picture is of the moment {name} is in now.")
+        reply = self.engine.main.complete("picture", PROMPT_SYSTEM.format(name=name), "\n\n".join(ask))
+        self.store.charge(cid, "chat", reply.tokens, "picture")
+        with_her, scene = read_prompt(reply.text)
+        scene = self._unnamed(scene or one_line(asked or with_it.get("text") or "", 200).replace("*", ""), char)
+        return ", ".join(p.strip(" ,") for p in (self.style, looks if with_her else "", scene) if p.strip(" ,"))
+
+    def _drop(self, cid: int, line_id: int | None = None, pid: int | None = None) -> None:
+        for p in self.store.drop_pictures(cid, line_id, pid):
+            if p["file"] and self.folder:
+                (self.folder / str(cid) / p["file"]).unlink(missing_ok=True)
+
+    def repaint(self, cid: int, pid: int) -> dict:
+        """Draw a picture again: the same words, a different picture. Also how one that failed is retried."""
+        old = self.store.picture(cid, pid)
+        if not old or not self.painter:
+            raise ValueError("there is no such picture")
+        if old["status"] == "making":
+            raise Busy()
+        self._drop(cid, pid=pid)
+        self._picture(cid, old["line_id"], forced=True, prompt=old["prompt"] or None)
+        return self.view(cid)
+
+    def picture_file(self, cid: int, pid: int) -> tuple[bytes, str] | None:
+        """A finished picture: (its bytes, its content type)."""
+        p = self.store.picture(cid, pid)
+        if not p or p["status"] != "done" or not p["file"] or not self.folder:
+            return None
+        try:
+            raw = (self.folder / str(cid) / p["file"]).read_bytes()
+            return raw, kind_of(raw)[1]
+        except (OSError, PictureError):
+            return None
+
+    def forget(self, cid: int) -> None:
+        """A character was removed: their pictures go with them."""
+        if self.folder:
+            shutil.rmtree(self.folder / str(cid), ignore_errors=True)

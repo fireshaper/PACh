@@ -163,6 +163,17 @@ CREATE TABLE IF NOT EXISTS lines (
     ts TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS lines_char ON lines(character_id, id);
+CREATE TABLE IF NOT EXISTS pictures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,   -- never given out twice: a browser keeps a picture by its number
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    line_id INTEGER NOT NULL,           -- the line of the chat page's transcript it goes with
+    prompt TEXT NOT NULL DEFAULT '',    -- what the image server was asked for
+    status TEXT NOT NULL,               -- making | done | failed
+    file TEXT,                          -- its name in the record's pictures folder, once made
+    error TEXT,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pictures_line ON pictures(character_id, line_id);
 CREATE TABLE IF NOT EXISTS ticks (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
@@ -192,6 +203,7 @@ class CharacterConfig:
     tick_token_ceiling: int = 8_000
     min_wake_minutes: int = 5
     daily_message_cap: int = 5
+    daily_picture_cap: int = 6           # pictures she sends in a day, asked for or her own idea
     reflect_every: int = 12              # ticks
     loop_repeat_limit: int = 3           # an identical action is refused on this occurrence...
     loop_window: int = 6                 # ...within this many recent actions
@@ -281,7 +293,7 @@ class RecordStore:
         return before
 
     LIMITS = {"daily_tokens_chat": "chat tokens a day", "daily_tokens_auto": "own-time tokens a day",
-              "daily_message_cap": "messages started a day"}
+              "daily_message_cap": "messages started a day", "daily_picture_cap": "pictures a day"}
 
     def set_limits(self, cid: int, values: dict) -> list[str]:
         """Change a character's daily limits. Returns the names of those that changed; the feed says what to what."""
@@ -309,7 +321,8 @@ class RecordStore:
         if changed:
             card.update({k: fields[k] for k in changed})
             self._exec("UPDATE characters SET seed_card=? WHERE id=?", (json.dumps(card), cid))
-            label = {"mes_example": "example lines", "first_mes": "first message", "lore": "lorebook"}
+            label = {"mes_example": "example lines", "first_mes": "first message", "lore": "lorebook",
+                     "looks": "looks (for pictures)"}
             self.add_event(cid, "observation",
                            f"The card's {', '.join(label.get(k, k) for k in changed)} changed ({how}).",
                            importance=0.2, provenance="system",
@@ -625,6 +638,41 @@ class RecordStore:
             " AND ts > ? AND id NOT IN (SELECT message_id FROM lines WHERE character_id=? AND message_id IS NOT NULL)"
             " ORDER BY id", (cid, since, cid))
 
+    def line(self, cid: int, line_id: int) -> dict | None:
+        return self._one("SELECT * FROM lines WHERE character_id=? AND id=?", (cid, line_id))
+
+    # -- pictures that go with lines of the chat page ------------------------
+    def add_picture(self, cid: int, line_id: int, prompt: str = "") -> int:
+        return self._exec("INSERT INTO pictures(character_id, line_id, prompt, status, ts) VALUES (?,?,?,'making',?)",
+                          (cid, line_id, prompt, self._now()))
+
+    def set_picture(self, pid: int, status: str, file: str | None = None, error: str | None = None,
+                    prompt: str | None = None) -> None:
+        self._exec("UPDATE pictures SET status=?, file=COALESCE(?, file), error=?, prompt=COALESCE(?, prompt) WHERE id=?",
+                   (status, file, error, prompt, pid))
+
+    def picture(self, cid: int, pid: int) -> dict | None:
+        return self._one("SELECT * FROM pictures WHERE character_id=? AND id=?", (cid, pid))
+
+    def line_pictures(self, cid: int) -> dict[int, dict]:
+        """The picture that goes with each line that has one: the newest, if it was drawn more than once."""
+        return {p["line_id"]: p for p in self._all("SELECT * FROM pictures WHERE character_id=? ORDER BY id", (cid,))}
+
+    def drop_pictures(self, cid: int, line_id: int | None = None, pid: int | None = None) -> list[dict]:
+        """Take pictures off the record: a line's, or one. Returns them, so their files can go too."""
+        gone = [p for p in self._all("SELECT * FROM pictures WHERE character_id=?", (cid,))
+                if (line_id is not None and p["line_id"] == line_id) or (pid is not None and p["id"] == pid)]
+        for p in gone:
+            self._exec("DELETE FROM pictures WHERE id=?", (p["id"],))
+        return gone
+
+    def pictures_today(self, cid: int) -> int:
+        return self._one("SELECT COUNT(*) AS n FROM pictures WHERE character_id=? AND status != 'failed'"
+                         " AND substr(ts,1,10)=?", (cid, self.today()))["n"]
+
+    def fail_unfinished_pictures(self, why: str) -> None:
+        self._exec("UPDATE pictures SET status='failed', error=? WHERE status='making'", (why,))
+
     # -- wakeups ---------------------------------------------------------
     def add_wakeup(self, cid: int, due_at: datetime, trigger: str, payload: dict | None = None) -> int:
         return self._exec(
@@ -789,14 +837,16 @@ class RecordStore:
             "id": cid, "name": char["name"], "status": char["status"], "user": cfg.user_name,
             "created_at": char["created_at"],
             "neighbours": [n["name"] for n in self.neighbours(cid)],
-            "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example", "world")},
+            "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example",
+                                                       "world", "looks")},
                      "lore": [{"keys": e.get("keys") or [], "content": e.get("content") or ""}
                               for e in card.get("lore", [])]},
             "identity": pick(ident, ("version", "notes", "goals", "created_at")),
             "about_user": {"summary": rel.get("summary") or "", "last_contact": rel.get("last_contact")},
             "budget": {"auto": {"spent": self.spent(cid, "auto"), "cap": cfg.daily_tokens_auto},
                        "chat": {"spent": self.spent(cid, "chat"), "cap": cfg.daily_tokens_chat},
-                       "messages": {"spent": self.initiated_messages_today(cid), "cap": cfg.daily_message_cap}},
+                       "messages": {"spent": self.initiated_messages_today(cid), "cap": cfg.daily_message_cap},
+                       "pictures": {"spent": self.pictures_today(cid), "cap": cfg.daily_picture_cap}},
             "next_wakeup": nxt,
             "topics": [pick(t, ("id", "text", "why", "offered", "created_at")) for t in self.open_topics(cid)],
             "commitments": [pick(c, ("id", "text", "to_party", "due_at", "created_at"))
