@@ -33,6 +33,10 @@ class Busy(Exception):
     """She is already writing a reply to this user."""
 
 
+class Unlinked(Exception):
+    """A picture was asked for again, and no image server is linked any more."""
+
+
 class Talk:
     def __init__(self, store: RecordStore, engine: TickEngine, log=None, painter=None, folder=None,
                  style: str = "", negative: str | None = None, chance: float = 0.25):
@@ -44,17 +48,23 @@ class Talk:
         self._born = int(time.time())      # so a page open across a restart asks for everything again
         # Pictures: `painter` is the image server (anything with make(prompt, negative) -> (bytes, ext)),
         # `folder` where the files are kept. Without both there are none.
-        self.painter = painter if folder else None
         self.folder = Path(folder) if folder else None
-        self.style = style.strip()                 # put in front of every prompt: the look of the pictures
-        self.negative = NEGATIVE if negative is None else negative
-        self.chance = chance                       # that a message she starts on her own comes with one
         self.rng = random.Random()
         self._easel = threading.Lock()             # one picture at a time: the image server has one GPU
         self._spawn = lambda work: threading.Thread(target=work, daemon=True).start()
-        if self.painter:
-            engine.pictures = True
+        self.configure(painter, style, negative, chance)
+        if self.folder:
             store.fail_unfinished_pictures("PACh was restarted while it was being made")
+
+    def configure(self, painter=None, style: str = "", negative: str | None = None, chance: float = 0.25) -> None:
+        """Set how pictures are made. Also called while running, when the Settings page is saved:
+        pictures already made stay, and the next one is drawn the new way."""
+        self.painter = painter if self.folder else None
+        self.style = style.strip()                 # put in front of every prompt: the look of the pictures
+        self.negative = NEGATIVE if negative is None else negative
+        self.chance = chance                       # that a message she starts on her own comes with one
+        self.engine.pictures = bool(self.painter)
+        self._touch()
 
     # -- reading ---------------------------------------------------------
     def _touch(self) -> None:
@@ -121,7 +131,7 @@ class Talk:
         total = self.store.line_count(cid)
         spoken = [l for l in lines if l["who"] != "note"]
         last = spoken[-1] if spoken else None
-        pictures = self.store.line_pictures(cid) if self.painter else {}
+        pictures = self.store.line_pictures(cid) if self.folder else {}     # those made stay, linked or not
         out["lines"] = [{"id": l["id"], "who": l["who"], "text": l["text"], "ts": l["ts"],
                          "started": l["message_id"] is not None,
                          **({"picture": {k: pictures[l["id"]][k] for k in ("id", "status", "error", "prompt")}}
@@ -210,8 +220,8 @@ class Talk:
             what = " ".join(wanted.group(1).split())
             self.store.add_line(cid, "user", text)
             if not self.painter:
-                self.store.add_line(cid, "note", "No image server is linked. Start PACh with --image-url "
-                                                 "(PACH_IMAGE_URL in the .env file).")
+                self.store.add_line(cid, "note", "No image server is linked. Give its address on the "
+                                                 "dashboard's Settings page (or PACH_IMAGE_URL in the .env file).")
             else:
                 at = self.store.add_line(cid, "note", f"A picture: {what}" if what else "A picture of this moment.")
                 self._picture(cid, at, what or None, forced=True)
@@ -354,8 +364,10 @@ class Talk:
     def repaint(self, cid: int, pid: int) -> dict:
         """Draw a picture again: the same words, a different picture. Also how one that failed is retried."""
         old = self.store.picture(cid, pid)
-        if not old or not self.painter:
+        if not old:
             raise ValueError("there is no such picture")
+        if not self.painter:
+            raise Unlinked()
         if old["status"] == "making":
             raise Busy()
         self._drop(cid, pid=pid)

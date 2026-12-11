@@ -82,6 +82,9 @@ h1 { font: 600 28px/1.1 var(--serif); margin: 0 0 4px; }
 .add b { color: var(--accent); }
 .row.cardfile { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .row.cardfile > div { flex: 1; min-width: 180px; }
+.row.cardfile.stack > div { flex-basis: 100%; }
+.row.cardfile .wide { flex: 1 1 300px; width: auto; border-radius: 12px; }
+.row.cardfile .here { display: inline; margin-left: 6px; color: var(--accent); }
 .calls { flex: none; width: 150px; min-width: 0; }
 .find { flex: 1; min-width: 120px; border: 1px solid var(--line); background: var(--panel); border-radius: 999px;
   padding: 5px 14px; outline: none; }
@@ -255,7 +258,8 @@ function until(iso) {
   return ms <= 0 ? 'due now' : `in ${span(ms)}`;
 }
 
-const current = () => (sel === '+' ? null : state.characters.find((c) => slug(c.name) === sel) || state.characters[0]);
+const SETTINGS = '!settings';      // the page for every character; no name makes this slug
+const current = () => (sel === '+' || sel === SETTINGS ? null : state.characters.find((c) => slug(c.name) === sel) || state.characters[0]);
 
 /** What kind of feed line an event is, for the filter and for how it is drawn. */
 function kindOf(e) {
@@ -287,6 +291,7 @@ function drawSide() {
     }),
     el('button', { class: `add${sel === '+' ? ' on' : ''}`, onclick: () => { location.hash = '+'; } },
       '+ Add a character', state.cards.length ? el('b', {}, ` (${state.cards.length} waiting)`) : null),
+    el('button', { class: `add${sel === SETTINGS ? ' on' : ''}`, onclick: () => { location.hash = SETTINGS; } }, 'Settings'),
     el('div', { class: `foot${failed ? ' bad' : ''}` },
       failed ? 'PACh is not answering. Trying again…' : `Updated ${clock(new Date().toISOString())}`));
 }
@@ -388,6 +393,120 @@ function drawAdd() {
         : el('span', { class: 'hint' }, 'Not available on this server.'),
       picker, addNote ? el('span', { class: addNote.bad ? 'hint bad' : 'hint' }, addNote.text) : null),
     el('p', { class: 'hint' }, 'The file is kept with PACh\'s record on the server, and then waits in the list above.'));
+}
+
+let sets = null;         // the Settings page: { values, set_here, started, linked, form, note, bad, test }
+const PICTURE_SETTINGS = [
+  ['url', 'Image server', 'A Stable Diffusion server with the AUTOMATIC1111 API (A1111 or Forge started with --api --listen, SD.Next, KoboldCpp with an image model), like http://192.168.1.50:7860. Empty for no pictures.', 'wide'],
+  ['checkpoint', 'Model', 'The checkpoint to draw with. Empty for whichever the image server has loaded. Press Test for the list.', 'wide'],
+  ['style', 'Style', 'Put in front of every prompt, for every character: the look of the pictures, or the quality words the model wants.', 'wide'],
+  ['negative', 'Negative prompt', 'What to keep out of every picture.', 'wide'],
+  ['width', 'Width', 'pixels; empty for the image server\'s own (512 suits SD 1.5, 1024 SDXL)'],
+  ['height', 'Height', 'pixels; empty for the image server\'s own'],
+  ['steps', 'Steps', 'empty for 25'],
+  ['cfg_scale', 'CFG scale', 'empty for the image server\'s own'],
+  ['sampler_name', 'Sampler', 'empty for the image server\'s own. Press Test for the list.'],
+  ['chance', 'Unasked', 'the chance, from 0 to 1, that a message a character starts on their own comes with a picture'],
+  ['extra', 'Other fields', 'sent with every picture request, as JSON, for anything not listed here: {"clip_skip": 2}', 'wide']];
+
+function takeSettings(answer, note) {
+  const p = answer.pictures, form = {};
+  for (const [key] of PICTURE_SETTINGS) {
+    const v = p.values[key];
+    form[key] = key === 'extra' ? (Object.keys(v).length ? JSON.stringify(v) : '') : v === null ? '' : String(v);
+  }
+  sets = { ...p, form, note: note || null, bad: false, test: sets ? sets.test : null };
+}
+
+async function loadSettings() {
+  try {
+    const response = await fetch('api/settings', { cache: 'no-store' });
+    if (!response.ok) throw new Error(response.status);
+    takeSettings(await response.json());
+  } catch { sets = { failed: true }; }
+  if (sel === SETTINGS) drawSettings();
+}
+
+async function saveSettings(body) {
+  if (!body) {
+    body = {};
+    for (const [key, title] of PICTURE_SETTINGS) {
+      const typed = sets.form[key].trim();
+      if (['width', 'height', 'steps', 'cfg_scale', 'chance'].includes(key)) {
+        if (typed === '' && key !== 'chance') { body[key] = null; continue; }
+        if (typed === '' || !isFinite(Number(typed))) { sets.note = `${title}: a number, please.`; sets.bad = true; return drawSettings(); }
+        body[key] = Number(typed);
+      } else if (key === 'extra') {
+        try { body[key] = typed ? JSON.parse(typed) : {}; }
+        catch { sets.note = 'Other fields: that is not JSON. It looks like {"clip_skip": 2}.'; sets.bad = true; return drawSettings(); }
+      } else body[key] = typed;
+    }
+  }
+  try {
+    const response = await fetch('api/settings/pictures', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const answer = await response.json();
+    if (!response.ok) { sets.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.'; sets.bad = true; return drawSettings(); }
+    takeSettings(answer, body.reset ? 'Back to what PACh was started with.' : 'Saved. The next picture is drawn this way.');
+  } catch { sets.note = 'PACh did not answer. Nothing was saved.'; sets.bad = true; }
+  drawSettings();
+  refresh();
+}
+
+async function testImageServer() {
+  sets.test = { asking: true };
+  drawSettings();
+  let test;
+  try {
+    const response = await fetch('api/settings/pictures/test', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: sets.form.url.trim() }) });
+    const answer = await response.json();
+    test = response.ok ? answer : { ok: false, error: answer.error.message };
+  } catch { test = { ok: false, error: 'PACh did not answer' }; }
+  if (!sets || sets.failed) return;
+  sets.test = test;
+  if (sel === SETTINGS) drawSettings();
+}
+
+/** The page for what is the same for every character. Typed values are kept in sets.form across redraws. */
+function drawSettings() {
+  document.documentElement.style.removeProperty('--hue');
+  document.title = 'Settings · PACh';
+  const head = el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'Settings'),
+    el('div', { class: 'sub' }, 'For every character. What is saved here takes effect at once, without a restart.')));
+  const main = document.getElementById('main');
+  if (!sets || sets.failed) {
+    return main.replaceChildren(el('div', { id: 'settings' }, head,
+      el('p', { class: sets ? 'hint bad' : 'none' }, sets ? 'PACh did not answer. Open this page again to retry.' : 'Loading…')));
+  }
+  const t = sets.test;
+  const lists = { checkpoint: t && t.ok ? t.checkpoints : [], sampler_name: t && t.ok ? t.samplers : [] };
+  const row = ([key, title, what, wide]) => el('div', { class: `row cardfile${wide ? ' stack' : ''}` },
+    el('div', {}, el('b', {}, title), sets.set_here.includes(key) ? el('small', { class: 'here' }, 'set here') : null, el('small', {}, what)),
+    el('input', { class: `find ${wide ? 'wide' : 'calls'}`, 'aria-label': title, value: sets.form[key], spellcheck: 'false',
+      autocapitalize: 'off', autocomplete: 'off', list: lists[key] && lists[key].length ? `list-${key}` : null,
+      inputmode: ['width', 'height', 'steps'].includes(key) ? 'numeric' : ['cfg_scale', 'chance'].includes(key) ? 'decimal' : null,
+      oninput: (ev) => { sets.form[key] = ev.target.value; } }),
+    lists[key] && lists[key].length ? el('datalist', { id: `list-${key}` }, lists[key].map((name) => el('option', { value: name }))) : null,
+    key === 'url' ? el('button', { class: 'chip', onclick: testImageServer }, 'Test') : null);
+  const tested = !t ? null : t.asking ? el('p', { class: 'hint' }, 'Asking the image server…')
+    : !t.ok ? el('p', { class: 'hint bad' }, `${t.url || 'The image server'} did not answer as a Stable Diffusion server would: ${t.error}`)
+      : el('p', { class: 'hint' }, `${t.url} answers: ${num(t.checkpoints.length)} model${t.checkpoints.length === 1 ? '' : 's'}, ${num(t.samplers.length)} sampler${t.samplers.length === 1 ? '' : 's'}.`,
+        t.current ? ` Loaded now: ${t.current}.` : '', ' The Model and Sampler boxes now offer its lists. Nothing is saved until you press Save.');
+  main.replaceChildren(el('div', { id: 'settings' }, head,
+    el('h2', {}, 'Pictures'),
+    el('p', { class: 'hint', style: 'margin-top:0' }, !sets.can_keep ? 'This server keeps no pictures.'
+      : sets.linked ? `Characters can send pictures on the Chat tab, drawn by ${sets.values.url}.`
+        : 'No image server is linked, so characters send no pictures. Give its address to turn them on.'),
+    tested,
+    rows(PICTURE_SETTINGS.map(row)),
+    el('div', { class: 'tools' },
+      el('button', { class: 'chip on', onclick: () => saveSettings() }, 'Save'),
+      sets.set_here.length ? el('button', { class: 'chip', onclick: () => {
+        if (confirm('Forget what was saved here and go back to what PACh was started with (the .env file)?')) saveSettings({ reset: true });
+      } }, 'Back to the .env values') : null,
+      sets.note ? el('span', { class: sets.bad ? 'hint bad' : 'hint' }, sets.note) : null),
+    el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. A picture drawn again keeps the prompt it had. Each character\'s own picture tags, looks and daily limit are on their Card tab.')));
 }
 
 function drawHead(c) {
@@ -686,7 +805,7 @@ function field(c, key, title) {
     return [el('h2', {}, title, el('button', { class: 'mark',
         onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
       el('p', { class: text ? 'prose' : 'none' }, text || 'Not set.'),
-      el('p', { class: 'hint' }, !state.pictures ? `Used once an image server is linked (PACH_IMAGE_URL): ${c.name} can then send pictures on the Chat tab.`
+      el('p', { class: 'hint' }, !state.pictures ? `Used once an image server is linked on the Settings page: ${c.name} can then send pictures on the Chat tab.`
         : text ? `Goes into every picture ${c.name} is in, so they look the same from one to the next. Short phrases an image generator takes: age, hair, eyes, build, clothes.`
           : `Worked out from the description the first time ${c.name} sends a picture, and kept here to change.`)];
   }
@@ -694,7 +813,7 @@ function field(c, key, title) {
     return [el('h2', {}, title, el('button', { class: 'mark',
         onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
       el('p', { class: text ? 'prose' : 'none' }, text || 'None.'),
-      el('p', { class: 'hint' }, !state.pictures ? `Used once an image server is linked (PACH_IMAGE_URL).`
+      el('p', { class: 'hint' }, !state.pictures ? `Used once an image server is linked on the Settings page.`
         : `Added to the prompt of every picture ${c.name} sends, whether or not they are in it, exactly as typed: quality tags the image model expects, an art style, a LoRA such as <lora:name:0.8>. They come after the style set for all characters and before how ${c.name} looks. A picture drawn again keeps the prompt it had.`)];
   }
   return [el('h2', {}, title, el('button', { class: 'mark',
@@ -1011,9 +1130,14 @@ function drawMain() {
 
 function draw() {
   if (!state) return;
-  if (!state.characters.length) sel = '+';       // nobody yet: the only page is the one that adds somebody
+  if (!state.characters.length && sel !== SETTINGS) sel = '+';       // nobody yet: only the pages that need nobody
   drawSide();
-  if (sel === '+') { const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting'); drawAdd(); }
+  if (sel === SETTINGS) {       // drawn once, then only when something on it is pressed: nothing is rebuilt under typing
+    if (!document.getElementById('settings')) {
+      const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting');
+      sets = null; drawSettings(); loadSettings();
+    }
+  } else if (sel === '+') { const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting'); drawAdd(); }
   else drawMain();
 }
 

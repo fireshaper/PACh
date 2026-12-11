@@ -24,10 +24,10 @@ from .cards import fill_macros, load_card
 from .clock import SystemClock
 from .engine import TickEngine, _local
 from .models import DemoModel, OpenAICompatBackend
-from .pictures import A1111
+from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
 from .store import CharacterConfig, RecordStore
-from .talk import Busy, Talk
+from .talk import Busy, Talk, Unlinked
 from .tools import default_tools
 
 
@@ -44,6 +44,24 @@ LIMIT_BOUNDS = {"daily_tokens_chat": (5_000, 1_000_000_000), "daily_tokens_auto"
                 "daily_message_cap": (0, 50), "daily_picture_cap": (0, 200)}
 EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "looks",
             "picture_tags")                                    # what the dashboard may rewrite
+
+
+def picture_settings(store: RecordStore, started: dict) -> tuple[dict, list[str]]:
+    """The picture settings in force: what PACh was started with, under what the Settings page saved.
+    Also the names of those saved on the page."""
+    try:
+        saved = check_settings(store.setting("pictures") or {})
+    except ValueError:
+        saved = {}              # written by some other version; what PACh was started with stands
+    return {**started, **saved}, sorted(saved)
+
+
+def apply_picture_settings(store: RecordStore, talk: Talk, started: dict) -> dict:
+    """Have the chat page draw pictures the way the settings in force say."""
+    values, _ = picture_settings(store, started)
+    painter = A1111(values["url"], to_params(values)) if values["url"] else None
+    talk.configure(painter, values["style"], values["negative"], values["chance"])
+    return values
 
 
 def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
@@ -102,13 +120,15 @@ def waiting_cards(store: RecordStore, folders, card_files: dict[int, str]) -> li
 def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1", port: int = 8000,
                 card_files: dict[int, str] | None = None, password: str | None = None,
                 card_folders: list | None = None, uploads: str | Path | None = None,
-                user_name: str = "the user", talk: Talk | None = None):
+                user_name: str = "the user", talk: Talk | None = None, pictures_started: dict | None = None):
     card_files = {} if card_files is None else card_files      # character id -> their card file
     # Where card files are looked for, uploaded ones first, so a newer upload stands in for an older file.
     card_folders = ([uploads] if uploads else []) + list(card_folders or [])
     # The chat page's conversations.
     say = lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True)
     talk = talk or (Talk(store, engine, say) if engine else None)
+    # The picture settings PACh was started with: what the Settings page falls back to.
+    pictures_started = pictures_started or from_start()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -212,6 +232,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 self._json(200, {"now": store._now(), "characters": people, "user_name": user_name,
                                  "can_upload": bool(uploads), "pictures": bool(talk and talk.painter),
                                  "cards": [{k: v for k, v in card.items() if k != "path"} for card in waiting]})
+            elif path == "/api/settings":
+                self._json(200, self._settings())
             elif path.startswith("/api/characters/") and path.endswith("/chat"):
                 cid = path.split("/")[3]
                 if not talk or not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
@@ -246,6 +268,70 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 self._send(200, "\n".join(lines).encode(), "text/plain; charset=utf-8")
             else:
                 self._error(404, "not found")
+
+        def _settings(self) -> dict:
+            values, here = picture_settings(store, pictures_started)
+            return {"pictures": {"values": values, "set_here": here, "started": pictures_started,
+                                 "linked": bool(talk and talk.painter), "can_keep": bool(talk and talk.folder)}}
+
+        def _object(self) -> dict | None:
+            """The JSON object a Settings button sent, or None once the reason it will not do has been sent."""
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 50_000:
+                self._discard(length)
+                return self._error(413, "too long")
+            raw = self.rfile.read(length)
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                body = json.loads(raw or b"{}")
+            except ValueError:
+                return self._error(400, "body must be JSON")
+            if not isinstance(body, dict):
+                return self._error(400, "body must be a JSON object")
+            return body
+
+        def _save_pictures(self) -> None:
+            """The Settings page's Save on the picture settings, or its button back to what PACh was
+            started with. Kept in the record, and in force from the next picture on."""
+            body = self._object()
+            if body is None:
+                return
+            if not talk or not talk.folder:
+                return self._error(404, "this server keeps no pictures")
+            if body == {"reset": True}:
+                store.set_setting("pictures", None)
+            else:
+                try:
+                    typed = check_settings(body)
+                except ValueError as e:
+                    return self._error(400, str(e))
+                _, here = picture_settings(store, pictures_started)
+                saved = {**{k: v for k, v in (store.setting("pictures") or {}).items() if k in here}, **typed}
+                # Only what differs is kept, so the rest still follows the .env file when that changes.
+                store.set_setting("pictures", {k: v for k, v in saved.items() if v != pictures_started[k]} or None)
+            values = apply_picture_settings(store, talk, pictures_started)
+            print(f"[{time.strftime('%H:%M')}] dashboard  picture settings saved "
+                  f"({'drawn by ' + talk.painter.url if talk.painter else 'no image server'})", flush=True)
+            self._json(200, self._settings())
+
+        def _test_pictures(self) -> None:
+            """The Settings page's Test button: does the image server at this address answer, and what
+            does it have? Asks only for its lists; nothing is drawn."""
+            body = self._object()
+            if body is None:
+                return
+            try:
+                url = check_settings({"url": body.get("url", "")})["url"]
+            except ValueError as e:
+                return self._error(400, str(e))
+            url = url or picture_settings(store, pictures_started)[0]["url"]
+            if not url:
+                return self._error(400, "give the image server's address first")
+            try:
+                self._json(200, {"ok": True, "url": url, **ask_server(url)})
+            except PictureError as e:
+                self._json(200, {"ok": False, "url": url, "error": str(e)})
 
         def _refresh_lore(self, cid: str) -> None:
             """The dashboard's one button. It takes nothing from the request: the file is the one named
@@ -368,6 +454,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 self._json(200, talk.repaint(int(cid), int(pid)))
             except Busy:
                 self._error(409, "that picture is still being made")
+            except Unlinked:
+                self._error(409, "no image server is linked now: give its address on the Settings page")
             except ValueError as e:
                 self._error(404, str(e))
 
@@ -511,6 +599,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._forget(parts[3], parts[4], parts[5])
             if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):
                 return self._pause(path.split("/")[3], path.endswith("/pause"))
+            if path == "/api/settings/pictures":
+                return self._save_pictures()
+            if path == "/api/settings/pictures/test":
+                return self._test_pictures()
             if path == "/api/cards/add":
                 return self._add_card()
             if path == "/api/cards/upload":
@@ -741,11 +833,16 @@ def main() -> None:
     except ValueError as e:
         raise SystemExit(f"--image-params (PACH_IMAGE_PARAMS) must be a JSON object, like "
                          f'{{"width": 832, "height": 1216}}: {e}')
-    painter = A1111(args.image_url, image_params) if args.image_url else None
+    # What the flags and the .env file say about pictures; the dashboard's Settings page can change
+    # any of it, and what was saved there is kept in the record and wins.
+    pictures_started = from_start(args.image_url, image_params, args.image_style, args.image_negative,
+                                  args.picture_chance)
     talk = Talk(store, engine, lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True),
-                painter, root / "pictures", args.image_style, args.image_negative, args.picture_chance)
+                folder=root / "pictures")
+    apply_picture_settings(store, talk, pictures_started)
+    painter = talk.painter
     server = make_server(store, engine, args.host, args.port, card_files, password or None,
-                         card_folders, uploads, args.user_name, talk)
+                         card_folders, uploads, args.user_name, talk, pictures_started)
     names = ", ".join(c["name"] for c in store.list_characters()) or "nobody yet"
     print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")

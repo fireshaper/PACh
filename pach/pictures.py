@@ -87,6 +87,107 @@ class A1111:
         return raw, kind_of(raw)[0]
 
 
+# The picture settings, as the dashboard's Settings page shows them. A number left empty is left to
+# the image server; `extra` is any other field of the request.
+BLANK = {"url": "", "style": "", "negative": NEGATIVE, "chance": 0.25, "steps": 25, "width": None, "height": None,
+         "cfg_scale": None, "sampler_name": "", "checkpoint": "", "extra": {}}
+_NUMBERS = {"steps": (int, 1, 150), "width": (int, 64, 4096), "height": (int, 64, 4096), "cfg_scale": (float, 0, 30)}
+
+
+def from_start(url: str | None = None, params: dict | None = None, style: str = "", negative: str | None = None,
+               chance: float = 0.25) -> dict:
+    """The picture settings PACh was started with (its flags, the .env file), in the page's shape."""
+    params = dict(params or {})
+    over = params.pop("override_settings", None)
+    over = dict(over) if isinstance(over, dict) else {}
+    out = dict(BLANK, url=(url or "").strip(), style=" ".join((style or "").split()),
+               negative=NEGATIVE if negative is None else negative, chance=chance)
+    for key in (*_NUMBERS, "sampler_name"):
+        if key in params:
+            out[key] = params.pop(key)
+    out["checkpoint"] = str(over.pop("sd_model_checkpoint", "") or "")
+    if over:
+        params["override_settings"] = over
+    out["extra"] = params
+    return out
+
+
+def check_settings(given: dict) -> dict:
+    """Picture settings as typed on the page, made tidy. ValueError says what is wrong with them."""
+    if not isinstance(given, dict):
+        raise ValueError("send the settings as a JSON object")
+    out = {}
+    for key, value in given.items():
+        if key not in BLANK:
+            raise ValueError(f"there is no picture setting called {key}")
+        if key in _NUMBERS:
+            kind, low, high = _NUMBERS[key]
+            if value is None or value == "":
+                out[key] = BLANK[key]
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or (kind is int and value != int(value)) \
+                    or not low <= value <= high:
+                raise ValueError(f"{key.replace('_', ' ')}: a {'whole ' if kind is int else ''}number from {low} to {high}, or empty")
+            out[key] = kind(value)
+        elif key == "chance":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+                raise ValueError("the chance is a number from 0 to 1")
+            out[key] = float(value)
+        elif key == "extra":
+            if not isinstance(value, dict) or len(json.dumps(value)) > 5000:
+                raise ValueError('the other fields are a JSON object, like {"clip_skip": 2}')
+            out[key] = value
+        else:
+            if not isinstance(value, str) or len(value) > 2000:
+                raise ValueError(f"{key.replace('_', ' ')}: text, 2,000 characters at most")
+            out[key] = " ".join(value.split())
+            if key == "url" and out[key] and not re.match(r"https?://[^\s/]", out[key], re.I):
+                raise ValueError("the image server's address starts with http:// or https://")
+    return out
+
+
+def to_params(settings: dict) -> dict:
+    """The fields that go with every picture request, from the settings."""
+    params = dict(settings["extra"])
+    for key in (*_NUMBERS, "sampler_name"):
+        if settings[key] not in (None, ""):
+            params[key] = settings[key]
+    if settings["checkpoint"]:
+        over = params.get("override_settings")
+        params["override_settings"] = {**(over if isinstance(over, dict) else {}),
+                                       "sd_model_checkpoint": settings["checkpoint"]}
+    return params
+
+
+def ask_server(url: str, timeout: float = 8) -> dict:
+    """What an image server says it has: its checkpoints, its samplers, the checkpoint loaded now.
+    PictureError if it does not answer as a Stable Diffusion server would."""
+    base = A1111(url).url.rsplit("/", 1)[0]
+
+    def get(name: str):
+        with urllib.request.urlopen(base + "/" + name, timeout=timeout) as resp:
+            return json.loads(resp.read(4_000_000))
+
+    try:
+        models = get("sd-models")
+        if not isinstance(models, list):
+            raise ValueError("it answered, but not with a list of models")
+    except (OSError, ValueError) as e:
+        raise PictureError(f"{type(e).__name__}: {e}"[:300]) from e
+    out = {"checkpoints": [str(m.get("title") or m.get("model_name")) for m in models
+                           if isinstance(m, dict) and (m.get("title") or m.get("model_name"))],
+           "samplers": [], "current": ""}
+    try:
+        out["samplers"] = [str(s["name"]) for s in get("samplers") if isinstance(s, dict) and s.get("name")]
+    except (OSError, ValueError, TypeError):
+        pass                    # not every server lists them
+    try:
+        out["current"] = str(get("options").get("sd_model_checkpoint") or "")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return out
+
+
 def kind_of(raw: bytes) -> tuple[str, str]:
     """(extension, content type) of a picture's bytes. Anything else is refused."""
     if not 0 < len(raw) <= MAX_BYTES:

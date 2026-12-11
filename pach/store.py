@@ -174,6 +174,10 @@ CREATE TABLE IF NOT EXISTS pictures (
     ts TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS pictures_line ON pictures(character_id, line_id);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,               -- a group of settings changed on the dashboard, e.g. "pictures"
+    value TEXT NOT NULL                 -- JSON: only what differs from what PACh was started with
+);
 CREATE TABLE IF NOT EXISTS ticks (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
@@ -669,6 +673,19 @@ class RecordStore:
     def pictures_today(self, cid: int) -> int:
         return self._one("SELECT COUNT(*) AS n FROM pictures WHERE character_id=? AND status != 'failed'"
                          " AND substr(ts,1,10)=?", (cid, self.today()))["n"]
+
+    # -- settings changed on the dashboard -------------------------------
+    def setting(self, key: str, default=None):
+        row = self._one("SELECT value FROM settings WHERE key=?", (key,))
+        return json.loads(row["value"]) if row else default
+
+    def set_setting(self, key: str, value) -> None:
+        """Keep a group of settings; None forgets it."""
+        if value is None:
+            self._exec("DELETE FROM settings WHERE key=?", (key,))
+        else:
+            self._exec("INSERT INTO settings(key, value) VALUES(?, ?) "
+                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
 
     def fail_unfinished_pictures(self, why: str) -> None:
         self._exec("UPDATE pictures SET status='failed', error=? WHERE status='making'", (why,))

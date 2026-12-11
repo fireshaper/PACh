@@ -2251,6 +2251,107 @@ class PictureTests(Base):
         with self.assertRaises(PictureError):
             A1111("http://127.0.0.1:9", timeout=2).make("a hive")
 
+    def test_the_settings_page_changes_how_pictures_are_made(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from pach.pictures import from_start
+        from pach.serve import apply_picture_settings
+        from pach.talk import Talk
+        got = []
+        lists = {"sd-models": [{"title": "dream.safetensors [abc]", "model_name": "dream"}],
+                 "samplers": [{"name": "Euler a"}], "options": {"sd_model_checkpoint": "dream.safetensors [abc]"}}
+
+        class Fake(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def answer(self, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.answer(lists[self.path.rsplit("/", 1)[-1]])
+
+            def do_POST(self):
+                got.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.answer({"images": [base64.b64encode(PNG).decode()]})
+
+        fake = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        sd = f"http://127.0.0.1:{fake.server_address[1]}"
+        # What PACh was started with: no image server, and some fields of its own.
+        started = from_start(None, {"steps": 30, "width": 832, "clip_skip": 2,
+                                    "override_settings": {"sd_model_checkpoint": "old", "x": 1}}, "oil painting", None, 0)
+        self.assertEqual((started["steps"], started["width"], started["checkpoint"], started["extra"]),
+                         (30, 832, "old", {"clip_skip": 2, "override_settings": {"x": 1}}))
+        talk = Talk(self.store, self.engine, folder=self.root / "pictures")
+        talk._spawn = lambda work: work()
+        apply_picture_settings(self.store, talk, started)
+        self.assertEqual((talk.painter, self.engine.pictures), (None, False))
+        server = make_server(self.store, self.engine, port=0, talk=talk, pictures_started=started)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/"
+
+        def post(path, body):
+            request = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
+                                             headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=20) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.load(e)
+
+        try:
+            with urllib.request.urlopen(base + "settings") as resp:
+                shown = json.load(resp)["pictures"]
+            self.assertEqual((shown["values"]["url"], shown["set_here"], shown["linked"]), ("", [], False))
+            # The Test button: nothing to ask, a server that answers, an address nothing answers at.
+            self.assertEqual(post("settings/pictures/test", {})[0], 400)
+            status, tested = post("settings/pictures/test", {"url": sd + "/"})
+            self.assertEqual((status, tested["ok"], tested["checkpoints"], tested["samplers"], tested["current"]),
+                             (200, True, ["dream.safetensors [abc]"], ["Euler a"], "dream.safetensors [abc]"))
+            self.assertEqual(post("settings/pictures/test", {"url": "http://127.0.0.1:9"})[1]["ok"], False)
+            # What will not do is refused, and nothing is kept.
+            for bad in ({"url": "ftp://somewhere"}, {"steps": 0}, {"width": "wide"}, {"chance": 2}, {"extra": []},
+                        {"password": "x"}):
+                self.assertEqual(post("settings/pictures", bad)[0], 400, bad)
+            self.assertIsNone(self.store.setting("pictures"))
+            # Saved, it is in force at once. What is the same as PACh was started with is not kept.
+            status, saved = post("settings/pictures", {"url": sd, "style": " watercolour ", "height": 1216, "steps": 30,
+                                                       "checkpoint": "dream.safetensors [abc]"})
+            self.assertEqual((status, saved["pictures"]["set_here"], saved["pictures"]["linked"]),
+                             (200, ["checkpoint", "height", "style", "url"], True))
+            self.assertTrue(self.engine.pictures)
+            self.script("*sends a photo of the hives*", purpose="chat")
+            view = talk.send(self.cid, "What are you up to?")
+            sent = got[-1]
+            self.assertTrue(sent["prompt"].startswith("watercolour, "), sent["prompt"])
+            self.assertEqual((sent["steps"], sent["width"], sent["height"], sent["clip_skip"], sent["override_settings"]),
+                             (30, 832, 1216, 2, {"x": 1, "sd_model_checkpoint": "dream.safetensors [abc]"}))
+            # It is in the record, so it is still so after a restart.
+            later = Talk(self.store, self.engine, folder=self.root / "pictures")
+            apply_picture_settings(self.store, later, started)
+            self.assertEqual((later.painter.url, later.style), (sd + "/sdapi/v1/txt2img", "watercolour"))
+            # With the address taken away there are no new pictures; the one made stays, and cannot be drawn again.
+            status, saved = post("settings/pictures", {"url": ""})
+            self.assertEqual((saved["pictures"]["set_here"], saved["pictures"]["linked"], self.engine.pictures),
+                             (["checkpoint", "height", "style"], False, False))
+            pid = view["lines"][-1]["picture"]["id"]
+            self.assertEqual(talk.view(self.cid)["lines"][-1]["picture"]["status"], "done")
+            self.assertEqual(post(f"characters/{self.cid}/chat/pictures/{pid}/again", {})[0], 409)
+            # And back to what PACh was started with.
+            status, saved = post("settings/pictures", {"reset": True})
+            self.assertEqual((saved["pictures"]["set_here"], saved["pictures"]["values"]["style"]), ([], "oil painting"))
+            self.assertIsNone(self.store.setting("pictures"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            fake.shutdown()
+            fake.server_close()
+
     def test_the_page_over_http(self):
         self.script("*sends a photo of the hives*", purpose="chat")
         view = self.talk.send(self.cid, "What are you up to?")
