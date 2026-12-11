@@ -775,7 +775,7 @@ function drawMind(c) {
 let loreNote = null;     // { id, text, bad }: what the last press of the refresh button did
 let editing = null;      // { id, key, text, note }: the part of a card being rewritten. Nothing redraws under it.
 const FIELDS = [['description', 'Description'], ['personality', 'Personality'], ['scenario', 'Scenario'],
-  ['mes_example', 'How they talk (example lines)'], ['world', 'World'], ['looks', 'How they look in pictures'], ['picture_tags', 'Picture tags']];
+  ['mes_example', 'How they talk (example lines)'], ['world', 'World'], ['calendar', 'Calendar'], ['looks', 'How they look in pictures'], ['picture_tags', 'Picture tags']];
 
 async function reimport(c) {
   if (!confirm(`Replace ${c.name}'s whole card with ${c.card_file} on the server?\n\nThe description, personality, scenario, example lines and lorebook are all read again from the file. Anything you changed here and did not put in the file is overwritten. Memories and history are kept.`)) return;
@@ -895,6 +895,15 @@ function field(c, key, title) {
       el('p', { class: 'hint' }, !state.pictures ? `Used once an image server is linked on the Settings page: ${c.name} can then send pictures on the Chat tab.`
         : text ? `Goes into every picture ${c.name} is in, so they look the same from one to the next. Short phrases an image generator takes: age, hair, eyes, build, clothes.`
           : `Worked out from the description the first time ${c.name} sends a picture, and kept here to change.`)];
+  }
+  if (key === 'calendar') {
+    const told = c.story_date === null || c.story_date === undefined ? `${c.name} is told the real date and time, by the server's clock.`
+      : c.story_date === '' ? `${c.name} is told no date, only the time of day.`
+        : `Today ${c.name} is told it is: ${c.story_date}.`;
+    return [el('h2', {}, title, el('button', { class: 'mark',
+        onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
+      el('p', { class: text ? 'prose' : 'none' }, text || 'The real date.'),
+      el('p', { class: 'hint' }, `${told} For a world with its own calendar, write the date as it is there today: "Day 41 of the voyage", or "the 3rd of Harvest, year 212". The first number in it counts up by one each real day; with no number it stays as written. Write "none" to leave the date out. The time of day is always the real one, and with a calendar of their own the days of their notes and memories are given as "yesterday" or "3 days ago".`)];
   }
   if (key === 'picture_tags') {
     return [el('h2', {}, title, el('button', { class: 'mark',

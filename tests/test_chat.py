@@ -2679,3 +2679,67 @@ class ModelSettingsTests(Base):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class CalendarTests(Base):
+    """A character whose card gives a calendar of its own is told that date, and never the real one."""
+
+    def setUp(self):
+        super().setUp()
+        self.cid = self.store.create_character("Wren", {"name": "Wren", "description": "Wren keeps watch aboard the Heron."},
+                                               CharacterConfig(user_name="Rory"))
+
+    def told(self):
+        """What her next wake-up and her next reply are told."""
+        self.engine.tick(self.cid, "timer")
+        woken = next(c for c in reversed(self.model.calls) if c[0] == "decide")[2]
+        self.engine.chat(self.cid, "Hello, Wren.")
+        return woken, next(c for c in reversed(self.model.calls) if c[0] == "chat")[1]
+
+    def test_the_date_is_the_cards_and_counts_up_with_the_days(self):
+        from pach import calendar
+        real = lambda: f"{self.clock.now().astimezone():%B %Y}"
+        woken, reply = self.told()
+        self.assertIn(f"Now: {self.clock.now().astimezone():%A %d %B %Y}, ", woken)     # left alone: the real date
+        self.assertIn(real(), reply)
+
+        self.assertEqual(self.store.change_card(self.cid, {"calendar": "Day 41 of the voyage"}, "test"), ["calendar"])
+        self.store.add_event(self.cid, "life", "The log line parted in the night and I spliced it by lamplight.")
+        self.clock.advance(timedelta(days=2))
+        woken, reply = self.told()
+        self.assertRegex(woken, r"Now: Day 43 of the voyage, \d\d:\d\d \(")
+        self.assertRegex(reply, r"## Now\nDay 43 of the voyage, \d\d:\d\d \(")
+        self.assertRegex(woken, r"\] 2 days ago, \d\d:\d\d The log line parted")       # no real date by the back door
+        self.assertRegex(reply, r"- \(2 days ago, \d\d:\d\d\) The log line parted")
+        for prompt in (woken, reply):
+            self.assertNotIn(real(), prompt)
+            self.assertNotIn(f"{self.clock.now().astimezone():%A}", prompt)
+        char = self.store.get_character(self.cid)
+        self.assertEqual(calendar.on(char, self.store.events_of_types(self.cid, ("life",), 1)[-1]["ts"], self.clock.now()),
+                         "2 days ago")
+
+        # No date at all: the time of day is still the real one.
+        self.store.change_card(self.cid, {"calendar": "None"}, "test")
+        woken, reply = self.told()
+        self.assertRegex(woken, r"Now: \d\d:\d\d \(")
+        self.assertNotIn(real(), reply)
+        # And back to the real one.
+        self.store.change_card(self.cid, {"calendar": ""}, "test")
+        self.assertIn(real(), self.told()[0])
+
+    def test_how_a_date_of_their_own_is_read(self):
+        from pach import calendar
+        from pach.cards import normalize
+        now = self.clock.now()
+        at = lambda text, days: calendar.story_date(
+            {"seed_card": {"calendar": text, "calendar_set": now.astimezone().date().isoformat()}}, now + timedelta(days=days))
+        self.assertEqual(at("the 21st of Harvest, year 212", 1), "the 22nd of Harvest, year 212")    # the first number only
+        self.assertEqual([at("the 9th day", d) for d in (0, 2, 3, 4)], ["the 9th day", "the 11th day", "the 12th day", "the 13th day"])
+        self.assertEqual(at("the long winter after the flood", 30), "the long winter after the flood")
+        self.assertEqual((at("none", 5), at(" no date ", 5), at("", 5)), ("", "", None))
+        # With no day of its own it counts from the day they were added.
+        self.assertEqual(calendar.story_date({"seed_card": {"calendar": "Day 1"}, "created_at": self.store._now()},
+                                             now + timedelta(days=3)), "Day 4")
+        self.assertEqual(normalize({"data": {"name": "Wren", "extensions": {"pach": {"calendar": " Day 41\n of the voyage "}}}})
+                         ["calendar"], "Day 41 of the voyage")
+        self.assertEqual(self.store.overview(self.cid)["card"]["calendar"], "")

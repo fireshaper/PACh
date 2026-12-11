@@ -9,6 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Callable
 
+from . import calendar
 from .clock import Clock, iso, parse
 from .store import CharacterConfig, RecordStore
 
@@ -51,6 +52,11 @@ class Tool:
     tick_limit_key: Callable[[dict], str] | None = None
     max_per_tick: int | None = None  # successful calls allowed per wake-up
     silent: bool = False             # the tool writes its own event; the engine adds no 'action' entry
+
+
+def _on(ctx: ToolContext, ts: str) -> str:
+    """When something of hers happened, as she is told dates: "on 10 December", or "yesterday"."""
+    return calendar.on(ctx.store.get_character(ctx.character_id), ts, ctx.clock.now())
 
 
 # -- workspace ------------------------------------------------------------
@@ -264,7 +270,7 @@ def message_user(ctx: ToolContext, args: dict) -> str:
     # thought again in slightly different words for days.
     for m in [m for m in sent if m["kind"] == "initiated"][-10:]:
         if _said_before(text, m["text"]):
-            raise ToolError(f"you already sent this on {parse(m['ts']).astimezone():%d %B}, in nearly the same "
+            raise ToolError(f"you already sent this {_on(ctx, m['ts'])}, in nearly the same "
                             f"words: \"{m['text'][:120]}\". Nothing sent. Say something that has happened "
                             "since, or sleep")
     ctx.store.add_message(ctx.character_id, "out", "initiated", text)
@@ -412,8 +418,8 @@ def note_event(ctx: ToolContext, args: dict) -> str:
     # The user's "not like this" on a note holds for good, however far back the note now is.
     for e in ctx.store.marked(ctx.character_id, "life", "bad"):
         if _same_subject(text, e["text"], 0.6 if ctx.story else 0.45):
-            raise ToolError(f"{user} did not care for the note like this that you wrote on "
-                            f"{parse(e['ts']).astimezone():%d %B}. Note something of a different kind, from a "
+            raise ToolError(f"{user} did not care for the note like this that you wrote "
+                            f"{_on(ctx, e['ts'])}. Note something of a different kind, from a "
                             "different part of your life, or sleep")
     recent = ctx.store.events_of_types(ctx.character_id, ("life",), 12)
     # A lower bar than elsewhere: a note that opens with the same sentences as an earlier one is that note again.
@@ -427,7 +433,7 @@ def note_event(ctx: ToolContext, args: dict) -> str:
     # days later: the same system set up a third time, the same delivery planned a seventh.
     for e in ctx.store.events_of_types(ctx.character_id, ("life",), 150)[:-12]:
         if _same_subject(text, e["text"], 0.85 if ctx.story else 0.6):
-            raise ToolError(f"you already noted this on {parse(e['ts']).astimezone():%d %B}, in nearly the same "
+            raise ToolError(f"you already noted this {_on(ctx, e['ts'])}, in nearly the same "
                             "words. That is done and behind you: note what has happened since, or something "
                             "from a different part of your life, or sleep")
     # What ended stays ended: the plant thrown out on Sunday has not grown taller on Monday.
@@ -437,7 +443,7 @@ def note_event(ctx: ToolContext, args: dict) -> str:
         shared = mine & _words(e["text"])
         if (ending and not ENDED.search(text) and not _ANEW.search(text) and len(shared) >= 3
                 and len(shared) / len(mine) >= 0.2):
-            raise ToolError(f"that is over. On {parse(e['ts']).astimezone():%d %B} you noted: \"{ending.strip()[:200]}\" "
+            raise ToolError(f"that is over. {_on(ctx, e['ts'])[:1].upper() + _on(ctx, e['ts'])[1:]} you noted: \"{ending.strip()[:200]}\" "
                             "It cannot be going on as before. Note something else, or if something new has "
                             "begun in its place, say plainly that it is another one")
     # Reworded further, the same subject still comes round every few hours (the tomato plant thriving,

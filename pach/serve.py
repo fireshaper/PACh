@@ -20,6 +20,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import calendar
 from .cards import fill_macros, load_card
 from .clock import SystemClock
 from .engine import TickEngine, _local
@@ -44,7 +45,7 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
 LIMIT_BOUNDS = {"daily_tokens_chat": (5_000, 1_000_000_000), "daily_tokens_auto": (5_000, 1_000_000_000),
                 "daily_message_cap": (0, 50), "daily_picture_cap": (0, 200)}
 EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "looks",
-            "picture_tags")                                    # what the dashboard may rewrite
+            "picture_tags", "calendar")                        # what the dashboard may rewrite
 
 
 def settings_in_force(store: RecordStore, group: str, started: dict, check) -> tuple[dict, list[str]]:
@@ -181,7 +182,7 @@ def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
     if card["name"].lower() != char["name"].lower():
         raise ValueError(f"it is now a card for {card['name']}, not {char['name']}")
     fields = {k: card[k] for k in (*EDITABLE, "first_mes", "lore")}
-    for ours in ("world", "looks", "picture_tags"):
+    for ours in ("world", "looks", "picture_tags", "calendar"):
         if not card[ours]:
             del fields[ours]    # a file that does not say leaves what was set on the dashboard alone
     return store.change_card(cid, fields, f"read again from {Path(path).name}")
@@ -342,6 +343,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     person["usual"] = engine.usual_part(person["id"]) if engine and not wake else None
                     if engine:
                         person["presence"] = engine.where(person["id"])     # a visit gone quiet reads as over
+                    # The date as they have it today: None when it is the real one, "" when they have none.
+                    person["story_date"] = calendar.story_date(store.get_character(person["id"]), store.clock.now())
                     file = card_files.get(person["id"])
                     person["card_file"] = Path(file).name if file else None
                 self._json(200, {"now": store._now(), "characters": people, "user_name": calls_you(),

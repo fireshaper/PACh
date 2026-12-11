@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import cards, memory
+from . import calendar, cards, memory
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .pictures import ASKED as _PICTURE_ASKED
@@ -579,6 +579,14 @@ class TickEngine:
         return False
 
     # -- budget ----------------------------------------------------------
+    def now_line(self, char: dict) -> str:
+        """The present as this character is told it: the real date, or the one their card's calendar gives."""
+        return calendar.now_line(char, self.clock.now())
+
+    def _stamp(self, char: dict, ts: str, fmt: str) -> str:
+        """The day and time of something past, as this character is told it."""
+        return calendar.when(char, ts, self.clock.now(), fmt)
+
     def remaining(self, cid: int, pool: str, cfg: CharacterConfig) -> int:
         cap = cfg.daily_tokens_chat if pool == "chat" else cfg.daily_tokens_auto
         return cap - self.store.spent(cid, pool)
@@ -794,9 +802,9 @@ class TickEngine:
         lines = [f"- {a['title']}: {a['stands']}" for a in arcs if a["status"] == "open"]
         lines += [f"- {a['title']} (over and settled; do not take it up again): {a['stands']}"
                   for a in arcs if a["status"] == "resolved"][-6:]
-        over = []
+        over, char = [], self.store.get_character(cid)
         for e in self.store.events_of_types(cid, ("life",), 150):
-            over += [f"- ({_local(e['ts']):%d %b}; over, and it stays that way) {s.strip()[:220]}"
+            over += [f"- ({self._stamp(char, e['ts'], '%d %b')}; over, and it stays that way) {s.strip()[:220]}"
                      for s in re.split(r"(?<=[.!?])\s+", e["text"]) if _ENDED.search(s)][:1]
         lines += over[-6:]
         return ["## Where things stand in your life now",
@@ -837,7 +845,7 @@ class TickEngine:
         now, parts = self.clock.now(), []
         for n in (self.store.neighbours(cid) if self.peer_cap else [])[:4]:
             thread = self.store.between(cid, n["id"], 3 if chat else 6)
-            said = "\n".join(f"- ({_local(e['ts']).strftime('%a %d %b, %H:%M')}) "
+            said = "\n".join(f"- ({self._stamp(char, e['ts'], '%a %d %b, %H:%M')}) "
                              + (e["text"][:400] if e["provenance"] == "peer" else "You: " + e["text"].partition(": ")[2][:400])
                              for e in thread)
             since = now - parse(thread[-1]["ts"]) if thread else None
@@ -847,7 +855,7 @@ class TickEngine:
                             and now - parse(m["held_at"]) < timedelta(days=3)), None)
                 if met:
                     parts += [f"## When you met {n['name']} in person",
-                              f"({_local(met['held_at']).strftime('%a %d %b, %H:%M')}) At {met['place']}. How it went:",
+                              f"({self._stamp(char, met['held_at'], '%a %d %b, %H:%M')}) At {met['place']}. How it went:",
                               "\n".join(f"- {'You' if l['who'] == cid else n['name']}: {l['text'][:300]}"
                                         for l in met["lines"][-6:]),
                               f"{user} was not there and has not heard about it. You can tell them about it if it "
@@ -929,7 +937,7 @@ class TickEngine:
         told = self._told_before(char, " ".join(m["content"] for m in history[-2:]), shown)
         if told:
             parts += [f"## What you have told {user} before",
-                      "\n".join(f"- ({_local(t['ts']).strftime('%d %b')}) {t['text']}" for t in told),
+                      "\n".join(f"- ({self._stamp(char, t['ts'], '%d %b')}) {t['text']}" for t in told),
                       "You said these, so they are how things are. Do not contradict them, and do not say them "
                       "again word for word."]
         if ident["notes"]:
@@ -944,7 +952,7 @@ class TickEngine:
                       "That conversation is over. Everything in it was asked and answered then. Do not answer "
                       "any of it again and do not say again what you said in it. It is here so that what you "
                       "say now agrees with it."]
-        parts += ["## Now", _clock_line(self.clock.now())
+        parts += ["## Now", self.now_line(char)
                   + (f". You last spoke with {user} {_ago(gap)} ago." if gap and gap > 1800 else "")
                   + ("" if not woken else f" You were asleep; {user} has woken you." if here
                      else f" You were asleep; {user}'s message has woken you.")]
@@ -967,10 +975,10 @@ class TickEngine:
                 parts += [f"## What has happened since you last spoke with {user}",
                           f"{user} has not heard any of this yet. Tell them about one of these in your reply, "
                           "in a sentence or two, the way you would tell a friend about your day.",
-                          "\n".join(f"- ({_local(e['ts']).strftime('%a %d %b, %H:%M')}) {e['text']}" for e in news)]
+                          "\n".join(f"- ({self._stamp(char, e['ts'], '%a %d %b, %H:%M')}) {e['text']}" for e in news)]
         if life:
             parts += ["## What has been happening with you lately",
-                      "\n".join(f"- ({_local(e['ts']).strftime('%a %d %b, %H:%M')}) {e['text'][:400]}" for e in life)]
+                      "\n".join(f"- ({self._stamp(char, e['ts'], '%a %d %b, %H:%M')}) {e['text'][:400]}" for e in life)]
         parts += self._peers_block(char, chat=True)
         if unseen:
             parts += [f"## Messages you sent {user} while they were away (they may not have seen them)",
@@ -1156,7 +1164,7 @@ class TickEngine:
         lines = [cards.match_lore(char["seed_card"], text)]
         # What she saved herself carries its day, so "has finished" reads as then and not as now.
         # What the user pinned is how things are, whenever it was said.
-        lines += [f"- {m['text']}" if m["pinned"] else f"- ({_local(m['created_at']).strftime('%d %b')}) {m['text']}"
+        lines += [f"- {m['text']}" if m["pinned"] else f"- ({self._stamp(char, m['created_at'], '%d %b')}) {m['text']}"
                   for m in memory.recall(self.store, char["id"], text, skip)]
         return "\n".join(line for line in lines if line)
 
@@ -1622,7 +1630,7 @@ class TickEngine:
         """Ask how what has just happened leaves her feeling, and keep the answer. Returns tokens used."""
         cid = char["id"]
         before = self.store.mood(cid)
-        user = (f"Now: {_clock_line(self.clock.now())}\n"
+        user = (f"Now: {self.now_line(char)}\n"
                 f"How you felt before: {before['text'] if before else 'nothing in particular'}\n"
                 "What has just happened:\n" + "\n".join(f"- {h[:400]}" for h in happened)
                 + "\n\nNow answer with the JSON object only.")
@@ -1819,7 +1827,7 @@ class TickEngine:
 
         def ev(e: dict) -> str:
             src = "" if e["provenance"] in ("self", "user") else f" <{e['provenance']}>"
-            return f"[e{e['id']}] {_local(e['ts']).strftime('%a %d %b %H:%M')}{src} {e['text'][:240]}"
+            return f"[e{e['id']}] {self._stamp(char, e['ts'], '%a %d %b %H:%M')}{src} {e['text'][:240]}"
 
         why = {"after_chat": f"you finished talking with {user} a little while ago; think it over",
                "commitment": "something you committed to is due",
@@ -1828,7 +1836,7 @@ class TickEngine:
                "peer": "someone else in your world has been in touch",
                "timer": "the wake-up you set"}.get(trigger, trigger)
         parts = [
-            f"Now: {_clock_line(self.clock.now())}; {self._since_last(cid)}"
+            f"Now: {self.now_line(char)}; {self._since_last(cid)}"
             + (f"\nYour usual routine at this hour: {self.usual(cid)}." if self.usual(cid) and trigger != "night" else ""),
             f"Trigger: {trigger} ({why}) {json.dumps(payload) if payload else ''}".rstrip(),
             "## Who you are",

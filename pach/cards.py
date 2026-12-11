@@ -69,6 +69,8 @@ def normalize(raw: dict, user_name: str = "the user") -> dict:
     card["looks"] = " ".join(str(ours.get("looks") or "").split())
     # And tags of the user's own that go into every picture this character sends.
     card["picture_tags"] = " ".join(str(ours.get("picture_tags") or "").split())
+    # And the date in the character's own world, in place of the real one. See calendar.py.
+    card["calendar"] = " ".join(str(ours.get("calendar") or "").split())
 
     book = d.get("character_book") or {}
     entries = book.get("entries") or []
