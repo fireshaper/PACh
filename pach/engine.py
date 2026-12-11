@@ -752,6 +752,16 @@ class TickEngine:
                                         "responses": attempts, "tokens": tokens - noticing}])
         return TickResult(tick_id, "replied", tokens, reply=text)
 
+    def reword(self, cid: int, old: str, new: str, message_id: int | None = None) -> None:
+        """The user has rewritten something she said. From now on it is what she said: on the record,
+        and in what she is held to having told them."""
+        with self._locks[cid]:
+            char = self.store.get_character(cid)
+            said_in = self.store.reword_said(cid, char["name"], old, new, message_id)
+            if said_in:
+                self.store.delete_told(cid, event_id=said_in)       # what the old wording claimed is gone with it
+                self._keep_told(char, said_in, new)
+
     def _keep_told(self, char: dict, event_id: int, reply: str) -> None:
         """Keep what she just said about her own life, sentence by sentence, in her own words.
 

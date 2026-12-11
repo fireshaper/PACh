@@ -264,6 +264,24 @@ class Talk:
         hers = spoken[-1] if spoken[-1]["who"] == "self" else None
         return self._reply(cid, mine, hers, replace=True)
 
+    def reword(self, cid: int, line_id: int, text: str) -> dict:
+        """The user rewrites one of her lines. Nothing is asked of the model: the new words are simply
+        what she said, here and in everything she is shown of the conversation afterwards."""
+        text = text.strip()
+        if not text or len(text) > MAX_TEXT:
+            raise ValueError("give the new wording" if not text else f"that is over {MAX_TEXT:,} characters")
+        line = self.store.line(cid, line_id)
+        if not line or line["who"] != "self":
+            raise ValueError(f"only a line of {self.store.get_character(cid)['name']}'s can be changed this way")
+        with self._lock:
+            if cid in self._writing:
+                raise Busy()
+        if text != line["text"]:
+            self.store.reword_line(line_id, text)
+            self.engine.reword(cid, line["text"], text, line["message_id"])
+            self._touch()
+        return self.view(cid)
+
     # -- pictures --------------------------------------------------------
     def _picture(self, cid: int, line_id: int, asked: str | None = None, forced: bool = False,
                  prompt: str | None = None) -> bool:

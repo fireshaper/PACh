@@ -165,6 +165,8 @@ h2 .mark + .mark { margin-left: 12px; }
 .line small { display: block; color: var(--faint); font-size: 11px; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .line.yours small { text-align: right; }
 .line.wait .said { opacity: .6; }
+.line small .mark { font-size: 11px; }
+.edit.reword { max-width: 640px; min-height: 120px; font: 16px/1.5 var(--serif); margin-bottom: 8px; }
 .line.note { color: var(--soft); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; text-align: center;
   max-width: 640px; margin: 14px auto; }
 .writing { color: var(--soft); font-style: italic; }
@@ -1184,6 +1186,41 @@ function picture(c, l) {
 }
 
 /** The lines and what can be done to the last of them. The box being typed in is left alone. */
+async function saveReword(c) {
+  const mine = talk, r = talk.reword;
+  const text = r.box.value.trim();
+  if (!text) { r.note = 'Write what the line should say.'; return drawLines(); }
+  try {
+    const response = await fetch(`api/characters/${c.id}/chat/lines/${r.id}`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    const answer = await response.json();
+    if (!response.ok) { r.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.'; return drawLines(); }
+    if (talk !== mine) return;
+    talk.reword = null;
+    takeTalk(answer);
+  } catch { r.note = 'PACh did not answer. Nothing was changed.'; }
+  if (talk === mine) drawLines();
+  refresh();
+}
+
+/** One of her lines being rewritten by the user. The box is kept between redraws, with what is typed in it. */
+function rewordBox(c, l) {
+  const r = talk.reword;
+  if (!r.box) {
+    r.box = el('textarea', { class: 'edit reword', 'aria-label': `${c.name}'s line, rewritten` }, r.text);
+    r.box.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') { talk.reword = null; drawLines(); }
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) saveReword(c);
+    });
+  }
+  return el('div', { class: 'line hers' }, r.box,
+    el('div', { class: 'tools' },
+      el('button', { class: 'chip on', onclick: () => saveReword(c) }, 'Save'),
+      el('button', { class: 'chip', onclick: () => { talk.reword = null; drawLines(); } }, 'Cancel'),
+      el('span', { class: r.note ? 'hint bad' : 'hint' }, r.note
+        || `From now on this is what ${c.name} said. Nothing new is written, and memories already made from the old words stay as they are.`)));
+}
+
 function drawLines(toEnd) {
   const c = current();
   if (!talk || !talk.list || !c || c.id !== talk.id) return;
@@ -1195,10 +1232,14 @@ function drawLines(toEnd) {
     if (dayKey(l.ts) !== day) { day = dayKey(l.ts); out.push(el('div', { class: 'day' }, dayName(l.ts))); }
     if (l.who === 'note') { out.push(el('div', { class: 'line note' }, l.text, picture(c, l))); continue; }
     const hers = l.who === 'self';
+    if (hers && talk.reword && talk.reword.id === l.id) { out.push(rewordBox(c, l)); continue; }
     out.push(el('div', { class: `line ${hers ? 'hers' : 'yours'}${l.wait ? ' wait' : ''}` },
       el('div', { class: `said ${hers ? 'hers' : 'yours'}` }, rich(l.text)),
       picture(c, l),
-      el('small', { title: new Date(l.ts).toLocaleString() }, clock(l.ts), l.started ? ` · ${c.name} wrote first` : '')));
+      el('small', { title: new Date(l.ts).toLocaleString() }, clock(l.ts), l.started ? ` · ${c.name} wrote first` : '',
+        hers && !talk.writing && !talk.posting && !talk.reword ? [' · ', el('button', { class: 'mark',
+          title: `Rewrite this line yourself. ${c.name} will have said your words, and nothing new is written.`,
+          onclick: () => { talk.reword = { id: l.id, text: l.text }; drawLines(); talk.reword.box.focus(); } }, 'Edit')] : null)));
   }
   if (!talk.lines.length && talk.rev) out.push(el('p', { class: 'none' }, `Nothing said here yet. Write to ${c.name} below.`));
   if (talk.writing) out.push(el('div', { class: 'line hers' }, el('div', { class: 'said hers writing' }, `${c.name} is writing…`)));
@@ -1217,7 +1258,10 @@ function drawLines(toEnd) {
         const mine = talk.lines.filter((l) => l.who === 'user').pop();
         talk.editing = true; talk.box.value = mine.text; grow(); drawLines(); talk.box.focus();
       } }, 'Change my last message') : null));
+  const typing = talk.reword && talk.reword.box && document.activeElement === talk.reword.box;
+  if (talk.reword && !talk.lines.some((l) => l.id === talk.reword.id)) talk.reword = null;     // the line is gone
   talk.list.replaceChildren(...out);
+  if (typing && talk.reword) talk.reword.box.focus();
   talk.banner.replaceChildren(...(talk.editing ? ['Changing your last message. ', el('button', { class: 'mark',
     onclick: () => { talk.editing = false; talk.box.value = ''; grow(); drawLines(); } }, 'Cancel')] : []));
   talk.banner.style.display = talk.editing ? '' : 'none';

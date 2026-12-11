@@ -681,9 +681,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                   f"({', '.join(f'{k}={body[k]}' for k in changed) or 'nothing'})", flush=True)
             self._json(200, {"changed": changed})
 
-        def _talk(self, cid: str, what: str) -> None:
-            """The chat page: something said, her last reply asked for again, or the user's last message
-            changed. JSON only, like everything else here that takes text from the request."""
+        def _talk(self, cid: str, what: str, line: str = "") -> None:
+            """The chat page: something said, her last reply asked for again, the user's last message
+            changed, or one of her lines rewritten. JSON only, like everything else here that takes
+            text from the request."""
             length = int(self.headers.get("Content-Length") or 0)
             if length > 100_000:
                 self._discard(length)
@@ -702,6 +703,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             try:
                 if what == "again":
                     answer = talk.again(int(cid))
+                elif what == "reword":
+                    if not line.isdigit():
+                        return self._error(404, "no such line")
+                    answer = talk.reword(int(cid), int(line), body["text"])
                 else:
                     answer = (talk.send if what == "send" else talk.edit)(int(cid), body["text"])
             except Busy:
@@ -894,6 +899,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if (len(parts) == 6 and parts[:3] == ["", "api", "characters"] and parts[4] == "chat"
                     and parts[5] in ("again", "edit")):
                 return self._talk(parts[3], parts[5])
+            if len(parts) == 7 and parts[:3] == ["", "api", "characters"] and parts[4:6] == ["chat", "lines"]:
+                return self._talk(parts[3], "reword", parts[6])
             if (len(parts) == 8 and parts[:3] == ["", "api", "characters"] and parts[4:6] == ["chat", "pictures"]
                     and parts[7] == "again"):
                 return self._repaint(parts[3], parts[6])

@@ -699,6 +699,25 @@ class RecordStore:
     def update_line(self, line_id: int, text: str) -> None:
         self._exec("UPDATE lines SET text=?, ts=? WHERE id=?", (text, self._now(), line_id))
 
+    def reword_line(self, line_id: int, text: str) -> None:
+        """Other words for a line, which stays where and when it was."""
+        self._exec("UPDATE lines SET text=? WHERE id=?", (text, line_id))
+
+    def reword_said(self, cid: int, name: str, old: str, new: str, message_id: int | None = None) -> int | None:
+        """Something she said is given other words wherever it is on record: the message, and the
+        event it was said in. Returns that event's id, if it was found."""
+        if message_id:
+            self._exec("UPDATE messages SET text=? WHERE character_id=? AND id=?", (new, cid, message_id))
+        else:
+            self._exec("UPDATE messages SET text=? WHERE id=(SELECT MAX(id) FROM messages WHERE character_id=?"
+                       " AND direction='out' AND text=?)", (new, cid, old))
+        said = self._one("SELECT id, text FROM events WHERE character_id=? AND provenance='self' AND text IN (?, ?)"
+                         " ORDER BY id DESC LIMIT 1", (cid, old, f"{name}: {old}"))
+        if not said:
+            return None
+        self.update_event_text(said["id"], f"{name}: {new}" if said["text"].startswith(f"{name}: ") else new)
+        return said["id"]
+
     def started_not_shown(self, cid: int, since: str) -> list[dict]:
         """Messages she started after `since` that are not in the chat page's transcript yet."""
         return self._all(

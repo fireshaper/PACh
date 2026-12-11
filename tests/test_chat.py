@@ -2017,6 +2017,63 @@ class TalkTests(Base):
         with self.assertRaises(ValueError):
             self.talk.edit(self.cid, "!forget goats")
 
+    def test_one_of_her_lines_can_be_rewritten_by_the_user(self):
+        from pach.talk import Busy
+        self.script("The hives are quiet today. I lost a queen in March and have not got over it.",
+                    "Mostly clover.", purpose="chat")
+        self.talk.send(self.cid, "How are the bees?")
+        first = self.talk.send(self.cid, "What do they forage on?")
+        hers = [l for l in first["lines"] if l["who"] == "self"]
+        told = lambda: [t["text"] for t in self.store.told(self.cid)]
+        self.assertEqual(told(), ["I lost a queen in March and have not got over it."])
+        calls = len(self.model.calls)
+        # Not the last line, and not her reply to the last message: any line of hers.
+        view = self.talk.reword(self.cid, hers[0]["id"], "  The hives are loud today. I split the big colony in two last week.  ")
+        self.assertEqual(len(self.model.calls), calls)                  # nothing is asked of the model
+        self.assertEqual(self.shown(view), [("user", "How are the bees?"),
+                                            ("self", "The hives are loud today. I split the big colony in two last week."),
+                                            ("user", "What do they forage on?"), ("self", "Mostly clover.")])
+        self.assertEqual(([l["id"] for l in view["lines"]], view["lines"][1]["ts"]),
+                         ([l["id"] for l in first["lines"]], hers[0]["ts"]))
+        self.assertNotEqual(view["rev"], first["rev"])                   # an open page takes the change
+        # It is what she said, everywhere: the record, what she is held to, and the next prompt.
+        self.assertEqual(self.said(), ["Rory: How are the bees?",
+                                       "Ada: The hives are loud today. I split the big colony in two last week.",
+                                       "Rory: What do they forage on?", "Ada: Mostly clover."])
+        self.assertEqual(told(), ["I split the big colony in two last week."])
+        self.assertEqual(self.store._one("SELECT COUNT(*) AS n FROM messages WHERE text LIKE '%quiet today%'")["n"], 0)
+        self.script("Yes, both halves.", purpose="chat")
+        self.talk.send(self.cid, "Are they settling?")
+        prompt = " ".join(str(part) for part in self.model.calls[-1])
+        self.assertIn("I split the big colony in two", prompt)
+        self.assertNotIn("lost a queen", prompt)
+        # Saved unchanged, nothing happens. The user's lines, notes and nothing at all are refused.
+        same = self.talk.view(self.cid)
+        self.assertEqual(self.talk.reword(self.cid, hers[1]["id"], "Mostly clover.")["rev"], same["rev"])
+        for line, text in ((first["lines"][0]["id"], "How are the wasps?"), (hers[0]["id"], "   "), (99999, "x"),
+                           (hers[0]["id"], "x" * 8001)):
+            with self.assertRaises(ValueError):
+                self.talk.reword(self.cid, line, text)
+        self.talk._writing.add(self.cid)
+        with self.assertRaises(Busy):
+            self.talk.reword(self.cid, hers[0]["id"], "Not while she is writing.")
+        self.talk._writing.discard(self.cid)
+
+    def test_a_message_she_started_can_be_rewritten_too(self):
+        self.talk.view(self.cid)
+        self.script(act("message_user", text="The first swarm of the year went over the wall at noon."))
+        self.engine.tick(self.cid, "timer")
+        line = self.talk.view(self.cid)["lines"][-1]
+        self.assertTrue(line["started"])
+        view = self.talk.reword(self.cid, line["id"], "The first swarm of the year is in the pear tree.")
+        self.assertEqual((view["lines"][-1]["text"], view["lines"][-1]["started"]),
+                         ("The first swarm of the year is in the pear tree.", True))
+        self.assertEqual([m["text"] for m in self.store._all("SELECT text FROM messages WHERE kind='initiated'")],
+                         ["The first swarm of the year is in the pear tree."])
+        self.assertEqual(len(self.talk.view(self.cid)["lines"]), len(view["lines"]))      # not shown a second time
+        self.assertFalse([e for e in self.store.feed(self.cid) if "over the wall at noon" in e["text"]
+                          and e["provenance"] == "self" and e["type"] != "action"])
+
     def test_a_reply_that_never_came_can_be_asked_for_again(self):
         from pach.models import ModelError
         working = self.model.chat
