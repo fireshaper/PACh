@@ -137,6 +137,39 @@ class RhythmTests(Base):
         self.clock.advance(timedelta(hours=14))           # four in the morning: no part of her day
         self.assertIsNone(self.engine.usual(cid))
 
+    def test_the_user_can_rewrite_her_day_or_have_it_written_again(self):
+        cid = self.make()
+        self.script(self.DAY, purpose="rhythm")
+        self.engine.tick(cid, "timer")
+        kept = self.store.rhythm(cid)
+        for bad, why in (("", "at least one part"), ("mending nets", "begin each line with the hour"),
+                         ("09:30 mending nets", "on the hour"), ("25 mending nets", "on the hour"),
+                         ("03:00 walking the shore", "not in the waking day, which runs from 07:00 to 23:00"),
+                         ("9 ok", "3 to 120 characters"), ("9 nets\n09:00 more nets", "09:00 is there twice"),
+                         ("\n".join(f"{h} something to do" for h in range(7, 20)), "no more than 12")):
+            with self.assertRaises(ValueError) as refused:
+                self.engine.set_day(cid, bad)
+            self.assertIn(why, str(refused.exception))
+        self.assertEqual(self.store.rhythm(cid), kept)
+        # Written any way a person would, and put in the order of her day.
+        day = self.engine.set_day(cid, "13:00 - soup, then the logbooks.\n\n 7 lighting the stove \n9.00: Out with the boat\n")
+        self.assertEqual(day, [(7, "lighting the stove"), (9, "Out with the boat"), (13, "soup, then the logbooks")])
+        self.assertEqual(self.engine.usual(cid), "Out with the boat")
+        self.assertIn("An ordinary day, as set on the dashboard: 07:00 lighting the stove; 09:00 Out with the boat; "
+                      "13:00 soup, then the logbooks", [e["text"] for e in self.store.feed(cid)])
+        events = len(self.store.feed(cid))
+        self.engine.set_day(cid, "7 lighting the stove\n9 Out with the boat\n13 soup, then the logbooks")
+        self.assertEqual(len(self.store.feed(cid)), events)                # saved unchanged: nothing new to say
+        self.engine.tick(cid, "timer")
+        self.assertIn("\nYour usual routine at this hour: Out with the boat.\n", self.model.calls[-1][2])
+        self.assertEqual([c[0] for c in self.model.calls].count("rhythm"), 1)       # hers now: not asked for again
+        # Thrown away, it is worked out again at her next wake-up, the same day.
+        self.engine.forget_day(cid)
+        self.assertEqual((self.store.rhythm(cid), self.engine.usual(cid)), ([], None))
+        self.script(self.DAY, purpose="rhythm")
+        self.engine.tick(cid, "timer")
+        self.assertEqual(self.store.rhythm(cid), kept)
+
     def test_an_answer_that_is_no_day_is_asked_for_again_the_next_day(self):
         cid = self.make()
         self.script('{"day": [{"from": 8, "doing": "work"}]}', purpose="rhythm")

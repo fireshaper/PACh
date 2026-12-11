@@ -2743,3 +2743,133 @@ class CalendarTests(Base):
         self.assertEqual(normalize({"data": {"name": "Wren", "extensions": {"pach": {"calendar": " Day 41\n of the voyage "}}}})
                          ["calendar"], "Day 41 of the voyage")
         self.assertEqual(self.store.overview(self.cid)["card"]["calendar"], "")
+
+
+class DayPageTests(Base):
+    """The dashboard's Edit and "Write it again" on a character's ordinary day."""
+
+    def test_the_day_is_saved_and_thrown_away_over_the_api(self):
+        cid = self.store.create_character("Wren", {"name": "Wren", "description": "Wren keeps watch aboard the Heron."},
+                                          CharacterConfig(user_name="Rory"))
+        server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/"
+
+        def post(path, body, kind="application/json"):
+            request = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
+                                             headers={"Content-Type": kind})
+            try:
+                with urllib.request.urlopen(request, timeout=10) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.load(e)
+
+        try:
+            self.assertEqual(post(f"characters/{cid}/day", {"text": "8 the morning watch\n14 splicing line"}),
+                             (200, {"day": [{"from_hour": 8, "doing": "the morning watch"},
+                                            {"from_hour": 14, "doing": "splicing line"}]}))
+            with urllib.request.urlopen(base + "state") as resp:
+                shown = next(c for c in json.load(resp)["characters"] if c["id"] == cid)
+            self.assertEqual(([p["doing"] for p in shown["rhythm"]], shown["day"]["waking"]),
+                             (["the morning watch", "splicing line"], list(self.engine._waking())))
+            status, said = post(f"characters/{cid}/day", {"text": "8.30 the morning watch"})
+            self.assertEqual((status, said["error"]["message"][:30]), (400, "Each part begins on the hour, "))
+            for bad in ({}, {"text": 5}, {"text": "8 watch", "again": True}, {"again": "yes"}, []):
+                self.assertEqual(post(f"characters/{cid}/day", bad)[0], 400, bad)
+            self.assertEqual(post(f"characters/{cid}/day", {"text": "8 the watch"}, "text/plain")[0], 415)
+            self.assertEqual(post("characters/999/day", {"again": True})[0], 404)
+            self.assertEqual(len(self.store.rhythm(cid)), 2)
+            self.assertEqual(post(f"characters/{cid}/day", {"again": True}), (200, {"day": []}))
+            self.assertEqual(self.store.rhythm(cid), [])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+class BackupTests(Base):
+    """One zip with the whole record, the pictures and each card as a JSON file; and a card on its own."""
+
+    CARD = {"spec": "chara_card_v2", "data": {
+        "name": "Wren", "description": "{{char}} keeps watch aboard the Heron.", "personality": "Dry.",
+        "scenario": "{{user}} writes to her.", "first_mes": "Well?", "mes_example": "",
+        "extensions": {"pach": {"world": "The Belt", "looks": "grey eyes, oilskin coat"}},
+        "character_book": {"entries": [{"keys": ["Heron"], "content": "The Heron is a ketch.", "constant": True},
+                                       {"keys": ["Tam"], "content": "Tam is the mate."}]}}}
+
+    def test_everything_kept_is_in_the_backup_and_each_card_is_a_json_file(self):
+        import io, sqlite3, tempfile, zipfile
+        from pach import backup
+        from pach.cards import normalize
+        from pach.talk import Talk
+        cid = self.store.create_character("Wren", normalize(self.CARD, "Rory"), CharacterConfig(user_name="Rory"))
+        other = self.store.create_character("Bo: the 2nd?", {"name": "Bo: the 2nd?", "description": "Bo mends clocks."},
+                                            CharacterConfig(user_name="Rory"))
+        self.store.change_card(cid, {"calendar": "Day 41 of the voyage", "personality": "Dry, and kind under it."}, "test")
+        self.store.add_event(cid, "life", "Spliced the log line by lamplight.")
+        folder = Path(tempfile.mkdtemp())
+        (folder / "pictures" / str(cid)).mkdir(parents=True)
+        (folder / "pictures" / str(cid) / "1.png").write_bytes(b"\x89PNG picture")
+        talk = Talk(self.store, self.engine, lambda line: None, folder=folder / "pictures")
+        (self.engine.workspace_root / str(cid)).mkdir(parents=True, exist_ok=True)
+        (self.engine.workspace_root / str(cid) / "log.txt").write_text("Day 41. Fair.", encoding="utf-8")
+        server = make_server(self.store, self.engine, port=0, talk=talk, password="sekret")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/"
+
+        def get(path, key="sekret"):
+            request = urllib.request.Request(base + path, headers={"Authorization": f"Bearer {key}"} if key else {})
+            with urllib.request.urlopen(request, timeout=20) as resp:
+                return resp.headers, resp.read()
+
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as shut:
+                get("backup", key=None)
+            self.assertEqual(shut.exception.code, 401)
+            shut.exception.close()
+            headers, body = get("backup")
+            self.assertEqual(headers["Content-Type"], "application/zip")
+            self.assertRegex(headers["Content-Disposition"], r'attachment; filename="pach-backup-\d{4}-\d\d-\d\d\.zip"')
+            z = zipfile.ZipFile(io.BytesIO(body))
+            self.assertIsNone(z.testzip())
+            self.assertEqual(sorted(z.namelist()), ["README.txt", "cards/Bo_ the 2nd_.json", "cards/Wren.json", "pach.db",
+                                                    f"pictures/{cid}/1.png", f"workspaces/{cid}/log.txt"])
+            self.assertEqual(z.read(f"pictures/{cid}/1.png"), b"\x89PNG picture")
+            self.assertNotIn(b"sekret", body)
+            self.assertIn("Stop PACh", z.read("README.txt").decode())
+            # The record in it opens, and has what was written a moment ago.
+            copy = folder / "restored.db"
+            copy.write_bytes(z.read("pach.db"))
+            db = sqlite3.connect(copy)
+            self.assertEqual(db.execute("SELECT text FROM events WHERE type='life'").fetchall(),
+                             [("Spliced the log line by lamplight.",)])
+            db.close()
+            # Her card is a JSON card file: a V2 card that reads back as the card she has now.
+            raw = json.loads(z.read("cards/Wren.json").decode("utf-8"))
+            self.assertEqual((raw["spec"], raw["spec_version"], raw["data"]["name"]), ("chara_card_v2", "2.0", "Wren"))
+            self.assertEqual(raw["data"]["extensions"]["pach"],
+                             {"world": "The Belt", "looks": "grey eyes, oilskin coat", "calendar": "Day 41 of the voyage"})
+            self.assertEqual([e["keys"] for e in raw["data"]["character_book"]["entries"]], [["heron"], ["tam"]])
+            again, mine = normalize(raw, "Rory"), self.store.get_character(cid)["seed_card"]
+            self.assertEqual(again["personality"], "Dry, and kind under it.")
+            self.assertEqual(again["description"], "Wren keeps watch aboard the Heron.")
+            for key in ("name", "description", "personality", "scenario", "first_mes", "mes_example", "world", "looks",
+                        "picture_tags", "calendar", "lore"):
+                self.assertEqual(again[key], mine[key], key)
+            # One with no lorebook and nothing of ours is still a whole card.
+            plain = json.loads(z.read("cards/Bo_ the 2nd_.json").decode("utf-8"))["data"]
+            self.assertEqual((plain["name"], plain["extensions"], "character_book" in plain), ("Bo: the 2nd?", {"pach": {}}, False))
+            # The same card on its own, from the Card tab.
+            headers, body = get(f"characters/{cid}/card.json")
+            self.assertEqual(json.loads(body), raw)
+            self.assertEqual(headers["Content-Type"], "application/json; charset=utf-8")
+            self.assertIn('attachment; filename="Wren.json"', headers["Content-Disposition"])
+            self.assertIn('filename="Bo_ the 2nd_.json"', get(f"characters/{other}/card.json")[0]["Content-Disposition"])
+            with self.assertRaises(urllib.error.HTTPError) as missing:
+                get("characters/999/card.json")
+            self.assertEqual(missing.exception.code, 404)
+            missing.exception.close()
+            self.assertEqual(backup.file_name("  ../..  "), "character")
+        finally:
+            server.shutdown()
+            server.server_close()

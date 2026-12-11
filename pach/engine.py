@@ -1696,6 +1696,43 @@ class TickEngine:
                              tick_id, importance=0.3, provenance="system")
         return used
 
+    def set_day(self, cid: int, text: str) -> list[tuple[int, str]]:
+        """Her ordinary day as the user has written it on the dashboard: a line for each part, the hour
+        it begins and then what she does. Raises ValueError, with what is wrong, and keeps nothing."""
+        up, bed = self._waking()
+        span = (bed - up) % 24
+        parts: dict[int, str] = {}
+        for line in (l.strip() for l in text.splitlines() if l.strip()):
+            m = re.match(r"(\d{1,2})(?:[:.h](\d{2}))?\s*[-\u2013\u2014:]?\s*(.*)$", line)
+            if not m:
+                raise ValueError(f'begin each line with the hour, like "09:00 mending nets": "{line[:40]}"')
+            hour, doing = int(m.group(1)), " ".join(m.group(3).split()).strip(" .")
+            if hour > 23 or (m.group(2) or "00") != "00":
+                raise ValueError(f'each part begins on the hour, from 00:00 to 23:00: "{line[:40]}"')
+            if (hour - up) % 24 >= span:
+                raise ValueError(f"{hour:02d}:00 is not in the waking day, which runs from {up:02d}:00 to {bed:02d}:00 "
+                                 "(the sleeping hours on the Settings page)")
+            if not 3 <= len(doing) <= 120:
+                raise ValueError(f"say what happens from {hour:02d}:00, in 3 to 120 characters")
+            if hour in parts:
+                raise ValueError(f"{hour:02d}:00 is there twice")
+            parts[hour] = doing
+        if not parts:
+            raise ValueError("write at least one part of the day")
+        if len(parts) > 12:
+            raise ValueError("no more than 12 parts")
+        ordered = sorted(parts.items(), key=lambda p: (p[0] - up) % 24)
+        if [(p["from_hour"], p["doing"]) for p in self.store.rhythm(cid)] != ordered:
+            self.store.set_rhythm(cid, ordered)
+            self.store.add_event(cid, "observation", "An ordinary day, as set on the dashboard: "
+                                 + "; ".join(f"{h:02d}:00 {d}" for h, d in ordered), importance=0.3, provenance="system")
+        return ordered
+
+    def forget_day(self, cid: int) -> None:
+        """Throw her ordinary day away: it is worked out afresh from her card at her next wake-up."""
+        self.store.set_rhythm(cid, [])
+        self._rhythm_asked.pop(cid, None)
+
     def usual(self, cid: int) -> str | None:
         """What she is usually doing at this hour of an ordinary day."""
         part = self.usual_part(cid)

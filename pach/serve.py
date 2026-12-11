@@ -17,10 +17,14 @@ import re
 import signal
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import calendar
+import shutil
+import tempfile
+
+from . import backup, calendar
 from .cards import fill_macros, load_card
 from .clock import SystemClock
 from .engine import TickEngine, _local
@@ -252,11 +256,40 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
         def log_message(self, fmt, *args):  # keep the console for tick output
             pass
 
+        def _backup(self) -> None:
+            """Everything PACh keeps, as one zip file to download. Built in a temporary file, not in
+            memory: a year of pictures is large."""
+            with tempfile.TemporaryFile() as made:
+                try:
+                    held = backup.write_backup(store, made, store.clock.now(), talk.folder if talk else None,
+                                               engine.workspace_root if engine else None)
+                except Exception as e:      # a full disk, a locked file: say so, and stay up
+                    return self._error(500, f"the backup could not be made: {type(e).__name__}: {e}")
+                size = made.tell()
+                made.seek(0)
+                print(f"[{time.strftime('%H:%M')}] dashboard  backup downloaded ({held['characters']} characters, "
+                      f"{held['pictures']} pictures, {size / 1_000_000:.1f} MB)", flush=True)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition",
+                                 f'attachment; filename="pach-backup-{_local(store.clock.now()):%Y-%m-%d}.zip"')
+                self.send_header("Cache-Control", "no-store")
+                try:
+                    self.end_headers()
+                    shutil.copyfileobj(made, self.wfile, 1 << 20)
+                except (BrokenPipeError, ConnectionResetError):
+                    print(f"[{time.strftime('%H:%M')}] client disconnected before the backup was sent", flush=True)
+
         def _send(self, status: int, body: bytes, content_type: str = "application/json",
-                  cache: str = "no-store") -> None:
+                  cache: str = "no-store", attachment: str | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            if attachment:      # a file to keep, under this name; plain ASCII, with the real name beside it
+                plain = attachment.encode("ascii", "replace").decode().replace("?", "_").replace('"', "_")
+                self.send_header("Content-Disposition",
+                                 f"attachment; filename=\"{plain}\"; filename*=UTF-8''{urllib.parse.quote(attachment)}")
             # Nothing here is worth a browser keeping: the page changes with every update of PACh
             # and the rest is live. Without this a phone goes on showing last week's dashboard.
             self.send_header("Cache-Control", cache)
@@ -341,6 +374,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     wake = engine.asleep_until(person["id"]) if engine else None
                     person["asleep_until"] = wake.isoformat() if wake else None
                     person["usual"] = engine.usual_part(person["id"]) if engine and not wake else None
+                    # Whether an ordinary day is kept at all, and the hours it may cover.
+                    person["day"] = {"on": engine.rhythm, "waking": list(engine._waking())} if engine else None
                     if engine:
                         person["presence"] = engine.where(person["id"])     # a visit gone quiet reads as over
                     # The date as they have it today: None when it is the real one, "" when they have none.
@@ -364,6 +399,15 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     return self._error(404, "no such picture")
                 # A picture never changes once made (drawn again, it is a new one), so a browser may keep it.
                 self._send(200, found[0], found[1], cache="private, max-age=31536000, immutable")
+            elif path == "/api/backup":
+                self._backup()
+            elif re.fullmatch(r"/api/characters/\d+/card\.json", path):
+                cid = int(path.split("/")[3])
+                if cid not in {c["id"] for c in store.list_characters()}:
+                    return self._error(404, "no such character")
+                char = store.get_character(cid)
+                self._send(200, backup.card_bytes(char), "application/json; charset=utf-8",
+                           attachment=backup.file_name(char["name"]) + ".json")
             elif path == "/feed":
                 lines = []
                 for c in store.list_characters():
@@ -586,6 +630,33 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             print(f"[{time.strftime('%H:%M')}] dashboard  {char['name']}'s card edited "
                   f"(changed: {', '.join(changed) or 'nothing'})", flush=True)
             self._json(200, {"changed": changed})
+
+        def _day(self, cid: str) -> None:
+            """The dashboard's Save on a character's ordinary day, or its "Write it again". JSON only."""
+            raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 10_000))
+            if not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            if not engine:
+                return self._error(404, "this PACh only shows its records")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                return self._error(400, "body must be JSON")
+            name = store.get_character(int(cid))["name"]
+            if body == {"again": True}:
+                engine.forget_day(int(cid))
+                print(f"[{time.strftime('%H:%M')}] dashboard  {name}'s ordinary day is to be written again", flush=True)
+                return self._json(200, {"day": []})
+            if not isinstance(body, dict) or set(body) != {"text"} or not isinstance(body["text"], str):
+                return self._error(400, 'give "text", a line for each part of the day, or "again": true')
+            try:
+                day = engine.set_day(int(cid), body["text"])
+            except ValueError as e:
+                return self._error(400, str(e)[0].upper() + str(e)[1:] + ".")
+            print(f"[{time.strftime('%H:%M')}] dashboard  {name}'s ordinary day edited ({len(day)} parts)", flush=True)
+            self._json(200, {"day": [{"from_hour": h, "doing": d} for h, d in day]})
 
         def _limits(self, cid: str) -> None:
             """The dashboard's Save on the daily limits: whole numbers, within bounds, as JSON."""
@@ -814,6 +885,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._reimport(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "card":
                 return self._edit_card(parts[3])
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "day":
+                return self._day(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "limits":
                 return self._limits(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "chat":

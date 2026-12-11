@@ -288,6 +288,16 @@ class RecordStore:
         self.add_wakeup(cid, self.clock.now(), "heartbeat")
         return cid
 
+    def snapshot(self, path: str | Path) -> None:
+        """Copy the whole record to a new file, in one piece, while it goes on being used."""
+        copy = sqlite3.connect(str(path))
+        try:
+            with self._lock:
+                self._db.commit()
+                self._db.backup(copy)
+        finally:
+            copy.close()
+
     def get_character(self, cid: int) -> dict:
         row = self._one("SELECT * FROM characters WHERE id=?", (cid,))
         if row is None:

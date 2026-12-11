@@ -72,6 +72,7 @@ h1 { font: 600 28px/1.1 var(--serif); margin: 0 0 4px; }
 .tab span { color: var(--faint); font-weight: 400; margin-left: 5px; font-size: 12px; }
 
 .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 16px 0 6px; }
+a.chip { display: inline-block; text-decoration: none; }
 .chip { border: 1px solid var(--line); background: none; border-radius: 999px; padding: 4px 12px; cursor: pointer;
   font-size: 13px; color: var(--soft); }
 .chip.on { background: var(--accent); border-color: var(--accent); color: var(--bg); }
@@ -137,6 +138,8 @@ h2 .mark { margin-left: 8px; color: var(--accent); }
 .mark:hover, .mark:focus-visible { background: var(--tint); color: var(--ink); }
 .mark.good.on { color: var(--good); font-weight: 600; } .mark.bad.on { color: var(--bad); font-weight: 600; }
 .row .mark { float: right; margin-left: 10px; }
+.edit.routine { min-height: 200px; font: 14px/1.6 var(--mono, ui-monospace, monospace); }
+h2 .mark + .mark { margin-left: 12px; }
 .rows { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .row { padding: 11px 16px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .row:first-child { border-top: 0; }
@@ -584,6 +587,9 @@ function drawSettings() {
   }
   main.replaceChildren(el('div', { id: 'settings' }, head,
     ...Object.keys(SETTING_GROUPS).flatMap(settingsGroup).filter(Boolean),
+    el('h2', {}, 'Backup'),
+    el('div', { class: 'tools' }, el('a', { class: 'chip on', href: 'api/backup', download: '' }, 'Download a backup')),
+    el('p', { class: 'hint' }, 'One zip file with everything PACh keeps: the whole record (conversations, notes, memories, these settings), the pictures characters have sent, the files they keep, and each character\'s card as a JSON file. PACh goes on running while it is made. A README inside says how to put it back. The password and the API key are not in it, but your conversations are: keep it somewhere private.'),
     el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. The password, the port and the API key are not here: they stay in the .env file. Each character\'s own picture tags, looks and daily limits are on their Card tab.')));
 }
 
@@ -728,6 +734,54 @@ function rows(items, empty) {
   return items.length ? el('div', { class: 'rows' }, items) : el('p', { class: 'none' }, empty);
 }
 
+async function saveDay(c, body) {
+  const mine = editing;
+  try {
+    const response = await fetch(`api/characters/${c.id}/day`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!response.ok) {
+      const said = (await response.json()).error.message;
+      if (mine) { mine.note = said; return drawBody(); }
+      return alert(said);
+    }
+  } catch {
+    if (mine) { mine.note = 'PACh did not answer. Nothing was saved.'; return drawBody(); }
+    return alert('PACh did not answer. Nothing was changed.');
+  }
+  editing = null;
+  await refresh();
+  drawBody();
+}
+
+/** Their ordinary day: its parts with Edit and "Write it again", or the box it is being rewritten in. */
+function drawDay(c, hour) {
+  const can = c.day, [up, bed] = can ? can.waking : [7, 23];
+  if (editing && editing.id === c.id && editing.key === 'day') {
+    return [el('h2', {}, 'An ordinary day'),
+      el('textarea', { class: 'edit routine', id: 'edit', 'aria-label': 'An ordinary day, a line for each part',
+        oninput: (ev) => { editing.text = ev.target.value; } }, editing.text),
+      el('div', { class: 'tools' },
+        el('button', { class: 'chip on', onclick: () => saveDay(c, { text: editing.text }) }, 'Save'),
+        el('button', { class: 'chip', onclick: () => { editing = null; refresh().then(drawBody); } }, 'Cancel'),
+        el('span', { class: editing.note ? 'hint bad' : 'hint' }, editing.note
+          || `A line for each part: the hour it begins, then what ${c.name} does, like "09:00 mending nets". Up to 12 parts, on the hour, between ${hour(up)} and ${hour(bed)}. Takes effect at the next reply or wake-up.`))];
+  }
+  const text = c.rhythm.map((p) => `${hour(p.from_hour)} ${p.doing}`).join('\n');
+  return [
+    el('h2', {}, 'An ordinary day', can ? el('button', { class: 'mark',
+      onclick: () => { editing = { id: c.id, key: 'day', text }; drawBody(); document.getElementById('edit').focus(); } },
+      c.rhythm.length ? 'Edit' : 'Write it') : null,
+      can && can.on && c.rhythm.length ? el('button', { class: 'mark', onclick: () => {
+        if (confirm(`Throw away ${c.name}'s ordinary day and have it worked out again from the card?\n\nIt is written afresh at ${c.name}'s next wake-up. Anything you changed in it by hand is lost.`)) saveDay(c, { again: true });
+      } }, 'Write it again') : null),
+    rows(c.rhythm.map((p) => el('div', { class: 'row' }, el('b', {}, hour(p.from_hour)), ` ${p.doing}`,
+      c.usual && p.from_hour === c.usual.from_hour ? el('small', {}, 'around now') : null)),
+      can && !can.on ? 'None. "An ordinary day" is switched off on the Settings page, so one you write here is kept but not used.'
+        : `Not worked out yet. It is written from the card at ${c.name}'s next wake-up, or you can write it yourself.`),
+    can && !can.on && c.rhythm.length ? el('p', { class: 'hint' }, '"An ordinary day" is switched off on the Settings page, so this is kept but not used.') : null,
+  ];
+}
+
 function drawMind(c) {
   const known = sentences(c.about_user.summary);
   const going = c.arcs.filter((a) => a.status === 'open');
@@ -738,9 +792,7 @@ function drawMind(c) {
     c.mood ? rows([el('div', { class: 'row' }, c.mood.text[0].toUpperCase() + c.mood.text.slice(1),
       el('small', {}, `since ${ago(c.mood.ts)} · fades after a few hours or a night's sleep`))], '')
       : el('p', { class: 'none' }, 'Nothing in particular right now.'),
-    el('h2', {}, 'An ordinary day'),
-    rows(c.rhythm.map((p) => el('div', { class: 'row' }, el('b', {}, hour(p.from_hour)), ` ${p.doing}`,
-      c.usual && p.from_hour === c.usual.from_hour ? el('small', {}, 'around now') : null)), 'Not worked out yet.'),
+    ...drawDay(c, hour),
     el('h2', {}, `Going on in ${c.name}'s life`),
     rows(going.map((a) => el('div', { class: 'row' }, el('b', {}, a.title), el('div', {}, a.stands),
       el('small', {}, `${a.beats} development${a.beats === 1 ? '' : 's'} so far · moves again ${until(a.next_at)}`))),
@@ -937,6 +989,9 @@ function drawCard(c) {
   const day = (iso) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   return [
     ...FIELDS.flatMap(([key, title]) => field(c, key, title)),
+    el('h2', {}, 'Card file'),
+    el('div', { class: 'tools' }, el('a', { class: 'chip', href: `api/characters/${c.id}/card.json`, download: '' }, 'Download the card as JSON')),
+    el('p', { class: 'hint' }, `${c.name}'s card as it stands now, with what you have changed here, as a character card file (V2 JSON) that SillyTavern and PACh both read. Where the card said {{user}} or {{char}}, the names are written out.`),
     el('h2', {}, `Marked by you (${taught.length})`),
     rows(taught.map((e) => el('div', { class: 'row' },
       el('button', { class: 'mark', onclick: () => setMark(c, e, 'none') }, 'Clear'),
