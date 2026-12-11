@@ -2502,3 +2502,69 @@ class ModelSettingsTests(Base):
             server.server_close()
             fake.shutdown()
             fake.server_close()
+
+    def test_the_settings_page_changes_how_characters_behave(self):
+        from pach.serve import apply_behaviour, behaviour_from_start
+        started = behaviour_from_start("22-6", 0.05, "off", 2, True, False, True, "Rory")
+        self.assertEqual((started["sleep_from"], started["sleep_until"], started["arcs"], started["rhythm"]), (22, 6, False, False))
+        apply_behaviour(self.store, self.engine, started)
+        self.assertEqual((self.engine.sleep_hours, self.engine.arc_days, self.engine.peer_cap, self.engine.rhythm),
+                         ((22, 6), None, 2, False))
+        server = make_server(self.store, self.engine, port=0, user_name="Rory", behaviour_started=started)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/"
+
+        def post(body):
+            request = urllib.request.Request(base + "settings/behaviour", data=json.dumps(body).encode(), method="POST",
+                                             headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=20) as resp:
+                    return resp.status, json.load(resp)["behaviour"]
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.load(e)
+
+        def state():
+            with urllib.request.urlopen(base + "state") as resp:
+                return json.load(resp)
+
+        try:
+            with urllib.request.urlopen(base + "settings") as resp:
+                shown = json.load(resp)["behaviour"]
+            self.assertEqual((shown["values"], shown["set_here"]), (started, []))
+            # What will not do is refused, and nothing is kept or changed.
+            for bad in ({"sleep_from": 24}, {"sleep_until": 6.5}, {"night_events": 2}, {"arc_from": 5, "arc_to": 2},
+                        {"arc_to": 1}, {"moods": "no"}, {"peer_messages": -1}, {"user_name": 3}, {"port": 1}):
+                self.assertEqual(post(bad)[0], 400, bad)
+            self.assertIsNone(self.store.setting("behaviour"))
+            # Saved, the characters live by it. What is the same as PACh was started with is not kept.
+            status, saved = post({"sleep": False, "night_events": 0, "arcs": True, "arc_from": 1, "arc_to": 3,
+                                  "peer_messages": 0, "moods": False, "rhythm": False, "user_name": "  Flynn "})
+            self.assertEqual((status, saved["set_here"]),
+                             (200, ["arc_from", "arc_to", "arcs", "moods", "night_events", "peer_messages", "sleep", "user_name"]))
+            e = self.engine
+            self.assertEqual((e.sleep_hours, e.night_event_chance, e.arc_days, e.peer_cap, e.moods, e.rhythm, e.visits),
+                             (None, 0, (1, 3), 0, False, False, True))
+            self.assertEqual(state()["user_name"], "Flynn")
+            # It is in the record, so it is still so after a restart.
+            e.sleep_hours, e.moods = (0, 7), True
+            apply_behaviour(self.store, e, started)
+            self.assertEqual((e.sleep_hours, e.moods), (None, False))
+            # No name at all is the one PACh was started with; and then back to all of that.
+            self.assertNotIn("user_name", post({"user_name": ""})[1]["set_here"])
+            self.assertEqual(state()["user_name"], "Rory")
+            status, saved = post({"reset": True})
+            self.assertEqual((saved["set_here"], saved["values"]), ([], started))
+            self.assertEqual((e.sleep_hours, e.arc_days, e.peer_cap, e.moods), ((22, 6), None, 2, True))
+            # A server started without them shows how its characters are behaving as it runs.
+            plain = make_server(self.store, self.engine, port=0)
+            threading.Thread(target=plain.serve_forever, daemon=True).start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{plain.server_address[1]}/api/settings") as resp:
+                    self.assertEqual(json.load(resp)["behaviour"]["values"]["sleep_from"], 22)
+            finally:
+                plain.shutdown()
+                plain.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()

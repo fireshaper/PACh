@@ -65,6 +65,86 @@ def keep_settings(store: RecordStore, group: str, started: dict, check, typed: d
     store.set_setting(group, {k: v for k, v in saved.items() if v != started[k]} or None)
 
 
+# How characters behave, as the dashboard's Settings page shows it.
+BEHAVIOUR_BLANK = {"user_name": "the user", "sleep": True, "sleep_from": 0, "sleep_until": 7, "night_events": 0.02,
+                   "arcs": True, "arc_from": 2.0, "arc_to": 4.0, "peer_messages": 3,
+                   "moods": True, "rhythm": True, "visits": True}
+_BEHAVIOUR_NUMBERS = {"sleep_from": (int, 0, 23), "sleep_until": (int, 0, 23), "night_events": (float, 0, 1),
+                      "arc_from": (float, 0.5, 60), "arc_to": (float, 0.5, 60), "peer_messages": (int, 0, 50)}
+
+
+def behaviour_from_start(sleep: str = "0-7", night_events: float = 0.02, arc_days: str = "2-4", peer_messages: int = 3,
+                         moods: bool = True, rhythm: bool = True, visits: bool = True,
+                         user_name: str = "the user") -> dict:
+    """The behaviour settings PACh was started with (its flags, the .env file), in the page's shape."""
+    out = dict(BEHAVIOUR_BLANK, night_events=night_events, peer_messages=max(peer_messages, 0), moods=moods,
+               rhythm=rhythm, visits=visits, user_name=user_name or "the user")
+    if sleep == "off":
+        out["sleep"] = False
+    else:
+        out["sleep_from"], out["sleep_until"] = (int(h) % 24 for h in sleep.split("-")[:2])
+    if arc_days == "off":
+        out["arcs"] = False
+    else:
+        out["arc_from"], out["arc_to"] = (float(d) for d in arc_days.split("-")[:2])
+    return out
+
+
+def behaviour_of(engine: TickEngine, user_name: str = "the user") -> dict:
+    """The same, read off an engine as it is running."""
+    out = dict(BEHAVIOUR_BLANK, sleep=bool(engine.sleep_hours), arcs=bool(engine.arc_days),
+               night_events=engine.night_event_chance, peer_messages=engine.peer_cap, moods=engine.moods,
+               rhythm=engine.rhythm, visits=engine.visits, user_name=user_name)
+    if engine.sleep_hours:
+        out["sleep_from"], out["sleep_until"] = engine.sleep_hours
+    if engine.arc_days:
+        out["arc_from"], out["arc_to"] = (float(d) for d in engine.arc_days)
+    return out
+
+
+def check_behaviour(given: dict) -> dict:
+    """Behaviour settings as typed on the page, made tidy. ValueError says what is wrong with them."""
+    if not isinstance(given, dict):
+        raise ValueError("send the settings as a JSON object")
+    names = {"sleep_from": "asleep from", "sleep_until": "awake at", "night_events": "the chance of being woken",
+             "arc_from": "days between steps, at the soonest", "arc_to": "days between steps, at the latest",
+             "peer_messages": "messages to each other"}
+    out = {}
+    for key, value in given.items():
+        if key not in BEHAVIOUR_BLANK:
+            raise ValueError(f"there is no behaviour setting called {key}")
+        if key in _BEHAVIOUR_NUMBERS:
+            kind, low, high = _BEHAVIOUR_NUMBERS[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or (kind is int and value != int(value)) \
+                    or not low <= value <= high:
+                raise ValueError(f"{names[key]}: a {'whole ' if kind is int else ''}number from {low} to {high}")
+            out[key] = kind(value)
+        elif key == "user_name":
+            if not isinstance(value, str):
+                raise ValueError("what new characters call you: a name")
+            out[key] = " ".join(value.split())[:60]
+        else:
+            if not isinstance(value, bool):
+                raise ValueError(f"{key}: on or off")
+            out[key] = value
+    return out
+
+
+def behaviour_settings(store: RecordStore, started: dict) -> tuple[dict, list[str]]:
+    return settings_in_force(store, "behaviour", started, check_behaviour)
+
+
+def apply_behaviour(store: RecordStore, engine: TickEngine, started: dict) -> dict:
+    """Have the characters live by the behaviour settings in force, from their next wake-up on."""
+    values, _ = behaviour_settings(store, started)
+    engine.sleep_hours = (values["sleep_from"], values["sleep_until"]) if values["sleep"] else None
+    engine.night_event_chance = values["night_events"]
+    engine.arc_days = (values["arc_from"], values["arc_to"]) if values["arcs"] else None
+    engine.peer_cap = values["peer_messages"]
+    engine.moods, engine.rhythm, engine.visits = values["moods"], values["rhythm"], values["visits"]
+    return values
+
+
 def picture_settings(store: RecordStore, started: dict) -> tuple[dict, list[str]]:
     return settings_in_force(store, "pictures", started, check_settings)
 
@@ -146,7 +226,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 card_files: dict[int, str] | None = None, password: str | None = None,
                 card_folders: list | None = None, uploads: str | Path | None = None,
                 user_name: str = "the user", talk: Talk | None = None, pictures_started: dict | None = None,
-                model_started: dict | None = None, api_key: str | None = None):
+                model_started: dict | None = None, api_key: str | None = None,
+                behaviour_started: dict | None = None):
     card_files = {} if card_files is None else card_files      # character id -> their card file
     # Where card files are looked for, uploaded ones first, so a newer upload stands in for an older file.
     card_folders = ([uploads] if uploads else []) + list(card_folders or [])
@@ -155,6 +236,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
     talk = talk or (Talk(store, engine, say) if engine else None)
     # The picture settings PACh was started with: what the Settings page falls back to.
     pictures_started = pictures_started or from_start()
+    # And how the characters were behaving. The name new characters call the user is among it.
+    if engine and behaviour_started is None:
+        behaviour_started = behaviour_of(engine, user_name)
+    calls_you = lambda: behaviour_settings(store, behaviour_started)[0]["user_name"] if behaviour_started else user_name
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -255,7 +340,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                         person["presence"] = engine.where(person["id"])     # a visit gone quiet reads as over
                     file = card_files.get(person["id"])
                     person["card_file"] = Path(file).name if file else None
-                self._json(200, {"now": store._now(), "characters": people, "user_name": user_name,
+                self._json(200, {"now": store._now(), "characters": people, "user_name": calls_you(),
                                  "can_upload": bool(uploads), "pictures": bool(talk and talk.painter),
                                  "cards": [{k: v for k, v in card.items() if k != "path"} for card in waiting]})
             elif path == "/api/settings":
@@ -298,6 +383,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
         def _settings(self) -> dict:
             values, here = picture_settings(store, pictures_started)
             out = {"model": None,           # not offered unless the server was started with its model settings
+                   "behaviour": None,
                    "pictures": {"values": values, "set_here": here, "started": pictures_started,
                                 "linked": bool(talk and talk.painter), "can_keep": bool(talk and talk.folder)}}
             if model_started is not None and engine:
@@ -305,6 +391,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 out["model"] = {"values": values, "set_here": here, "started": model_started,
                                 "demo": not values["url"], "has_key": bool(api_key),
                                 "key_sent": bool(api_key) and same_server(values["url"], model_started["url"])}
+            if behaviour_started is not None:
+                values, here = behaviour_settings(store, behaviour_started)
+                out["behaviour"] = {"values": values, "set_here": here, "started": behaviour_started}
             return out
 
         def _object(self) -> dict | None:
@@ -343,6 +432,31 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             apply_picture_settings(store, talk, pictures_started)
             print(f"[{time.strftime('%H:%M')}] dashboard  picture settings saved "
                   f"({'drawn by ' + talk.painter.url if talk.painter else 'no image server'})", flush=True)
+            self._json(200, self._settings())
+
+        def _save_behaviour(self) -> None:
+            """The Settings page's Save on how characters behave, or its button back to what PACh was
+            started with. In force from each character's next wake-up."""
+            body = self._object()
+            if body is None:
+                return
+            if behaviour_started is None:
+                return self._error(404, "this server has no characters' lives to set")
+            if body == {"reset": True}:
+                store.set_setting("behaviour", None)
+            else:
+                try:
+                    typed = check_behaviour(body)
+                    meant = {**behaviour_settings(store, behaviour_started)[0], **typed}
+                    if meant["arc_from"] > meant["arc_to"]:
+                        raise ValueError("the soonest a life moves a step cannot be later than the latest")
+                except ValueError as e:
+                    return self._error(400, str(e))
+                if "user_name" in typed and not typed["user_name"]:
+                    typed["user_name"] = behaviour_started["user_name"]
+                keep_settings(store, "behaviour", behaviour_started, check_behaviour, typed)
+            apply_behaviour(store, engine, behaviour_started)
+            print(f"[{time.strftime('%H:%M')}] dashboard  behaviour settings saved", flush=True)
             self._json(200, self._settings())
 
         def _save_model(self) -> None:
@@ -550,7 +664,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._error(404, "no such card file waiting to be added")
             if "error" in card:
                 return self._error(400, f"{card['file']} cannot be read: {card['error']}")
-            calls = " ".join(str(asked.get("user_name") or user_name).split())[:60] or user_name
+            calls = " ".join(str(asked.get("user_name") or calls_you()).split())[:60] or calls_you()
             loaded = load_card(card["path"], calls)
             cid = store.create_character(loaded["name"], loaded, CharacterConfig(user_name=calls))
             card_files[cid] = card["path"]
@@ -673,6 +787,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._forget(parts[3], parts[4], parts[5])
             if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):
                 return self._pause(path.split("/")[3], path.endswith("/pause"))
+            if path == "/api/settings/behaviour":
+                return self._save_behaviour()
             if path == "/api/settings/model":
                 return self._save_model()
             if path == "/api/settings/model/test":
@@ -892,11 +1008,13 @@ def main() -> None:
     engine = TickEngine(store, clock, main_model, triage_model, root / "workspaces",
                         default_tools(workspace=args.workspace))
 
-    engine.sleep_hours = None if args.sleep == "off" else tuple(int(h) % 24 for h in args.sleep.split("-"))[:2]
-    engine.night_event_chance = args.night_events
-    engine.peer_cap = max(args.peer_messages, 0)
-    engine.moods, engine.rhythm, engine.visits = not args.no_mood, not args.no_rhythm, not args.no_visits
-    engine.arc_days = None if args.arc_days == "off" else tuple(float(d) for d in args.arc_days.split("-"))[:2]
+    # What the flags say about how characters behave; the Settings page can change it, as above.
+    try:
+        behaviour_started = behaviour_from_start(args.sleep, args.night_events, args.arc_days, args.peer_messages,
+                                                 not args.no_mood, not args.no_rhythm, not args.no_visits, args.user_name)
+    except ValueError:
+        raise SystemExit("--sleep takes two hours like 0-7 and --arc-days two numbers of days like 2-4, or 'off'")
+    apply_behaviour(store, engine, behaviour_started)
 
     def show(wakeup: dict, r) -> None:
         if r.outcome == "asleep":      # hourly, all night; the feed says when she went to sleep
@@ -928,7 +1046,7 @@ def main() -> None:
     painter = talk.painter
     server = make_server(store, engine, args.host, args.port, card_files, password or None,
                          card_folders, uploads, args.user_name, talk, pictures_started,
-                         model_started, args.api_key)
+                         model_started, args.api_key, behaviour_started)
     names = ", ".join(c["name"] for c in store.list_characters()) or "nobody yet"
     print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")

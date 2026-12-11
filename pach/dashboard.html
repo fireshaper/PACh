@@ -422,6 +422,22 @@ const SETTING_GROUPS = {
       ['chance', 'Unasked', 'the chance, from 0 to 1, that a message a character starts on their own comes with a picture'],
       ['extra', 'Other fields', 'sent with every picture request, as JSON, for anything not listed here: {"clip_skip": 2}', 'wide']] } };
 
+SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character lives by it from their next wake-up.',
+  numbers: ['sleep_from', 'sleep_until', 'night_events', 'arc_from', 'arc_to', 'peer_messages'],
+  needed: ['sleep_from', 'sleep_until', 'night_events', 'arc_from', 'arc_to', 'peer_messages'], lists: () => ({}), fields: [
+    ['user_name', 'What new characters call you', 'The name offered when you add a character. Those already added keep the name they know you by.'],
+    ['sleep', 'They sleep', 'Characters nobody is talking to are asleep between the two hours below, and do nothing until morning.', 'check'],
+    ['sleep_from', 'Asleep from', 'the hour, 0 to 23, by the server\'s clock'],
+    ['sleep_until', 'Awake at', 'the hour, 0 to 23'],
+    ['night_events', 'Woken in the night', 'the chance, per hour asleep, that something wakes a character: 0.02 is about one night in seven, 0 is never'],
+    ['arcs', 'Their lives move on', 'Each unfinished thing in a character\'s life moves a step every few days. Off leaves their lives as the card has them.', 'check'],
+    ['arc_from', 'A step at the soonest after', 'days'],
+    ['arc_to', 'A step at the latest after', 'days'],
+    ['peer_messages', 'Messages to each other', 'how many times a day a character may get in touch with others whose cards name the same world; 0 for never'],
+    ['moods', 'Moods', 'Ask characters how they feel after something has happened, and let it colour what they say.', 'check'],
+    ['rhythm', 'An ordinary day', 'Give each character a usual day, so they know what they would be doing at this hour.', 'check'],
+    ['visits', 'Visits', 'Work out from what you say whether you are with a character in person, on your way, or gone.', 'check']] };
+
 /** Take what the server says the settings are. A note goes with the group that was just saved. */
 function takeSettings(answer, saved, note) {
   const before = sets && !sets.failed ? sets : {};
@@ -540,7 +556,7 @@ function settingsGroup(g) {
       key === 'url' ? el('button', { class: 'chip', onclick: () => testServer(g) }, 'Test') : null);
   };
   return [el('h2', {}, G.title),
-    el('p', { class: 'hint', style: 'margin-top:0' }, settingsStatus(g, p)),
+    g === 'behaviour' ? null : el('p', { class: 'hint', style: 'margin-top:0' }, settingsStatus(g, p)),
     settingsTested(g, p.test),
     rows(G.fields.map(row)),
     el('div', { class: 'tools' },
