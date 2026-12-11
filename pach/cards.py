@@ -67,6 +67,8 @@ def normalize(raw: dict, user_name: str = "the user") -> dict:
     # Ours too: how the character looks, in the words an image generator takes. Worked out from the
     # description the first time a picture is made, if the card does not say.
     card["looks"] = " ".join(str(ours.get("looks") or "").split())
+    # And tags of the user's own that go into every picture this character sends.
+    card["picture_tags"] = " ".join(str(ours.get("picture_tags") or "").split())
 
     book = d.get("character_book") or {}
     entries = book.get("entries") or []

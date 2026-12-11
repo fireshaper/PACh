@@ -167,6 +167,10 @@ h2 .mark { margin-left: 8px; color: var(--accent); }
   border: 1px solid var(--line); background: var(--panel); }
 .pic .mark { padding-left: 0; margin-top: 2px; }
 .pic .hint { margin: 0 8px 0 0; }
+.pic .mark + .mark { margin-left: 12px; }
+.pic .prompt { margin-top: 4px; max-width: 420px; font-size: 12.5px; line-height: 1.45; opacity: .8; text-align: left;
+  user-select: text; overflow-wrap: anywhere; }
+.line.note .pic .prompt { margin-left: auto; margin-right: auto; }
 .line.note .pic a, .line.note .pic img { margin-left: auto; margin-right: auto; }
 .ends { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 24px; }
 .ends .hint { margin: 0 6px 0 0; }
@@ -565,7 +569,7 @@ function drawMind(c) {
 let loreNote = null;     // { id, text, bad }: what the last press of the refresh button did
 let editing = null;      // { id, key, text, note }: the part of a card being rewritten. Nothing redraws under it.
 const FIELDS = [['description', 'Description'], ['personality', 'Personality'], ['scenario', 'Scenario'],
-  ['mes_example', 'How they talk (example lines)'], ['world', 'World'], ['looks', 'How they look in pictures']];
+  ['mes_example', 'How they talk (example lines)'], ['world', 'World'], ['looks', 'How they look in pictures'], ['picture_tags', 'Picture tags']];
 
 async function reimport(c) {
   if (!confirm(`Replace ${c.name}'s whole card with ${c.card_file} on the server?\n\nThe description, personality, scenario, example lines and lorebook are all read again from the file. Anything you changed here and did not put in the file is overwritten. Memories and history are kept.`)) return;
@@ -685,6 +689,13 @@ function field(c, key, title) {
       el('p', { class: 'hint' }, !state.pictures ? `Used once an image server is linked (PACH_IMAGE_URL): ${c.name} can then send pictures on the Chat tab.`
         : text ? `Goes into every picture ${c.name} is in, so they look the same from one to the next. Short phrases an image generator takes: age, hair, eyes, build, clothes.`
           : `Worked out from the description the first time ${c.name} sends a picture, and kept here to change.`)];
+  }
+  if (key === 'picture_tags') {
+    return [el('h2', {}, title, el('button', { class: 'mark',
+        onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
+      el('p', { class: text ? 'prose' : 'none' }, text || 'None.'),
+      el('p', { class: 'hint' }, !state.pictures ? `Used once an image server is linked (PACH_IMAGE_URL).`
+        : `Added to the prompt of every picture ${c.name} sends, whether or not they are in it, exactly as typed: quality tags the image model expects, an art style, a LoRA such as <lora:name:0.8>. They come after the style set for all characters and before how ${c.name} looks. A picture drawn again keeps the prompt it had.`)];
   }
   return [el('h2', {}, title, el('button', { class: 'mark',
       onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
@@ -860,6 +871,7 @@ function grow() {
 }
 
 const shownPictures = {};     // picture id -> its element, kept so a redraw of the lines does not load it again
+const openPrompts = new Set();   // picture ids whose prompt is showing
 
 async function redraw(c, p) {
   const mine = talk;
@@ -893,9 +905,12 @@ function picture(c, l) {
           if (window.innerHeight + window.scrollY >= page.scrollHeight - ev.target.height - 200) window.scrollTo(0, page.scrollHeight);
         } }));
   }
+  const open = openPrompts.has(p.id);
   return el('div', { class: 'pic' }, shownPictures[p.id],
-    el('button', { class: 'mark', title: p.prompt ? `Asked for: ${p.prompt}` : 'The same words, a different picture',
-      onclick: () => redraw(c, p) }, 'Draw it again'));
+    el('button', { class: 'mark', title: 'The same prompt, a different picture', onclick: () => redraw(c, p) }, 'Draw it again'),
+    p.prompt ? el('button', { class: 'mark', 'aria-expanded': String(open),
+      onclick: () => { open ? openPrompts.delete(p.id) : openPrompts.add(p.id); drawLines(); } }, open ? 'Hide prompt' : 'Prompt') : null,
+    open && p.prompt ? el('div', { class: 'prompt' }, p.prompt) : null);
 }
 
 /** The lines and what can be done to the last of them. The box being typed in is left alone. */

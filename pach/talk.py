@@ -317,8 +317,8 @@ class Talk:
         return re.sub(r"\s*,(?:\s*,)+", ",", " ".join(text.split())).strip(" ,")
 
     def _describe(self, cid: int, line_id: int, asked: str | None) -> str:
-        """The prompt for the picture that goes with a line: the look of the pictures, how she looks
-        if she is in it, and what the moment shows."""
+        """The prompt for the picture that goes with a line: the look of the pictures, the tags her
+        card adds to every picture, how she looks if she is in it, and what the moment shows."""
         char = self.store.get_character(cid)
         name, user = char["name"], char["config"].user_name
         looks = self._looks(char)
@@ -343,7 +343,8 @@ class Talk:
         self.store.charge(cid, "chat", reply.tokens, "picture")
         with_her, scene = read_prompt(reply.text)
         scene = self._unnamed(scene or one_line(asked or with_it.get("text") or "", 200).replace("*", ""), char)
-        return ", ".join(p.strip(" ,") for p in (self.style, looks if with_her else "", scene) if p.strip(" ,"))
+        tags = " ".join((char["seed_card"].get("picture_tags") or "").split())     # as typed: names and all
+        return ", ".join(p.strip(" ,") for p in (self.style, tags, looks if with_her else "", scene) if p.strip(" ,"))
 
     def _drop(self, cid: int, line_id: int | None = None, pid: int | None = None) -> None:
         for p in self.store.drop_pictures(cid, line_id, pid):

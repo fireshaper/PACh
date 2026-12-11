@@ -2090,6 +2090,30 @@ class PictureTests(Base):
         self.assertEqual((raw[:8], kind), (PNG[:8], "image/png"))
         self.assertIsNone(self.talk.picture_file(self.cid, 999))
 
+    def test_tags_on_her_card_go_into_every_picture_she_sends(self):
+        from pach.cards import normalize
+        from pach.serve import reimport_card
+        self.assertEqual(normalize({"data": {"name": "Ada", "extensions": {"pach": {"picture_tags": " score_9,\n <lora:ada:0.8> "}}}})
+                         ["picture_tags"], "score_9, <lora:ada:0.8>")
+        self.assertEqual(normalize({"data": {"name": "Ada"}})["picture_tags"], "")
+        self.store.change_card(self.cid, {"looks": "red hair", "picture_tags": "score_9, <lora:Ada_v2:0.8>,"}, "test")
+        self.assertEqual(self.store.overview(self.cid)["card"]["picture_tags"], "score_9, <lora:Ada_v2:0.8>,")
+        # After the look of all pictures and before how she looks; as typed, her name in a file name included.
+        self.script("*sends a photo*", purpose="chat")
+        self.script('{"in_picture": true, "prompt": "Ada beside a hive"}', purpose="picture")
+        self.talk.send(self.cid, "Send me a photo of you?")
+        self.assertEqual(self.easel.asked[-1][0], "oil painting, score_9, <lora:Ada_v2:0.8>, red hair, beside a hive")
+        # In a picture she is not in, too.
+        self.script("Look. *sends a photo of the swarm*", purpose="chat")
+        self.script('{"in_picture": false, "prompt": "a swarm of bees"}', purpose="picture")
+        self.talk.send(self.cid, "Anything today?")
+        self.assertEqual(self.easel.asked[-1][0], "oil painting, score_9, <lora:Ada_v2:0.8>, a swarm of bees")
+        # A card file that names none leaves them alone.
+        path = self.root / "ada.json"
+        path.write_text(json.dumps({"data": {"name": "Ada", "description": "Ada keeps bees."}}))
+        reimport_card(self.store, self.cid, str(path))
+        self.assertEqual(self.store.get_character(self.cid)["seed_card"]["picture_tags"], "score_9, <lora:Ada_v2:0.8>,")
+
     def test_nothing_is_drawn_when_nothing_calls_for_it(self):
         self.script("The hives are quiet today.", purpose="chat")
         view = self.talk.send(self.cid, "How are the bees? I saw a picture of a wasp once.")

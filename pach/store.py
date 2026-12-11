@@ -322,7 +322,7 @@ class RecordStore:
             card.update({k: fields[k] for k in changed})
             self._exec("UPDATE characters SET seed_card=? WHERE id=?", (json.dumps(card), cid))
             label = {"mes_example": "example lines", "first_mes": "first message", "lore": "lorebook",
-                     "looks": "looks (for pictures)"}
+                     "looks": "looks (for pictures)", "picture_tags": "picture tags"}
             self.add_event(cid, "observation",
                            f"The card's {', '.join(label.get(k, k) for k in changed)} changed ({how}).",
                            importance=0.2, provenance="system",
@@ -838,7 +838,7 @@ class RecordStore:
             "created_at": char["created_at"],
             "neighbours": [n["name"] for n in self.neighbours(cid)],
             "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example",
-                                                       "world", "looks")},
+                                                       "world", "looks", "picture_tags")},
                      "lore": [{"keys": e.get("keys") or [], "content": e.get("content") or ""}
                               for e in card.get("lore", [])]},
             "identity": pick(ident, ("version", "notes", "goals", "created_at")),

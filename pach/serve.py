@@ -42,7 +42,8 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
 # for the slice held back for reflection; 0 messages means she never writes first.
 LIMIT_BOUNDS = {"daily_tokens_chat": (5_000, 1_000_000_000), "daily_tokens_auto": (5_000, 1_000_000_000),
                 "daily_message_cap": (0, 50), "daily_picture_cap": (0, 200)}
-EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "looks")   # what the dashboard may rewrite
+EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "looks",
+            "picture_tags")                                    # what the dashboard may rewrite
 
 
 def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
@@ -53,7 +54,7 @@ def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
     if card["name"].lower() != char["name"].lower():
         raise ValueError(f"it is now a card for {card['name']}, not {char['name']}")
     fields = {k: card[k] for k in (*EDITABLE, "first_mes", "lore")}
-    for ours in ("world", "looks"):
+    for ours in ("world", "looks", "picture_tags"):
         if not card[ours]:
             del fields[ours]    # a file that does not say leaves what was set on the dashboard alone
     return store.change_card(cid, fields, f"read again from {Path(path).name}")
