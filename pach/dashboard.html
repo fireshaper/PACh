@@ -750,6 +750,20 @@ const drafts = {};       // character id -> what is typed and not sent
 const TALK_MS = 4000;
 const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
 
+/* On a phone or tablet Return makes a new line, because the keyboard on the glass has no other way
+   to make one. With a real keyboard attached it sends, as on a desk. The two are told apart by
+   whether the keyboard on the glass is up: it takes a good part of the screen, a real one takes none
+   (an iPad shows a thin bar). iOS shrinks only the visual viewport; Android shrinks the window too,
+   so the tallest the window has been in this orientation is kept to measure against. */
+let tallest = window.innerHeight;
+window.addEventListener('resize', () => { tallest = Math.max(tallest, window.innerHeight); });
+window.addEventListener('orientationchange', () => { tallest = 0; setTimeout(() => { tallest = window.innerHeight; }, 500); });
+function glassKeyboardUp() {
+  const seen = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  return Math.max(tallest, window.innerHeight) - seen > 150;
+}
+const returnSends = () => !touch || !glassKeyboardUp();
+
 /** Text with *actions* set in italics. Built as nodes, never as markup. */
 function rich(text) {
   const out = [];
@@ -934,7 +948,7 @@ function drawChat(c) {
   talk.box = el('textarea', { id: 'say', rows: '1', 'aria-label': `Write to ${c.name}`, placeholder: `Write to ${c.name}`,
     enterkeyhint: touch ? 'enter' : 'send',
     oninput: (ev) => { drafts[c.id] = ev.target.value; grow(); },
-    onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !touch && !ev.isComposing) { ev.preventDefault(); say(c); } } },
+    onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && returnSends()) { ev.preventDefault(); say(c); } } },
     drafts[c.id] || '');
   talk.send = el('button', { class: 'chip on', onclick: () => { say(c); talk.box.focus(); } }, 'Send');
   talk.rev = null;
