@@ -1144,6 +1144,14 @@ function grow() {
 
 const shownPictures = {};     // picture id -> its element, kept so a redraw of the lines does not load it again
 const openPrompts = new Set();   // picture ids whose prompt is showing
+let foldedPictures = new Set();  // picture ids the user has put away, remembered in this browser
+try { foldedPictures = new Set(JSON.parse(localStorage.getItem('pach.folded') || '[]')); } catch {}
+
+function fold(p, away) {
+  away ? foldedPictures.add(p.id) : foldedPictures.delete(p.id);
+  try { localStorage.setItem('pach.folded', JSON.stringify([...foldedPictures].slice(-2000))); } catch {}
+  drawLines();
+}
 
 async function redraw(c, p) {
   const mine = talk;
@@ -1168,6 +1176,10 @@ function picture(c, l) {
     return el('div', { class: 'pic' }, el('span', { class: 'hint bad' }, `The picture did not come: ${p.error || 'no reason given'}`),
       el('button', { class: 'mark', onclick: () => redraw(c, p) }, 'Try again'));
   }
+  if (foldedPictures.has(p.id)) {
+    return el('div', { class: 'pic folded' }, el('span', { class: 'hint' }, 'A picture, put away.'),
+      el('button', { class: 'mark', 'aria-expanded': 'false', onclick: () => fold(p, false) }, 'Show picture'));
+  }
   if (!shownPictures[p.id]) {
     const src = `api/characters/${c.id}/pictures/${p.id}`;
     shownPictures[p.id] = el('a', { href: src, target: '_blank', rel: 'noopener', title: 'Open at full size' },
@@ -1179,6 +1191,7 @@ function picture(c, l) {
   }
   const open = openPrompts.has(p.id);
   return el('div', { class: 'pic' }, shownPictures[p.id],
+    el('button', { class: 'mark', 'aria-expanded': 'true', title: 'Put the picture away. It is kept, and comes back with Show picture.', onclick: () => fold(p, true) }, 'Hide picture'),
     el('button', { class: 'mark', title: 'The same prompt, a different picture', onclick: () => redraw(c, p) }, 'Draw it again'),
     p.prompt ? el('button', { class: 'mark', 'aria-expanded': String(open),
       onclick: () => { open ? openPrompts.delete(p.id) : openPrompts.add(p.id); drawLines(); } }, open ? 'Hide prompt' : 'Prompt') : null,
