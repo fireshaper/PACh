@@ -1439,7 +1439,7 @@ function drawBandLines(toEnd) {
           title: `Rewrite this line yourself. ${l.name} will have said your words, and nothing new is written.`,
           onclick: () => { band.reword = { id: l.id, text: l.text }; drawBandLines(); band.reword.box.focus(); } }, 'Edit')] : null)));
   }
-  if (!band.lines.length && band.rev) out.push(el('p', { class: 'none' }, 'Nothing said here yet. Write to everyone below, or name the one you are speaking to.'));
+  if (!band.lines.length && band.rev) out.push(el('p', { class: 'none' }, 'Nothing said here yet. Write to everyone below, or say who you are speaking to.'));
   if (band.writing) {
     const who = (band.members || []).find((m) => m.id === band.writing);
     out.push(el('div', { class: 'line hers', style: who ? `--hue:${hue(who.name)}` : '' },
@@ -1493,7 +1493,8 @@ function drawGroup() {
   }
   band = { id: g.id, lines: [], rev: null, writing: null, can: null, earlier: 0, members: g.members };
   band.list = el('div', { id: 'lines' }, el('p', { class: 'none' }, 'Loading…'));
-  band.box = el('textarea', { id: 'say', rows: '1', 'aria-label': 'Write to the group', placeholder: 'Write to everyone, or name someone',
+  band.box = el('textarea', { id: 'say', rows: '1', 'aria-label': 'Write to the group', placeholder: 'Write to the group',
+    autocomplete: 'off', autocorrect: 'on', autocapitalize: 'sentences', spellcheck: 'true',
     enterkeyhint: touch ? 'enter' : 'send',
     oninput: (ev) => { drafts[GROUP + g.id] = ev.target.value; bandGrow(); },
     onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && returnSends()) { ev.preventDefault(); bandSay(); } } },
@@ -1525,8 +1526,8 @@ function drawNewGroup() {
   const worlds = state.worlds || [];
   const section = (w) => {
     const ticks = w.members.map((m, i) => [m, el('input', { type: 'checkbox', ...(i < 6 ? { checked: '' } : {}) })]);
-    const name = el('input', { class: 'find', 'aria-label': 'A name for the group', placeholder: 'A name for the group (optional)' });
-    const place = el('input', { class: 'find', 'aria-label': 'Where you all are', placeholder: 'Where you all are, such as: the harbour tavern (optional)' });
+    const name = el('input', { class: 'find', autocomplete: 'off', 'aria-label': 'What to call the group', placeholder: 'What to call the group (optional)' });
+    const place = el('input', { class: 'find', autocomplete: 'off', 'aria-label': 'Where you all are', placeholder: 'Where you all are, such as: the harbour tavern (optional)' });
     return [el('h2', {}, w.world),
       el('div', { class: 'rows' }, el('div', { class: 'row' }, ticks.map(([m, box]) => el('label', { class: 'pick' }, box, m.name)))),
       el('div', { class: 'tools' }, name, place,
