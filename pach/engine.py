@@ -107,6 +107,18 @@ MEET_NOTE = """You are {name}. You have just come from meeting {other} at {place
 Write the note of it for your own record, as "I": one to three sentences on what happened and what you made of it. Only what is in the meeting below; no greeting, no heading, no quotation marks."""
 GROUP_SYSTEM = """You are {name}. You are in a conversation with {others} and {user}, all together{place}.
 Write only what {name} says and does next, in {name}'s own voice: one to four sentences, with no "{name}:" in front. In what follows, each of the others' lines begins with their name. Answer what was just said, to you or to everyone; you can speak to {user} or to {anyone}. Do not write anyone else's words or actions, do not narrate time passing, and do not repeat what anyone has already said. Say only what {name} would know."""
+PAPER = """You write the morning paper of {place}: a short, warm, local newspaper for {user} to read over breakfast. \
+It tells what {names} did yesterday, {date}. Below are their own notes of that day, and nothing else is known.
+
+Write in the third person and the past tense, as a newspaper does. Report only what the notes say: invent no \
+events, no people, no places and no quotations, and if little happened, write little. Do not mention the notes.
+
+Use exactly this layout, and nothing before or after it:
+HEADLINE: <the day's main headline, under ten words>
+## <the headline of a story>
+<the story, two to four sentences>
+Write one to four stories. The last may gather the small things under "In brief"."""
+
 GROUP_NOTE = """You are {name}. You have just been talking with {others} and {user}, all together{place}. Below is what was said.
 Write the note of it for your own record, as "I": one to three sentences on what was talked about and what you made of it, naming who was there. Only what is in the conversation below; no greeting, no heading, no quotation marks."""
 GROUP_QUIET = timedelta(minutes=10)     # how long a group conversation has gone quiet before each keeps a note of it
@@ -353,6 +365,26 @@ class TickResult:
     error: str | None = None  # start of an unparseable model reply, or why the model call failed
 
 
+def _read_paper(raw: str) -> dict | None:
+    """The headline and stories of a paper as the model wrote it, or None if it kept to no layout."""
+    clean = lambda s: s.strip().strip("#*\"' ").strip()
+    headline, stories, story = "", [], None
+    for line in raw.replace("\r", "").split("\n"):
+        line = line.strip()
+        m = re.match(r"(?i)^[#*\s]*headline[*\s]*:\s*(.+)$", line)
+        if m and not headline and not stories:
+            headline = clean(m.group(1))
+            continue
+        m = re.match(r"^(?:#{1,4}\s*(.+)|\*\*(.+?)\*\*:?)$", line)
+        if m:
+            story = {"title": clean(m.group(1) or m.group(2))[:120], "text": ""}
+            stories.append(story)
+        elif line and story is not None:
+            story["text"] = f"{story['text']} {line}".strip()[:1200]
+    stories = [s for s in stories if s["title"] and len(s["text"]) >= 30][:5]
+    return {"headline": headline[:140] or stories[0]["title"], "stories": stories} if stories else None
+
+
 def _local(when: datetime | str) -> datetime:
     """The machine's local time, for anything a character reads. Storage stays in UTC."""
     return (parse(when) if isinstance(when, str) else when).astimezone()
@@ -481,6 +513,10 @@ class TickEngine:
         self.arc_days: tuple[float, float] | None = (2, 4)
         self._arcs_asked: dict[int, object] = {}     # the day the model was last asked to list her threads
         self.moods = True                  # ask how she feels after something has happened
+        # The morning paper: each morning, what everyone in a world did the day before, written up as news.
+        self.paper = True
+        self._paper_done: set = set()      # (day, world) with nothing to print
+        self._paper_tries: dict = {}       # (day, world) -> times the model has been asked
         self.rhythm = True                 # ask once for her ordinary day, and tell her what part of it this is
         self._rhythm_asked: dict[int, object] = {}
         # Visits: whether the user is away, on the way or with her in person, worked out from what they say.
@@ -716,6 +752,58 @@ class TickEngine:
         if tick_id:
             self.store.end_tick(tick_id, "acted" if wrote else "idle", tokens, audit)
         return TickResult(tick_id, "acted" if wrote else "idle", tokens=tokens)
+
+    # -- the morning paper ----------------------------------------------
+    def write_papers(self) -> list[dict]:
+        """Once the day has begun, write yesterday up as a newspaper for each world that has none yet.
+        Called on every pass of the scheduler; it does nothing most of the time. Returns what was made.
+
+        It is for the user to read. No character is told of it, and nothing in it goes on their record."""
+        local = _local(self.clock.now())
+        if not self.paper or local.hour < self._waking()[0]:
+            return []
+        day = local.date().isoformat()
+        start = local.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        made = []
+        worlds: dict[str, dict] = {}
+        for c in self.store.list_characters():
+            char = self.store.get_character(c["id"])
+            world = " ".join(str(char["seed_card"].get("world") or "").split())
+            worlds.setdefault(world.lower() or f"~{c['id']}", {"world": world, "members": []})["members"].append(char)
+        for key, found in worlds.items():
+            members = found["members"]
+            place = found["world"] or members[0]["name"]
+            if (day, key) in self._paper_done or self.store.paper(day, place):
+                continue
+            notes = {m["name"]: [e["text"] for e in self.store.events_between(
+                m["id"], "life", iso(start), iso(start + timedelta(days=1)))] for m in members}
+            notes = {name: texts for name, texts in notes.items() if texts}
+            if not notes:
+                self._paper_done.add((day, key))
+                continue
+            body = None
+            awake = [m for m in members if m["status"] != "paused"]
+            payer = max(awake, key=lambda m: self._available(m["id"], m["config"]), default=None)
+            tries = self._paper_tries.get((day, key), 0)
+            if payer and self._available(payer["id"], payer["config"]) > 0 and tries < 3:
+                self._paper_tries[(day, key)] = tries + 1
+                said = "\n\n".join(f"{name}'s own notes of the day:\n" + "\n".join(f"- {t[:500]}" for t in texts[-12:])
+                                   for name, texts in notes.items())
+                try:
+                    raw, _ = self._call(self.main, "paper", PAPER.format(
+                        place=found["world"] or f"{place}'s corner of the world", user=payer["config"].user_name,
+                        names=_listed(list(notes)), date=f"{start:%A %d %B}"), said, payer["id"], 1.0, None, [])
+                except ModelError:
+                    continue        # asked again on a later pass, three times at most
+                body = _read_paper(raw)
+            if not body:        # nothing usable came, or nobody could pay: their own words, as they stand
+                body = {"headline": f"Yesterday in {found['world']}" if found["world"] else f"{place}'s yesterday",
+                        "stories": [{"title": name, "text": " ".join(texts)[:1200]} for name, texts in notes.items()],
+                        "plain": True}
+            body.update(of=start.date().isoformat(), about=list(notes), solo=not found["world"])
+            self.store.add_paper(day, place, body)
+            made.append({"day": day, "place": place, **body})
+        return made
 
     def set_paused(self, cid: int, paused: bool) -> bool:
         """Pause or resume a character, from the chat command or the dashboard. False if nothing changed."""

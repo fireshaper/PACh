@@ -204,6 +204,14 @@ CREATE TABLE IF NOT EXISTS group_lines (
     ts TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS group_lines_group ON group_lines(group_id, id);
+CREATE TABLE IF NOT EXISTS papers (
+    id INTEGER PRIMARY KEY,
+    day TEXT NOT NULL,                  -- the local date it came out on; it tells of the day before
+    place TEXT NOT NULL,                -- the world it is the paper of, or the name of a character with none
+    body TEXT NOT NULL,                 -- JSON: the headline, the stories, who is in it
+    made_at TEXT NOT NULL,
+    UNIQUE(day, place)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,               -- a group of settings changed on the dashboard, e.g. "pictures"
     value TEXT NOT NULL                 -- JSON: only what differs from what PACh was started with
@@ -834,6 +842,24 @@ class RecordStore:
                          " AND substr(ts,1,10)=?", (cid, self.today()))["n"]
 
     # -- settings changed on the dashboard -------------------------------
+    # -- the morning paper ----------------------------------------------
+    def add_paper(self, day: str, place: str, body: dict) -> int:
+        return self._exec("INSERT OR REPLACE INTO papers(day, place, body, made_at) VALUES (?,?,?,?)",
+                          (day, place, json.dumps(body), self._now()))
+
+    def paper(self, day: str, place: str) -> dict | None:
+        row = self._one("SELECT * FROM papers WHERE day=? AND place=?", (day, place))
+        return {**row, "body": json.loads(row["body"])} if row else None
+
+    def papers(self, limit: int = 10) -> list[dict]:
+        """The latest editions, newest first."""
+        return [{"id": r["id"], "day": r["day"], "place": r["place"], "made_at": r["made_at"], **json.loads(r["body"])}
+                for r in self._all("SELECT * FROM papers ORDER BY day DESC, id DESC LIMIT ?", (limit,))]
+
+    def events_between(self, cid: int, type: str, start: str, end: str) -> list[dict]:
+        return self._all("SELECT * FROM events WHERE character_id=? AND type=? AND ts>=? AND ts<? ORDER BY id",
+                         (cid, type, start, end))
+
     def setting(self, key: str, default=None):
         row = self._one("SELECT value FROM settings WHERE key=?", (key,))
         return json.loads(row["value"]) if row else default

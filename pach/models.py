@@ -52,7 +52,7 @@ class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
     MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500, "presence": 60,
-                  "picture": 220, "looks": 160, "meetnote": 160}
+                  "picture": 220, "looks": 160, "meetnote": 160, "paper": 700}
 
     # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
     # not enough: KoboldCpp 1.123 with a roleplay model answers it with an empty array.
@@ -148,6 +148,7 @@ class ScriptedModel:
         "looks": "woman in her thirties, dark hair tied back, grey eyes, a worn wool jumper",
         "meetnote": "",
         "groupnote": "",
+        "paper": "",
     }
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:
@@ -239,6 +240,12 @@ class DemoModel:
 
     def _groupnote(self, user: str) -> str:
         return "I sat and talked with the others for a while. It was good to have everyone in one place."
+
+    def _paper(self, user: str) -> str:
+        names = re.findall(r"^(.+?)'s own notes of the day:", user, re.M)
+        stories = "\n".join(f"## {name} kept busy\n{name} had a full day, by their own account, and wrote it all down. "
+                            "(This edition is from the built-in demo model.)" for name in names)
+        return f"HEADLINE: A quiet day, well spent\n{stories}"
 
     def _mood(self, user: str) -> str:
         return json.dumps({"mood": "content with the day so far"})

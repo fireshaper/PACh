@@ -3099,3 +3099,94 @@ class GroupTests(Base):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class PaperTests(Base):
+    """The morning paper: yesterday in each world, written up once a day for the user to read."""
+
+    def setUp(self):
+        super().setUp()
+        card = lambda name: {"name": name, "description": f"{name} lives in Arlow.", "world": "Arlow"}
+        self.ada = self.store.create_character("Ada", card("Ada"), CharacterConfig(user_name="Flynn"))
+        self.bo = self.store.create_character("Bo", card("Bo"), CharacterConfig(user_name="Flynn"))
+
+    def next_morning(self):
+        from pach.engine import _local
+        self.clock.advance(timedelta(days=1))
+        hour = _local(self.clock.now()).hour
+        if hour < 8:
+            self.clock.advance(timedelta(hours=8 - hour))
+
+    def papers(self):
+        return [c for c in self.model.calls if c[0] == "paper"]
+
+    def test_yesterday_is_written_up_once_in_the_morning(self):
+        self.store.add_event(self.ada, "life", "I trimmed the lamp wick and climbed the tower twice.")
+        self.store.add_event(self.bo, "life", "I sold the last of the rope to a trawler crew.")
+        self.assertEqual(self.engine.write_papers(), [])        # the day is not over: nothing to tell yet
+        self.next_morning()
+        self.store.add_event(self.bo, "life", "I opened the shop early today.")       # today's, for tomorrow's paper
+        self.script("HEADLINE: Rope sells out at the chandlery\n## Last coil goes to a trawler\nBo sold the last of the rope "
+                    "to a trawler crew yesterday.\n\n**In brief**\nAda trimmed the lamp wick and climbed the tower twice.",
+                    purpose="paper")
+        made = self.engine.write_papers()
+        self.assertEqual([(p["place"], p["headline"]) for p in made], [("Arlow", "Rope sells out at the chandlery")])
+        paper = self.store.papers()[0]
+        self.assertEqual([s["title"] for s in paper["stories"]], ["Last coil goes to a trawler", "In brief"])
+        self.assertEqual((paper["about"], paper["solo"], paper.get("plain")), (["Ada", "Bo"], False, None))
+        system, asked = self.papers()[0][1:]
+        self.assertIn("the morning paper of Arlow", system)
+        self.assertIn("for Flynn to read", system)
+        self.assertIn("Bo's own notes of the day:\n- I sold the last of the rope", asked)
+        self.assertNotIn("opened the shop early", asked)
+        # It is paid for from somebody's own time, and no character has it on their record.
+        self.assertGreater(self.store.spent(self.ada, "auto") + self.store.spent(self.bo, "auto"), 0)
+        self.assertNotIn("Rope sells out", " ".join(e["text"] for c in (self.ada, self.bo) for e in self.store.feed(c)))
+        # One a day: the next pass writes nothing and asks nothing.
+        self.assertEqual(self.engine.write_papers(), [])
+        self.assertEqual(len(self.papers()), 1)
+
+    def test_a_reply_in_no_shape_leaves_their_own_words(self):
+        self.store.add_event(self.ada, "life", "I trimmed the lamp wick and climbed the tower twice.")
+        self.next_morning()
+        self.script("Sure! Here is a lovely newspaper for you.", purpose="paper")
+        self.engine.write_papers()
+        paper = self.store.papers()[0]
+        self.assertEqual((paper["headline"], paper["plain"]), ("Yesterday in Arlow", True))
+        self.assertEqual(paper["stories"], [{"title": "Ada", "text": "I trimmed the lamp wick and climbed the tower twice."}])
+
+    def test_no_paper_when_nothing_happened_or_it_is_switched_off(self):
+        self.next_morning()
+        self.assertEqual(self.engine.write_papers(), [])
+        self.store.add_event(self.ada, "life", "I trimmed the lamp wick and climbed the tower twice.")
+        self.next_morning()
+        self.engine.paper = False
+        self.assertEqual(self.engine.write_papers(), [])
+        self.assertEqual((self.papers(), self.store.papers()), ([], []))
+
+    def test_a_character_with_no_world_has_a_paper_of_their_own(self):
+        wren = self.store.create_character("Wren", {"name": "Wren", "description": "A keeper."}, CharacterConfig())
+        self.store.add_event(wren, "life", "I walked the cliff path and counted the gannets.")
+        self.next_morning()
+        self.script("HEADLINE: Gannets counted\n## A walk on the cliff\nWren walked the cliff path and counted the gannets.",
+                    purpose="paper")
+        made = self.engine.write_papers()
+        self.assertEqual([(p["place"], p["solo"], p["about"]) for p in made], [("Wren", True, ["Wren"])])
+
+    def test_the_page_is_told_of_papers_and_when_it_was_last_looked_at(self):
+        self.store.add_paper("2026-01-02", "Arlow", {"headline": "Fog all day", "stories": [], "of": "2026-01-01"})
+        server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        def state():
+            with urllib.request.urlopen(base + "/api/state") as resp:
+                return json.load(resp)
+        try:
+            first = state()
+            self.assertEqual((first["looked"], [p["headline"] for p in first["papers"]]), (None, ["Fog all day"]))
+            with urllib.request.urlopen(urllib.request.Request(base + "/api/looked", data=b"", method="POST")) as resp:
+                self.assertEqual(resp.status, 200)
+            self.assertEqual(state()["looked"], self.store._now())
+        finally:
+            server.shutdown()
+            server.server_close()

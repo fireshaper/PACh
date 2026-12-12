@@ -74,7 +74,7 @@ def keep_settings(store: RecordStore, group: str, started: dict, check, typed: d
 # How characters behave, as the dashboard's Settings page shows it.
 BEHAVIOUR_BLANK = {"user_name": "the user", "sleep": True, "sleep_from": 0, "sleep_until": 7, "night_events": 0.02,
                    "arcs": True, "arc_from": 2.0, "arc_to": 4.0, "peer_messages": 3, "meetings": 1,
-                   "moods": True, "rhythm": True, "visits": True}
+                   "moods": True, "rhythm": True, "visits": True, "paper": True}
 _BEHAVIOUR_NUMBERS = {"sleep_from": (int, 0, 23), "sleep_until": (int, 0, 23), "night_events": (float, 0, 1),
                       "arc_from": (float, 0.5, 60), "arc_to": (float, 0.5, 60), "peer_messages": (int, 0, 50),
                       "meetings": (int, 0, 5)}
@@ -103,7 +103,7 @@ def behaviour_of(engine: TickEngine, user_name: str = "the user") -> dict:
     out = dict(BEHAVIOUR_BLANK, sleep=bool(engine.sleep_hours), arcs=bool(engine.arc_days),
                night_events=engine.night_event_chance, peer_messages=engine.peer_cap, moods=engine.moods,
                meetings=engine.meet_cap,
-               rhythm=engine.rhythm, visits=engine.visits, user_name=user_name)
+               rhythm=engine.rhythm, visits=engine.visits, user_name=user_name, paper=engine.paper)
     if engine.sleep_hours:
         out["sleep_from"], out["sleep_until"] = engine.sleep_hours
     if engine.arc_days:
@@ -152,6 +152,7 @@ def apply_behaviour(store: RecordStore, engine: TickEngine, started: dict) -> di
     engine.peer_cap = values["peer_messages"]
     engine.meet_cap = values["meetings"]
     engine.moods, engine.rhythm, engine.visits = values["moods"], values["rhythm"], values["visits"]
+    engine.paper = values["paper"]
     return values
 
 
@@ -388,6 +389,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                                  "can_upload": bool(uploads), "pictures": bool(talk and talk.painter),
                                  "groups": groups.listing() if groups else [],
                                  "worlds": groups.worlds() if groups else [],
+                                 # When the Everyone page was last opened, and the latest morning papers.
+                                 "looked": (store.setting("looked") or {}).get("at"),
+                                 "papers": store.papers(8),
                                  "cards": [{k: v for k, v in card.items() if k != "path"} for card in waiting]})
             elif path == "/api/settings":
                 self._json(200, self._settings())
@@ -929,6 +933,12 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._forget(parts[3], parts[4], parts[5])
             if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):
                 return self._pause(path.split("/")[3], path.endswith("/pause"))
+            if path == "/api/looked":       # the Everyone page has been opened: what is new is new since now
+                sent = self.headers.get("Content-Length") or "0"
+                if sent.isdigit() and 0 < int(sent) <= 4096:
+                    self.rfile.read(int(sent))
+                store.set_setting("looked", {"at": store._now()})
+                return self._json(200, {"looked": store._now()})
             if path == "/api/settings/behaviour":
                 return self._save_behaviour()
             if path == "/api/settings/model":
@@ -1019,6 +1029,8 @@ def run_scheduler(scheduler: Scheduler, stop: threading.Event, interval: float =
     while not stop.is_set():
         try:
             scheduler.run_due()
+            for paper in scheduler.engine.write_papers():
+                print(f"[{time.strftime('%H:%M')}] paper      {paper['place']}: {paper['headline']}", flush=True)
         except Exception as e:  # keep the loop alive; the next pass retries
             print(f"scheduler error: {type(e).__name__}: {e}", flush=True)
         stop.wait(interval)
