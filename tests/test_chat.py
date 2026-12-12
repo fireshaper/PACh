@@ -3318,3 +3318,116 @@ class SignInTests(Base):
         self.assertEqual(self.ask("/api/state", cookie=mine)[0], 200)
         again("a new password")
         self.assertEqual(self.ask("/api/state", cookie=mine)[0], 401)
+
+
+class NotifyTests(Base):
+    """Notifications by way of an ntfy server: a character's own message, and the morning paper."""
+
+    def setUp(self):
+        super().setUp()
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        got = self.got = []
+
+        class Ntfy(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if body["topic"] == "locked" and self.headers.get("Authorization") != "Bearer tk_sample":
+                    self.send_response(401)
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
+                got.append((body, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        self.ntfy = ThreadingHTTPServer(("127.0.0.1", 0), Ntfy)
+        threading.Thread(target=self.ntfy.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (self.ntfy.shutdown(), self.ntfy.server_close()))
+        self.url = f"http://127.0.0.1:{self.ntfy.server_address[1]}"
+        self.ada = self.store.create_character("Ada Vane", {"name": "Ada Vane", "description": "A keeper."},
+                                               CharacterConfig(user_name="Flynn"))
+
+    def notifier(self, topic="pach-flynn", token=None, **more):
+        from pach.notify import notify_from_start
+        from pach.serve import Notifier
+        self.logged = []
+        return Notifier(self.store, notify_from_start(more.pop("url", self.url), topic, more.pop("link", "http://pach.test:8000")),
+                        token, self.logged.append)
+
+    def test_a_message_a_character_starts_reaches_the_phone_once(self):
+        n = self.notifier()
+        self.store.add_message(self.ada, "out", "initiated", "Written before notifications were on.")
+        self.assertEqual((n.sweep(), self.got), (0, []))            # the first pass only marks where things stand
+        self.store.add_message(self.ada, "in", "chat", "Morning.", read=True)
+        self.store.add_message(self.ada, "out", "chat", "Morning, Flynn.", read=True)
+        self.assertEqual(n.sweep(), 0)                              # a reply in a conversation is not news
+        self.store.add_message(self.ada, "out", "initiated", "The lamp glass cracked in the night. Come and see?")
+        self.assertEqual(n.sweep(), 1)
+        body, auth = self.got[0]
+        self.assertEqual((body["topic"], body["title"], body["message"], body["click"], auth),
+                         ("pach-flynn", "Ada Vane", "The lamp glass cracked in the night. Come and see?",
+                          "http://pach.test:8000/#ada-vane/chat", None))
+        self.assertEqual((n.sweep(), len(self.got)), (0, 1))
+
+    def test_the_paper_is_announced_and_each_kind_can_be_switched_off(self):
+        n = self.notifier()
+        n.sweep()
+        paper = {"place": "Arlow", "headline": "Rope sells out at the chandlery", "solo": False}
+        self.assertEqual(n.sweep([paper]), 1)
+        self.assertEqual((self.got[0][0]["title"], self.got[0][0]["message"], self.got[0][0]["click"]),
+                         ("The Arlow Morning Paper", "Rope sells out at the chandlery", "http://pach.test:8000/#!everyone"))
+        self.store.set_setting("notify", {"first": False, "paper": False})
+        self.store.add_message(self.ada, "out", "initiated", "Are you there?")
+        self.assertEqual((n.sweep([paper]), len(self.got)), (0, 1))
+        # Switched on again, what was written meanwhile is not sent late.
+        self.store.set_setting("notify", None)
+        self.assertEqual((n.sweep(), len(self.got)), (0, 1))
+
+    def test_the_token_goes_only_to_the_server_from_the_start_and_a_failure_is_let_go(self):
+        n = self.notifier(topic="locked", token="tk_sample")
+        n.sweep()
+        self.store.add_message(self.ada, "out", "initiated", "First.")
+        self.assertEqual((n.sweep(), self.got[0][1]), (1, "Bearer tk_sample"))
+        # An address typed on the Settings page later is not sent the token.
+        other = self.notifier(topic="locked", token="tk_sample", url="http://127.0.0.1:9")
+        self.store.set_setting("notify", {"url": self.url})
+        self.store.add_message(self.ada, "out", "initiated", "Second.")
+        self.assertEqual(other.sweep(), 0)
+        self.assertIn("401", self.logged[0])
+        self.assertNotIn("tk_sample", self.logged[0])
+        self.assertEqual((other.sweep(), len(self.got)), (0, 1))      # not tried again
+
+    def test_the_settings_page_saves_and_tests_without_showing_the_token(self):
+        server = make_server(self.store, self.engine, port=0, notifier=self.notifier(topic="", token="tk_sample", link=""))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/settings"
+
+        def post(path, body):
+            req = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.load(e)
+
+        with urllib.request.urlopen(base) as resp:
+            raw = resp.read().decode()
+        shown = json.loads(raw)["notify"]
+        self.assertEqual((shown["on"], shown["has_token"], shown["values"]["url"]), (False, True, self.url))
+        self.assertNotIn("tk_sample", raw)
+        for bad in ({"topic": "two words"}, {"url": "ftp://x"}, {"first": "yes"}, {"token": "x"}):
+            self.assertEqual(post("/notify", bad)[0], 400, bad)
+        # A test goes to what is typed, saved or not.
+        self.assertEqual(post("/notify/test", {"url": self.url, "topic": "pach-flynn"})[1]["ok"], True)
+        self.assertEqual(self.got[0][0]["title"], "PACh can reach you")
+        self.assertIsNone(self.store.setting("notify"))
+        answer = post("/notify/test", {"url": "http://127.0.0.1:9", "topic": "pach-flynn"})[1]
+        self.assertEqual((answer["ok"], "tk_sample" in json.dumps(answer)), (False, False))
+        status, saved = post("/notify", {"topic": "pach-flynn", "paper": False})
+        self.assertEqual((status, saved["notify"]["set_here"], saved["notify"]["on"]), (200, ["paper", "topic"], True))

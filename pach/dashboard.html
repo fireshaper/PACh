@@ -552,6 +552,13 @@ SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character l
     ['visits', 'Visits', 'Work out from what you say whether you are with a character in person, on your way, or gone.', 'check'],
     ['paper', 'The morning paper', 'Each morning, write up what the characters of each world did the day before as a short newspaper, on the Everyone page. It costs one request to the model a day for each world.', 'check']] };
 
+SETTING_GROUPS.notify = { title: 'Notifications', saved: 'Saved. Press Test to see one arrive.', numbers: [], needed: [], lists: () => ({}), fields: [
+    ['url', 'ntfy server', 'The ntfy server PACh sends through, like http://192.168.1.50:8090 for one of your own. What is sent is the character\'s name and their message, so use a server you trust with that. Empty for no notifications.', 'wide'],
+    ['topic', 'Topic', 'The topic PACh publishes to. Subscribe to the same one in the ntfy app on your phone. Letters, numbers, - and _.', 'wide'],
+    ['link', 'This PACh\'s address', 'As your phone reaches it, like http://192.168.1.229:8000, so that a tap on a notification opens the right page. Empty for notifications that open nothing.', 'wide'],
+    ['first', 'When a character writes first', 'A notification with their name and what they wrote, each time one starts a message on their own.', 'check'],
+    ['paper', 'When the morning paper is out', 'A notification with the day\'s headline.', 'check']] };
+
 /** Take what the server says the settings are. A note goes with the group that was just saved. */
 function takeSettings(answer, saved, note) {
   const before = sets && !sets.failed ? sets : {};
@@ -613,7 +620,8 @@ async function testServer(g) {
   let test;
   try {
     const response = await fetch(`api/settings/${g}/test`, { method: 'POST',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: sets[g].form.url.trim() }) });
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(g === 'notify'
+        ? { url: sets[g].form.url.trim(), topic: sets[g].form.topic.trim(), link: sets[g].form.link.trim() } : { url: sets[g].form.url.trim() }) });
     const answer = await response.json();
     test = response.ok ? answer : { ok: false, error: answer.error.message };
   } catch { test = { ok: false, error: 'PACh did not answer' }; }
@@ -631,6 +639,11 @@ function settingsStatus(g, p) {
       : `Replies and thoughts come from ${p.values.url}.${!p.has_key ? '' : p.key_sent ? ' The API key PACh was started with is sent with them.'
         : ' The API key PACh was started with is not sent there: it goes only to the server PACh was started with.'}`;
   }
+  if (g === 'notify') {
+    return !p.on ? 'No notifications are sent. Give an ntfy server and a topic to have your phone told when a character writes to you first.'
+      : `Notifications go to the topic ${p.values.topic} at ${p.values.url}.${!p.has_token ? '' : p.token_sent ? ' The access token PACh was started with is sent with them.'
+        : ' The access token PACh was started with is not sent there: it goes only to the ntfy server PACh was started with.'}`;
+  }
   return !p.can_keep ? 'This server keeps no pictures.'
     : p.linked ? `Characters can send pictures on the Chat tab, drawn by ${p.values.url}.`
       : 'No image server is linked, so characters send no pictures. Give its address to turn them on.';
@@ -642,6 +655,10 @@ function settingsTested(g, t) {
   if (g === 'model') {
     return t.ok ? el('p', { class: 'hint' }, `${t.url} answers: ${count(t.models.length, 'model')}${t.models.length ? ` (${t.models.slice(0, 4).join(', ')}${t.models.length > 4 ? ', …' : ''})` : ''}. The Model boxes now offer its list. Nothing is saved until you press Save.`)
       : el('p', { class: 'hint bad' }, `${t.url || 'The model server'} did not answer as a model server would: ${t.error}.${t.url && !/\/v1\/?$/.test(t.url) ? ' Its address usually ends in /v1.' : ''}`);
+  }
+  if (g === 'notify') {
+    return t.ok ? el('p', { class: 'hint' }, `Sent to the topic ${t.topic} at ${t.url}. If your phone is subscribed to it, a notification should arrive within a few seconds. Nothing is saved until you press Save.`)
+      : el('p', { class: 'hint bad' }, `The test did not go: ${t.error}.`);
   }
   return t.ok ? el('p', { class: 'hint' }, `${t.url} answers: ${count(t.checkpoints.length, 'model')}, ${count(t.samplers.length, 'sampler')}.`,
       t.current ? ` Loaded now: ${t.current}.` : '', ' The Model and Sampler boxes now offer its lists. Nothing is saved until you press Save.')

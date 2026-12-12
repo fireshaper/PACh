@@ -31,6 +31,7 @@ from .clock import SystemClock
 from .engine import TickEngine, _local
 from .models import (ModelError, ask_model_server, build_models, check_model_settings, model_from_start,
                      same_server)
+from .notify import NotifyError, check_notify, notify_from_start, publish
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
 from .store import CharacterConfig, RecordStore
@@ -147,6 +148,54 @@ class Sessions:
         """The Set-Cookie line that signs a browser in, or out with no token."""
         return (f"{self.NAME}={token or ''}; Path=/; HttpOnly; SameSite=Strict; "
                 f"Max-Age={self.DAYS * 86400 if token else 0}")
+
+
+class Notifier:
+    """Tells the user's phone when a character writes to them first, or a morning paper is out, by way
+    of an ntfy server. The access token comes from the start (PACH_NTFY_TOKEN) and is only ever sent to
+    the ntfy address PACh was started with, whatever the Settings page says later."""
+
+    def __init__(self, store: RecordStore, started: dict | None = None, token: str | None = None, log=print):
+        self.store, self.started, self.token, self.log = store, started or notify_from_start(), token or None, log
+
+    def settings(self) -> tuple[dict, list[str]]:
+        return settings_in_force(self.store, "notify", self.started, check_notify)
+
+    def _token_for(self, url: str) -> str | None:
+        return self.token if self.token and same_server(url, self.started["url"]) else None
+
+    def send(self, title: str, text: str, where: str = "", tags: list[str] | None = None, values: dict | None = None) -> None:
+        """One notification, by the settings in force or those given. Raises NotifyError if it did not go."""
+        values = values or self.settings()[0]
+        if not values["url"] or not values["topic"]:
+            raise NotifyError("give the ntfy server's address and a topic first")
+        publish(values["url"], values["topic"], title, text, self._token_for(values["url"]),
+                f"{values['link']}/#{where}" if values["link"] else None, tags)
+
+    def sweep(self, papers: list[dict] | None = None) -> int:
+        """Send what is new since the last pass: messages characters started, and papers just written.
+        Called on every pass of the scheduler. What could not be sent is let go, not saved up: a phone
+        that was out of reach is not buried when it comes back. Returns how many went."""
+        values, _ = self.settings()
+        on = bool(values["url"] and values["topic"])
+        seen = (self.store.setting("notified") or {}).get("message")
+        newest = self.store.last_message_id()
+        due = self.store.initiated_after(seen) if on and values["first"] and seen is not None else []
+        if seen != newest:
+            self.store.set_setting("notified", {"message": newest})
+        sent = 0
+        notes = [(m["name"], m["text"], f"{re.sub(r'[^a-z0-9]+', '-', m['name'].lower())}/chat", ["speech_balloon"]) for m in due]
+        for p in (papers or []) if on and values["paper"] else []:
+            notes.append((f"News of {p['place']}" if p.get("solo") else f"The {p['place']} Morning Paper",
+                          p["headline"], "!everyone", ["newspaper"]))
+        for title, text, where, tags in notes:
+            try:
+                self.send(title, text, where, tags, values)
+                sent += 1
+            except NotifyError as e:
+                self.log(f"[{time.strftime('%H:%M')}] notify     not sent ({title}): {e}")
+                break       # the server is not answering: the rest would fail the same way
+        return sent
 
 
 def settings_in_force(store: RecordStore, group: str, started: dict, check) -> tuple[dict, list[str]]:
@@ -334,7 +383,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 card_folders: list | None = None, uploads: str | Path | None = None,
                 user_name: str = "the user", talk: Talk | None = None, pictures_started: dict | None = None,
                 model_started: dict | None = None, api_key: str | None = None,
-                behaviour_started: dict | None = None, account: Account | None = None):
+                behaviour_started: dict | None = None, account: Account | None = None,
+                notifier: Notifier | None = None):
     card_files = {} if card_files is None else card_files      # character id -> their card file
     # With no password from the start, the dashboard asks whoever opens it first to choose one.
     sessions = Sessions(account.path.with_name("session.key") if account else None)
@@ -609,6 +659,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if behaviour_started is not None:
                 values, here = behaviour_settings(store, behaviour_started)
                 out["behaviour"] = {"values": values, "set_here": here, "started": behaviour_started}
+            if notifier:
+                values, here = notifier.settings()
+                out["notify"] = {"values": values, "set_here": here, "started": notifier.started,
+                                 "on": bool(values["url"] and values["topic"]), "has_token": bool(notifier.token),
+                                 "token_sent": bool(notifier._token_for(values["url"]))}
             return out
 
         def _object(self) -> dict | None:
@@ -627,6 +682,46 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if not isinstance(body, dict):
                 return self._error(400, "body must be a JSON object")
             return body
+
+        def _save_notify(self) -> None:
+            """The Settings page's Save on notifications, or its button back to what PACh was started with."""
+            body = self._object()
+            if body is None:
+                return
+            if not notifier:
+                return self._error(404, "this server sends no notifications")
+            if body == {"reset": True}:
+                store.set_setting("notify", None)
+            else:
+                try:
+                    typed = check_notify(body)
+                except ValueError as e:
+                    return self._error(400, str(e))
+                keep_settings(store, "notify", notifier.started, check_notify, typed)
+            values = notifier.settings()[0]
+            print(f"[{time.strftime('%H:%M')}] dashboard  notification settings saved "
+                  f"({values['topic'] + ' at ' + values['url'] if values['url'] and values['topic'] else 'none sent'})", flush=True)
+            self._json(200, self._settings())
+
+        def _test_notify(self) -> None:
+            """The Settings page's Test button: send one notification to the address and topic typed,
+            saved or not, so the phone shows whether it arrives."""
+            body = self._object()
+            if body is None:
+                return
+            if not notifier:
+                return self._error(404, "this server sends no notifications")
+            try:
+                typed = check_notify({k: body[k] for k in ("url", "topic", "link") if k in body})
+            except ValueError as e:
+                return self._error(400, str(e))
+            values = {**notifier.settings()[0], **{k: v for k, v in typed.items() if v}}
+            try:
+                notifier.send("PACh can reach you", "This is a test from the Settings page. Notifications will look like this.",
+                              "!settings", ["white_check_mark"], values)
+                self._json(200, {"ok": True, "url": values["url"], "topic": values["topic"]})
+            except NotifyError as e:
+                self._json(200, {"ok": False, "url": values["url"], "topic": values["topic"], "error": str(e)})
 
         def _save_pictures(self) -> None:
             """The Settings page's Save on the picture settings, or its button back to what PACh was
@@ -1127,6 +1222,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._save_model()
             if path == "/api/settings/model/test":
                 return self._test_model()
+            if path == "/api/settings/notify":
+                return self._save_notify()
+            if path == "/api/settings/notify/test":
+                return self._test_notify()
             if path == "/api/settings/pictures":
                 return self._save_pictures()
             if path == "/api/settings/pictures/test":
@@ -1207,12 +1306,16 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def run_scheduler(scheduler: Scheduler, stop: threading.Event, interval: float = 20) -> None:
+def run_scheduler(scheduler: Scheduler, stop: threading.Event, interval: float = 20,
+                  notifier: Notifier | None = None) -> None:
     while not stop.is_set():
         try:
             scheduler.run_due()
-            for paper in scheduler.engine.write_papers():
+            papers = scheduler.engine.write_papers()
+            for paper in papers:
                 print(f"[{time.strftime('%H:%M')}] paper      {paper['place']}: {paper['headline']}", flush=True)
+            if notifier:
+                notifier.sweep(papers)
         except Exception as e:  # keep the loop alive; the next pass retries
             print(f"scheduler error: {type(e).__name__}: {e}", flush=True)
         stop.wait(interval)
@@ -1270,6 +1373,14 @@ def main() -> None:
     ap.add_argument("--model", default="local")
     ap.add_argument("--triage-model", help="defaults to --model")
     ap.add_argument("--api-key")
+    ap.add_argument("--ntfy-url", default=os.environ.get("PACH_NTFY_URL", "").strip() or None, metavar="URL",
+                    help="an ntfy server to send notifications through when a character writes first, like "
+                         "http://192.168.1.50:8090; also PACH_NTFY_URL. An access token goes in PACH_NTFY_TOKEN")
+    ap.add_argument("--ntfy-topic", default=os.environ.get("PACH_NTFY_TOPIC", "").strip() or None, metavar="TOPIC",
+                    help="the ntfy topic to publish to, which the phone is subscribed to; also PACH_NTFY_TOPIC")
+    ap.add_argument("--public-url", default=os.environ.get("PACH_PUBLIC_URL", "").strip() or None, metavar="URL",
+                    help="this PACh's own address as the phone reaches it, so a tap on a notification opens "
+                         "the right page; also PACH_PUBLIC_URL")
     ap.add_argument("--chat-params", metavar="JSON",
                     help="extra fields sent with chat requests, e.g. '{\"rep_pen\": 1.15, \"temperature\": 0.9}'")
     ap.add_argument("--json-mode", action="store_true",
@@ -1376,7 +1487,14 @@ def main() -> None:
 
     scheduler = Scheduler(store, engine, clock, on_tick=show)
     stop = threading.Event()
-    threading.Thread(target=run_scheduler, args=(scheduler, stop), daemon=True).start()
+    # Notifications on the user's phone, by way of an ntfy server. The Settings page can change all but the token.
+    try:
+        notifier = Notifier(store, notify_from_start(args.ntfy_url, args.ntfy_topic, args.public_url),
+                            os.environ.get("PACH_NTFY_TOKEN", "").strip(),
+                            lambda line: print(line, flush=True))
+    except ValueError as e:
+        raise SystemExit(f"--ntfy-url, --ntfy-topic or --public-url will not do: {e}")
+    threading.Thread(target=run_scheduler, args=(scheduler, stop, 20, notifier), daemon=True).start()
     try:
         image_params = json.loads(args.image_params) if args.image_params else {}
         if not isinstance(image_params, dict):
@@ -1394,7 +1512,7 @@ def main() -> None:
     painter = talk.painter
     server = make_server(store, engine, args.host, args.port, card_files, password or None,
                          card_folders, uploads, args.user_name, talk, pictures_started,
-                         model_started, args.api_key, behaviour_started, Account(root / "account.json"))
+                         model_started, args.api_key, behaviour_started, Account(root / "account.json"), notifier)
     names = ", ".join(c["name"] for c in store.list_characters()) or "nobody yet"
     print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")

@@ -714,6 +714,15 @@ class RecordStore:
             "INSERT INTO messages(character_id, direction, kind, text, ts, read_at) VALUES (?,?,?,?,?,?)",
             (cid, direction, kind, text, now, now if read else None))
 
+    def initiated_after(self, message_id: int) -> list[dict]:
+        """Messages characters started on their own since this one, oldest first, with who wrote each."""
+        return self._all(
+            "SELECT m.id, m.text, m.ts, m.character_id, c.name FROM messages m JOIN characters c ON c.id=m.character_id"
+            " WHERE m.id>? AND m.direction='out' AND m.kind='initiated' ORDER BY m.id", (message_id,))
+
+    def last_message_id(self) -> int:
+        return self._one("SELECT COALESCE(MAX(id),0) AS n FROM messages")["n"]
+
     def undelivered(self, cid: int) -> list[dict]:
         """Messages she started that the user's chat client has not yet confirmed showing."""
         return self._all(

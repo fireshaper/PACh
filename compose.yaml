@@ -31,6 +31,12 @@ services:
       PACH_IMAGE_STYLE: ${PACH_IMAGE_STYLE:-}
       PACH_IMAGE_NEGATIVE: ${PACH_IMAGE_NEGATIVE:-}
       PACH_PICTURE_CHANCE: ${PACH_PICTURE_CHANCE:-0.25}
+      # An ntfy server and topic, to have your phone told when a character writes first. Empty = none.
+      # The rest only matter with them set; see .env.example.
+      PACH_NTFY_URL: ${PACH_NTFY_URL:-}
+      PACH_NTFY_TOPIC: ${PACH_NTFY_TOPIC:-}
+      PACH_NTFY_TOKEN: ${PACH_NTFY_TOKEN:-}
+      PACH_PUBLIC_URL: ${PACH_PUBLIC_URL:-}
     volumes:
       # The characters' records. Set PACH_DATA to an absolute path outside the repository folder
       # when a tool (Komodo, a CI job) may delete and re-clone that folder.
