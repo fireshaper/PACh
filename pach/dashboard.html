@@ -188,9 +188,53 @@ h2 .mark + .mark { margin-left: 12px; }
   color: hsl(var(--hue, 200) 50% 55%); margin: 0 0 3px 2px; }
 .line.toned .said.hers { background: hsl(var(--hue) 45% 92%); }
 .line.toned .by { color: hsl(var(--hue) 45% 36%); }
+.ev.toned .said.hers { background: hsl(var(--hue) 45% 92%); }
+.ev.toned .life { border-left-color: hsl(var(--hue) 45% 38%); }
+.whose { display: flex; gap: 8px; align-items: center; margin: 18px 0 4px 56px; padding: 0; border: 0; background: none; cursor: pointer;
+  font: 600 13px var(--sans); color: hsl(var(--hue) 45% 36%); }
+.whose .face { width: 24px; height: 24px; font-size: 12px; background: hsl(var(--hue) 45% 92%); color: inherit; }
+.whose:hover, .whose:focus-visible { text-decoration: underline; }
+
+/* everyone: the wall of widgets */
+.wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; align-items: start; }
+.widget { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; min-width: 0;
+  display: flex; flex-direction: column; gap: 10px; }
+.widget.one { border-top: 3px solid hsl(var(--hue) 45% 42%); }
+.widget .top { display: flex; gap: 10px; align-items: center; }
+.widget .top .face { width: 40px; height: 40px; font-size: 18px; background: hsl(var(--hue) 45% 92%); color: hsl(var(--hue) 45% 36%); }
+.widget .top > div { min-width: 0; flex: 1; }
+.widget .top b { display: block; font: 600 18px/1.2 var(--serif); }
+.widget .top small { display: block; color: var(--soft); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.widget h3 { margin: 0; font: 600 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--soft);
+  display: flex; justify-content: space-between; gap: 8px; }
+.widget h3 span { color: var(--faint); font-weight: 400; letter-spacing: 0; }
+.fact { min-width: 0; }
+.fact label { display: block; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.fact div { overflow-wrap: anywhere; }
+.fact.told div { font: 15.5px/1.45 var(--serif); }
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.clamp.two { -webkit-line-clamp: 2; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.widget .go { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 4px; }
+.item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px 0; cursor: pointer;
+  border-top: 1px solid var(--line); min-width: 0; }
+.item:first-of-type { border-top: 0; padding-top: 0; }
+.item:hover .txt, .item:focus-visible .txt { text-decoration: underline; }
+.item .nm { font: 600 12px var(--sans); color: hsl(var(--hue) 45% 36%); }
+.item .nm small { color: var(--faint); font-weight: 400; margin-left: 6px; }
+.item .txt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.widget .none { margin: 0; text-align: left; font-size: 13px; }
+h2.band { margin-top: 30px; }
 @media (prefers-color-scheme: dark) {
   .line.toned .said.hers { background: hsl(var(--hue) 30% 21%); }
   .line.toned .by { color: hsl(var(--hue) 55% 70%); }
+  .ev.toned .said.hers { background: hsl(var(--hue) 30% 21%); }
+  .ev.toned .life { border-left-color: hsl(var(--hue) 55% 68%); }
+  .whose { color: hsl(var(--hue) 55% 70%); }
+  .widget.one { border-top-color: hsl(var(--hue) 55% 62%); }
+  .widget .top .face { background: hsl(var(--hue) 30% 21%); color: hsl(var(--hue) 55% 70%); }
+  .item .nm { color: hsl(var(--hue) 55% 70%); }
+  .whose .face { background: hsl(var(--hue) 30% 21%); }
 }
 .pick { display: inline-flex; gap: 6px; align-items: center; margin-right: 16px; }
 .pick input { width: 18px; height: 18px; accent-color: var(--accent); }
@@ -278,6 +322,7 @@ function until(iso) {
 }
 
 const SETTINGS = '!settings';      // the page for every character; no name makes this slug
+const EVERYONE = '!everyone';      // every character's feed, joined into one
 const GROUP = '!group-', GROUP_NEW = '!group-new';      // a group conversation's page, and the page that makes one
 const current = () => (sel === '+' || (sel && sel[0] === '!') ? null : state.characters.find((c) => slug(c.name) === sel) || state.characters[0]);
 
@@ -300,6 +345,10 @@ function drawSide() {
   const me = current();
   side.replaceChildren(
     el('div', { class: 'brand' }, 'PACh'),
+    state.characters.length > 1 ? el('button', { class: `who${sel === EVERYONE ? ' on' : ''}`, style: '--hue:220',
+      onclick: () => { location.hash = EVERYONE; } },
+      el('span', { class: 'face' }, String(state.characters.length)),
+      el('span', {}, el('b', {}, 'Everyone'), el('small', {}, 'how they all are'))) : null,
     ...state.characters.map((c) => {
       const last = c.events[c.events.length - 1];
       return el('button', { class: `who${c === me ? ' on' : ''}`, style: `--hue:${hue(c.name)}`,
@@ -730,6 +779,158 @@ function drawFeed(c) {
     out.push(el('p', { class: 'more' }, `Showing the latest ${num(c.events.length)} of ${num(c.events_total)} events.`));
   }
   return out;
+}
+
+/** Every character's feed as one, each stretch under the name of whose it is. */
+function drawEveryoneFeed() {
+  const q = query.trim().toLowerCase();
+  // A character whose feed is cut short has nothing older to show: the joined feed stops where the shortest one does,
+  // so that nobody looks quiet only because their older lines were not sent.
+  let from = 0;
+  for (const c of state.characters) {
+    if (c.events.length && c.events_total > c.events.length) from = Math.max(from, new Date(c.events[0].ts).getTime());
+  }
+  let rows = state.characters.flatMap((c) => c.events.map((e) => ({ e, c, at: new Date(e.ts).getTime() })))
+    .filter((r) => r.at >= from && (kind === 'all' || kindOf(r.e) === kind)
+      && (!q || r.e.text.toLowerCase().includes(q) || r.c.name.toLowerCase().includes(q)));
+  if (!rows.length) return [el('p', { class: 'none' }, q || kind !== 'all' ? 'Nothing matches.' : 'Nothing has happened yet.')];
+  rows.sort((a, b) => a.at - b.at || a.e.id - b.e.id);
+  if (newestFirst) rows.reverse();
+  const out = [];
+  let day = null, who = null;
+  for (const { e, c } of rows) {
+    if (dayKey(e.ts) !== day) { day = dayKey(e.ts); who = null; out.push(el('div', { class: 'day' }, dayName(e.ts))); }
+    if (c !== who) {
+      who = c;
+      out.push(el('button', { class: 'whose', style: `--hue:${hue(c.name)}`, title: `Open ${c.name}'s feed`,
+        onclick: () => { location.hash = `${slug(c.name)}/feed`; } }, face(c), c.name));
+    }
+    const row = drawEvent(e, c);
+    row.classList.add('toned');
+    row.style.setProperty('--hue', hue(c.name));
+    out.push(row);
+  }
+  if (from) out.push(el('p', { class: 'more' }, `Showing back to ${dayName(new Date(from).toISOString())}, ${clock(new Date(from).toISOString())}. Open a character for what came before.`));
+  return out;
+}
+
+let everyTab = 'wall';      // on the Everyone page: the widgets, or the joined feed
+
+const statusOf = (c) => (c.asleep_until && c.status === 'active' ? `Asleep until ${clock(c.asleep_until)}`
+  : { active: 'Awake', paused: 'Paused', out_of_budget: 'Out of budget until the reset' }[c.status] || c.status);
+const unnamed = (text) => text.replace(/^[^:\n]{1,40}:\s?/, '');
+const isToday = (iso) => dayKey(iso) === new Date().toDateString();
+const go = (c, where) => () => { location.hash = `${slug(c.name)}/${where}`; };
+
+/** One character, at a glance. */
+function widgetFor(c) {
+  const note = c.events.filter((e) => e.type === 'life').pop();
+  const w = c.next_wakeup, b = c.budget;
+  const mind = c.topics.length + c.commitments.length + c.arcs.filter((a) => a.status === 'open').length;
+  const share = b.auto.cap ? b.auto.spent / b.auto.cap : 0;
+  const fact = (label, value, cls) => el('div', { class: `fact${cls ? ` ${cls}` : ''}` }, el('label', {}, label), el('div', {}, value));
+  return el('section', { class: 'widget one', style: `--hue:${hue(c.name)}` },
+    el('div', { class: 'top' }, face(c),
+      el('div', {}, el('b', {}, c.name),
+        el('small', {}, `${statusOf(c)}${c.mood && !c.asleep_until ? ` · feeling ${c.mood.text}` : ''}`)),
+      el('i', { class: `dot ${c.asleep_until ? 'asleep' : c.status}` })),
+    c.usual ? fact('Around now, usually', c.usual.doing) : null,
+    note ? fact(`Latest from their day · ${ago(note.ts)}`, el('span', { class: 'clamp' }, note.text), 'told')
+      : fact('Latest from their day', 'Nothing written yet'),
+    el('div', { class: 'pair' },
+      fact('Spoke with you', `${ago(c.about_user.last_contact)}${visit(c) ? ' · in person' : ''}`),
+      fact('Next wake-up', c.status === 'paused' ? 'none, paused' : c.asleep_until ? `asleep until ${clock(c.asleep_until)}`
+        : w ? until(w.due_at) : 'none set')),
+    el('div', { class: 'pair' },
+      fact('On their mind', mind ? `${mind} thing${mind === 1 ? '' : 's'}` : 'nothing noted'),
+      el('div', { class: 'fact' }, el('label', {}, 'Own time today'), el('div', {}, `${Math.round(share * 100)}%`),
+        el('div', { class: 'bar' }, el('i', { class: share > 0.85 ? 'hot' : '', style: `width:${Math.min(100, share * 100)}%` })))),
+    el('div', { class: 'go' },
+      el('button', { class: 'chip on', onclick: go(c, 'chat') }, 'Chat'),
+      el('button', { class: 'chip', onclick: go(c, 'feed') }, 'Feed'),
+      el('button', { class: 'chip', onclick: go(c, 'mind') }, 'On their mind')));
+}
+
+/** A widget that lists things from several characters: rows of { c, text, when, to }. */
+function listWidget(title, rows, none, limit = 5) {
+  return el('section', { class: 'widget' },
+    el('h3', {}, title, rows.length ? el('span', {}, String(rows.length)) : null),
+    rows.length ? rows.slice(0, limit).map((r) => el('button', { class: 'item', style: `--hue:${hue(r.c.name)}`, onclick: go(r.c, r.to) },
+      el('span', { class: 'nm' }, r.who || r.c.name, r.when ? el('small', {}, r.when) : null),
+      el('span', { class: 'txt' }, r.text)))
+      : el('p', { class: 'none' }, none),
+    rows.length > limit ? el('p', { class: 'none' }, `and ${rows.length - limit} more`) : null);
+}
+
+function drawWall() {
+  const all = state.characters;
+  const newest = (a, b) => new Date(b.at) - new Date(a.at);
+  // Whoever wrote last in their conversation with the user and has had no answer.
+  const waiting = all.map((c) => ({ c, e: c.events.filter((e) => e.type === 'chat').pop() }))
+    .filter((r) => r.e && r.e.provenance !== 'user')
+    .map((r) => ({ c: r.c, text: unnamed(r.e.text), when: ago(r.e.ts), at: r.e.ts, to: 'chat' })).sort(newest);
+  const topics = all.flatMap((c) => c.topics.map((t) => ({ c, text: t.text, when: ago(t.created_at), at: t.created_at, to: 'mind' }))).sort(newest);
+  const promises = all.flatMap((c) => c.commitments.map((k) => ({ c, text: k.text,
+    when: k.due_at ? (new Date(k.due_at) < Date.now() ? 'due' : `due ${until(k.due_at)}`) : '', at: k.due_at || k.created_at, to: 'mind' })))
+    .sort((a, b) => new Date(a.at) - new Date(b.at));
+  const stories = all.flatMap((c) => c.arcs.filter((a) => a.status === 'open').map((a) => ({ c, text: a.stands ? `${a.title}: ${a.stands}` : a.title,
+    when: a.next_at ? `more ${until(a.next_at)}` : '', at: a.created_at, to: 'mind' }))).sort(newest);
+  const seen = new Set();
+  const met = all.flatMap((c) => (c.meetings || []).filter((m) => !seen.has(m.id) && seen.add(m.id)).map((m) => {
+    const last = m.lines[m.lines.length - 1];
+    return { c, who: `${c.name} and ${m.with}`, text: `At ${m.place}${last ? `. ${last.name}: ${last.text}` : ''}`, when: ago(m.held_at), at: m.held_at, to: 'feed' };
+  })).sort(newest);
+  const days = all.flatMap((c) => c.events.filter((e) => e.type === 'life').slice(-3)
+    .map((e) => ({ c, text: e.text, when: ago(e.ts), at: e.ts, to: 'feed' }))).sort(newest);
+
+  const today = all.flatMap((c) => c.events.filter((e) => isToday(e.ts)));
+  const count = (f) => today.filter(f).length;
+  const up = all.filter((c) => !c.asleep_until && c.status === 'active').length;
+  const asleep = all.filter((c) => c.asleep_until && c.status === 'active').length;
+  const paused = all.filter((c) => c.status === 'paused').length;
+  const spent = all.reduce((n, c) => n + c.budget.auto.spent + c.budget.chat.spent, 0);
+  const cap = all.reduce((n, c) => n + c.budget.auto.cap + c.budget.chat.cap, 0);
+  const next = all.filter((c) => c.status !== 'paused' && c.next_wakeup).sort((a, b) => new Date(a.next_wakeup.due_at) - new Date(b.next_wakeup.due_at))[0];
+  const started = all.reduce((n, c) => n + c.budget.messages.spent, 0);
+  return [
+    el('div', { class: 'stats' },
+      stat('Up and about', `${up} of ${all.length}`, [asleep ? `${asleep} asleep` : '', paused ? `${paused} paused` : ''].filter(Boolean).join(', ')),
+      stat('Their days today', String(count((e) => e.type === 'life')), 'notes written'),
+      stat('Said today', String(count((e) => e.type === 'chat')), `with you · ${count((e) => e.type === 'peer')} to each other`),
+      stat('Wrote to you first', String(started), 'today'),
+      stat('Next to stir', next ? next.name : 'nobody', next ? until(next.next_wakeup.due_at) : ''),
+      stat('Model use today', cap ? `${Math.round(spent / cap * 100)}%` : num(spent), `${num(spent)} tokens`, cap ? spent / cap : undefined)),
+    el('h2', { class: 'band' }, 'Characters'),
+    el('div', { class: 'wall' }, all.map(widgetFor)),
+    el('h2', { class: 'band' }, 'Across all of them'),
+    el('div', { class: 'wall' },
+      listWidget('Waiting on you', waiting, 'Nobody is waiting for an answer.'),
+      listWidget('Want to bring up', topics, 'Nobody has anything saved up to tell you.'),
+      listWidget('Latest from their days', days, 'Nothing written yet.'),
+      listWidget('Stories in motion', stories, 'No stories are running.'),
+      listWidget('Met lately', met, 'Nobody has met up.'),
+      listWidget('Promised', promises, 'Nothing is promised.')),
+  ];
+}
+
+function drawEveryone() {
+  document.documentElement.style.setProperty('--hue', 220);
+  document.title = 'Everyone · PACh';
+  const typing = document.activeElement && document.activeElement.id === 'find';
+  const main = document.getElementById('main');
+  main.dataset.chat = ''; main.classList.remove('chatting');
+  const top = [el('div', { class: 'head' }, el('span', { class: 'face' }, String(state.characters.length)),
+    el('div', {}, el('h1', {}, 'Everyone'),
+      el('div', { class: 'sub' }, `${state.characters.map((c) => c.name).join(', ')} · how they all are, and what is going on`))),
+    el('div', { class: 'tabs' }, [['wall', 'Overview'], ['feed', 'All feeds']].map(([id, label]) =>
+      el('button', { class: `tab${everyTab === id ? ' on' : ''}`, onclick: () => { everyTab = id; drawMain(); window.scrollTo(0, 0); } }, label)))];
+  main.replaceChildren(el('div', { id: 'top' }, top), ...(everyTab === 'feed' ? [drawTools()] : []), el('div', { id: 'body' }));
+  fitHead();
+  drawBody();
+  if (typing) {
+    const find = document.getElementById('find');
+    if (find) { find.focus(); find.setSelectionRange(find.value.length, find.value.length); }
+  }
 }
 
 function drawMemories(c) {
@@ -1555,6 +1756,7 @@ function drawNewGroup() {
 }
 
 function drawBody() {
+  if (sel === EVERYONE) return document.getElementById('body').replaceChildren(...(everyTab === 'feed' ? drawEveryoneFeed() : drawWall()));
   const c = current();
   const parts = { chat: drawChat, feed: drawFeed, memories: drawMemories, mind: drawMind, card: drawCard }[tab](c);
   document.getElementById('body').replaceChildren(...parts.flat().filter(Boolean));
@@ -1567,6 +1769,7 @@ function fitHead() {
 }
 
 function drawMain() {
+  if (sel === EVERYONE) return drawEveryone();
   const c = current();
   document.documentElement.style.setProperty('--hue', hue(c.name));
   document.title = `${c.name} · PACh`;
@@ -1594,6 +1797,7 @@ function drawMain() {
 function draw() {
   if (!state) return;
   if (!state.characters.length && sel !== SETTINGS) sel = '+';       // nobody yet: only the pages that need nobody
+  if (sel === null && state.characters.length > 1) sel = EVERYONE;      // several of them: open on what they have all been doing
   drawSide();
   if (sel === SETTINGS) {       // drawn once, then only when something on it is pressed: nothing is rebuilt under typing
     if (!document.getElementById('settings')) {
@@ -1613,7 +1817,7 @@ function readHash() {
   const [who, what] = location.hash.replace(/^#/, '').split('/');
   const before = `${sel}/${tab}`;
   sel = who || sel;
-  tab = ['chat', 'feed', 'memories', 'mind', 'card'].includes(what) ? what : 'feed';
+  tab = ['chat', 'feed', 'memories', 'mind', 'card'].includes(what) && !(sel && sel[0] === '!') ? what : 'feed';
   if (`${sel}/${tab}` !== before) query = '';
 }
 
