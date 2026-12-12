@@ -252,11 +252,17 @@ h2.band { margin-top: 30px; }
 @media (max-width: 760px) {
   #talk { min-height: calc(100vh - 250px); min-height: calc(100dvh - 250px); }
   .app { display: block; }
-  .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 12px;
-    display: flex; gap: 6px; overflow-x: auto; align-items: center; }
+  /* The strip of characters stays at the top of the screen, whatever is scrolled under it. */
+  .side { position: sticky; top: 0; z-index: 5; background: var(--bg); height: auto; border-right: 0; border-bottom: 1px solid var(--line);
+    padding: 8px 12px; display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden; align-items: center; scrollbar-width: none; }
+  .side::-webkit-scrollbar { display: none; }
   .brand, .foot { display: none; }
-  .who { width: auto; flex: none; padding: 6px 12px 6px 6px; }
+  .who { width: auto; flex: none; padding: 5px 12px 5px 5px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
+  .who.on { background: var(--tint); border-color: var(--accent); box-shadow: none; }
+  .who .face { width: 30px; height: 30px; font-size: 14px; }
   .who small { display: none; }
+  .add { width: auto; flex: none; margin-top: 0; padding: 8px 14px; border-radius: 999px; white-space: nowrap; }
+  .head { top: var(--side-h, 0px); }
   .main { padding: 18px 16px 60px; }
   .head { gap: 12px; }
   .head .face { width: 44px; height: 44px; font-size: 20px; }
@@ -1765,7 +1771,11 @@ function drawBody() {
 /** The tabs stick just under the heading, however many lines the heading takes. */
 function fitHead() {
   const head = document.querySelector('.head');
-  if (head) document.documentElement.style.setProperty('--head-h', `${head.offsetHeight - 1}px`);
+  // On a phone the strip of characters sticks above the heading, so everything else sticks below it.
+  const side = document.getElementById('side');
+  const strip = side && getComputedStyle(side).display === 'flex' ? side.offsetHeight : 0;
+  document.documentElement.style.setProperty('--side-h', `${strip}px`);
+  if (head) document.documentElement.style.setProperty('--head-h', `${strip + head.offsetHeight - 1}px`);
 }
 
 function drawMain() {
@@ -1842,7 +1852,11 @@ async function refresh() {
 }
 
 window.addEventListener('resize', fitHead);
-window.addEventListener('hashchange', () => { readHash(); draw(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => {
+  readHash(); draw(); window.scrollTo(0, 0);
+  const on = document.querySelector('#side .on');      // on a phone, bring the one now open into the strip's view
+  if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+});
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
 readHash();
 refresh();
