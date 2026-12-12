@@ -184,6 +184,10 @@ h2 .mark + .mark { margin-left: 12px; }
   user-select: text; overflow-wrap: anywhere; }
 .line.note .pic .prompt { margin-left: auto; margin-right: auto; }
 .line.note .pic a, .line.note .pic img { margin-left: auto; margin-right: auto; }
+.line .by { display: block; font: 600 11px var(--sans); letter-spacing: .06em; text-transform: uppercase;
+  color: hsl(var(--hue, 200) 50% 55%); margin: 0 0 3px 2px; }
+.pick { display: inline-flex; gap: 6px; align-items: center; margin-right: 16px; }
+.pick input { width: 18px; height: 18px; accent-color: var(--accent); }
 .ends { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 24px; }
 .ends .hint { margin: 0 6px 0 0; }
 .compose { position: sticky; bottom: 0; background: var(--bg); padding: 8px 0 14px; }
@@ -268,7 +272,8 @@ function until(iso) {
 }
 
 const SETTINGS = '!settings';      // the page for every character; no name makes this slug
-const current = () => (sel === '+' || sel === SETTINGS ? null : state.characters.find((c) => slug(c.name) === sel) || state.characters[0]);
+const GROUP = '!group-', GROUP_NEW = '!group-new';      // a group conversation's page, and the page that makes one
+const current = () => (sel === '+' || (sel && sel[0] === '!') ? null : state.characters.find((c) => slug(c.name) === sel) || state.characters[0]);
 
 /** What kind of feed line an event is, for the filter and for how it is drawn. */
 function kindOf(e) {
@@ -300,6 +305,12 @@ function drawSide() {
     }),
     el('button', { class: `add${sel === '+' ? ' on' : ''}`, onclick: () => { location.hash = '+'; } },
       '+ Add a character', state.cards.length ? el('b', {}, ` (${state.cards.length} waiting)`) : null),
+    ...(state.groups || []).map((g) => el('button', { class: `who${sel === GROUP + g.id ? ' on' : ''}`, style: `--hue:${hue(g.name)}`,
+      onclick: () => { location.hash = GROUP + g.id; } },
+      el('span', { class: 'face' }, String(g.members.length)),
+      el('span', {}, el('b', {}, g.name), el('small', {}, g.last ? `${ago(g.last.ts)} · ${g.last.text}` : 'nothing said yet')))),
+    state.characters.length > 1 ? el('button', { class: `add${sel === GROUP_NEW ? ' on' : ''}`,
+      onclick: () => { location.hash = GROUP_NEW; } }, '+ New group') : null,
     el('button', { class: `add${sel === SETTINGS ? ' on' : ''}`, onclick: () => { location.hash = SETTINGS; } }, 'Settings'),
     el('div', { class: `foot${failed ? ' bad' : ''}` },
       failed ? 'PACh is not answering. Trying again…' : `Updated ${clock(new Date().toISOString())}`));
@@ -1299,6 +1310,236 @@ function drawChat(c) {
     el('div', { class: 'composer' }, talk.box, talk.send)))];
 }
 
+/* ---- group conversations: you and several characters of one world, all together ---- */
+let band = null;         // the group on screen: { id, lines, rev, writing, can, members, earlier, failed, note, posting, reword }
+let groupNote = null;    // why the last new group was not made
+const groupOf = () => (state.groups || []).find((g) => GROUP + g.id === sel);
+
+function takeBand(answer) {
+  band.rev = answer.rev;
+  band.writing = answer.writing;
+  if (answer.failed) band.failed = answer.failed;
+  if (answer.same) return;
+  band.lines = answer.lines; band.can = answer.can; band.earlier = answer.earlier; band.members = answer.members;
+}
+
+async function loadBand(toEnd) {
+  const mine = band;
+  if (!mine) return;
+  try {
+    const response = await fetch(`api/groups/${mine.id}${mine.rev ? `?rev=${mine.rev}` : ''}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(response.status);
+    const answer = await response.json();
+    if (band !== mine) return;
+    const before = `${mine.rev}/${mine.writing}`;
+    takeBand(answer);
+    if (before !== `${mine.rev}/${mine.writing}` || toEnd) drawBandLines(toEnd);
+  } catch { /* the side bar says when PACh is not answering */ }
+}
+
+async function bandPost(path, body, typed) {
+  const mine = band;
+  mine.posting = true;
+  try {
+    const response = await fetch(`api/groups/${mine.id}${path}`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const answer = await response.json();
+    mine.posting = false;
+    if (!response.ok) {
+      mine.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.';
+      if (typed && !mine.box.value) { mine.box.value = typed; drafts[GROUP + mine.id] = typed; }
+      mine.rev = null;
+      return loadBand(true);
+    }
+    mine.note = null;
+    takeBand(answer);
+  } catch {
+    mine.posting = false;
+    mine.note = 'The connection dropped. If your message arrived, the replies will appear here by themselves.';
+    mine.rev = null;
+    return loadBand(true);
+  }
+  if (band === mine) drawBandLines(true);
+  refresh();
+}
+
+function bandSay() {
+  const text = band.box.value.trim();
+  if (!text || band.writing || band.posting) return;
+  band.box.value = ''; drafts[GROUP + band.id] = ''; bandGrow();
+  band.failed = null; band.note = null;
+  band.lines.push({ id: Infinity, who: 'user', text, ts: new Date().toISOString(), wait: true });
+  band.writing = true;
+  drawBandLines(true);
+  bandPost('', { text }, text);
+}
+
+function bandAsk(path, body) {
+  if (band.writing || band.posting) return;
+  band.failed = null; band.note = null; band.writing = body ? body.character : true;
+  drawBandLines(true);
+  bandPost(path, body);
+}
+
+function bandGrow() {
+  band.box.style.height = 'auto';
+  band.box.style.height = `${Math.min(band.box.scrollHeight + 2, 200)}px`;
+}
+
+async function bandReword() {
+  const mine = band, r = band.reword;
+  const text = r.box.value.trim();
+  if (!text) { r.note = 'Give the new wording, or cancel.'; return drawBandLines(); }
+  try {
+    const response = await fetch(`api/groups/${mine.id}/lines/${r.id}`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    const answer = await response.json();
+    if (band !== mine) return;
+    if (!response.ok) { r.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.'; return drawBandLines(); }
+    mine.reword = null;
+    takeBand(answer);
+  } catch { r.note = 'PACh did not answer. The line is as it was.'; }
+  if (band === mine) drawBandLines();
+}
+
+function bandRewordBox(l) {
+  const r = band.reword;
+  if (!r.box) {
+    r.box = el('textarea', { class: 'edit reword', 'aria-label': `${l.name}'s line, rewritten` }, r.text);
+    r.box.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') { band.reword = null; drawBandLines(); }
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) bandReword();
+    });
+  }
+  return el('div', { class: 'line hers' }, r.box,
+    el('div', { class: 'tools' },
+      el('button', { class: 'chip on', onclick: () => bandReword() }, 'Save'),
+      el('button', { class: 'chip', onclick: () => { band.reword = null; drawBandLines(); } }, 'Cancel'),
+      el('span', { class: r.note ? 'hint bad' : 'hint' }, r.note
+        || `From now on this is what ${l.name} said. Nothing new is written.`)));
+}
+
+function drawBandLines(toEnd) {
+  if (!band || !band.list || !band.list.isConnected) return;
+  const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 140;
+  const out = [];
+  const quiet = !band.writing && !band.posting;
+  if (band.earlier > 0) out.push(el('p', { class: 'more' }, `Showing the latest ${num(band.lines.length)} lines. ${num(band.earlier)} earlier ones are kept on the record.`));
+  let day = null;
+  for (const l of band.lines) {
+    if (dayKey(l.ts) !== day) { day = dayKey(l.ts); out.push(el('div', { class: 'day' }, dayName(l.ts))); }
+    if (l.who === 'note') { out.push(el('div', { class: 'line note' }, l.text)); continue; }
+    const theirs = l.who === 'self';
+    if (theirs && band.reword && band.reword.id === l.id) { out.push(bandRewordBox(l)); continue; }
+    out.push(el('div', { class: `line ${theirs ? 'hers' : 'yours'}${l.wait ? ' wait' : ''}`, style: theirs ? `--hue:${hue(l.name)}` : '' },
+      theirs ? el('b', { class: 'by' }, l.name) : null,
+      el('div', { class: `said ${theirs ? 'hers' : 'yours'}` }, rich(l.text)),
+      el('small', { title: new Date(l.ts).toLocaleString() }, clock(l.ts),
+        theirs && quiet && !band.reword ? [' · ', el('button', { class: 'mark',
+          title: `Rewrite this line yourself. ${l.name} will have said your words, and nothing new is written.`,
+          onclick: () => { band.reword = { id: l.id, text: l.text }; drawBandLines(); band.reword.box.focus(); } }, 'Edit')] : null)));
+  }
+  if (!band.lines.length && band.rev) out.push(el('p', { class: 'none' }, 'Nothing said here yet. Write to everyone below, or name the one you are speaking to.'));
+  if (band.writing) {
+    const who = (band.members || []).find((m) => m.id === band.writing);
+    out.push(el('div', { class: 'line hers', style: who ? `--hue:${hue(who.name)}` : '' },
+      who ? el('b', { class: 'by' }, who.name) : null,
+      el('div', { class: 'said hers writing' }, who ? `${who.name} is writing…` : 'Someone is writing…')));
+  }
+  const awake = (band.members || []).filter((m) => m.status !== 'paused');
+  out.push(el('div', { class: 'ends' },
+    band.note ? el('span', { class: 'hint bad' }, band.note) : null,
+    quiet && band.failed ? el('span', { class: 'hint bad' }, `No line came. ${band.failed}`) : null,
+    quiet && band.can && band.can.again ? el('button', { class: 'mark', title: 'Whoever spoke last writes a different line in its place',
+      onclick: () => { band.lines = band.lines.slice(0, -1); bandAsk('/again'); } }, 'Write it again') : null,
+    quiet && band.rev && awake.length ? el('span', { class: 'hint' }, 'Speak next:') : null,
+    quiet && band.rev ? awake.map((m) => el('button', { class: 'mark', title: `Have ${m.name} say something now`,
+      onclick: () => bandAsk('/speak', { character: m.id }) }, m.name)) : null));
+  const typing = band.reword && band.reword.box && document.activeElement === band.reword.box;
+  if (band.reword && !band.lines.some((l) => l.id === band.reword.id)) band.reword = null;
+  band.list.replaceChildren(...out.flat().filter(Boolean));
+  if (typing && band.reword) band.reword.box.focus();
+  band.send.disabled = !!band.writing || band.posting;
+  if (toEnd || atEnd) window.scrollTo(0, document.documentElement.scrollHeight);
+}
+
+async function removeGroup(g) {
+  if (!confirm(`Remove the group "${g.name}"?\n\nWhat was said in it is deleted. What each of them has already noted of it in their own record stays.`)) return;
+  try {
+    const response = await fetch(`api/groups/${g.id}/remove`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (!response.ok) { band.note = (await response.json()).error.message; return drawBandLines(); }
+  } catch { band.note = 'PACh did not answer. Nothing was removed.'; return drawBandLines(); }
+  band = null; sel = null;
+  history.replaceState(null, '', location.pathname);
+  lastBody = '';
+  await refresh();
+}
+
+function drawGroup() {
+  const g = groupOf();
+  const main = document.getElementById('main');
+  if (!g) { band = null; sel = null; history.replaceState(null, '', location.pathname); return draw(); }
+  document.documentElement.style.setProperty('--hue', hue(g.name));
+  document.title = `${g.name} · PACh`;
+  const names = g.members.map((m) => m.name + (m.status === 'paused' ? ' (paused)' : ''));
+  const top = el('div', { class: 'head' }, el('span', { class: 'face' }, String(g.members.length)),
+    el('div', {}, el('h1', {}, g.name),
+      el('div', { class: 'sub' }, `${names.join(', ')} and you${g.place ? ` · at ${g.place}` : ''} · name someone to speak to them, or everyone answers when you say "everyone"`)),
+    el('button', { class: 'chip danger pause', onclick: () => removeGroup(g) }, 'Remove group'));
+  const shown = document.getElementById('band');
+  if (shown && shown.dataset.id === String(g.id)) {      // nothing is rebuilt under the box being typed in
+    document.getElementById('top').replaceChildren(top);
+    return fitHead();
+  }
+  band = { id: g.id, lines: [], rev: null, writing: null, can: null, earlier: 0, members: g.members };
+  band.list = el('div', { id: 'lines' }, el('p', { class: 'none' }, 'Loading…'));
+  band.box = el('textarea', { id: 'say', rows: '1', 'aria-label': 'Write to the group', placeholder: 'Write to everyone, or name someone',
+    enterkeyhint: touch ? 'enter' : 'send',
+    oninput: (ev) => { drafts[GROUP + g.id] = ev.target.value; bandGrow(); },
+    onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && returnSends()) { ev.preventDefault(); bandSay(); } } },
+    drafts[GROUP + g.id] || '');
+  band.send = el('button', { class: 'chip on', onclick: () => { bandSay(); band.box.focus(); } }, 'Send');
+  main.dataset.chat = ''; main.classList.add('chatting');
+  main.replaceChildren(el('div', { id: 'top' }, top), el('div', { id: 'body' },
+    el('div', { id: 'talk' }, el('div', { id: 'band', 'data-id': String(g.id) }, band.list),
+      el('div', { class: 'compose' }, el('div', { class: 'composer' }, band.box, band.send)))));
+  fitHead();
+  setTimeout(() => { bandGrow(); loadBand(true); }, 0);
+}
+
+async function makeGroup(world, picked, name, place) {
+  try {
+    const response = await fetch('api/groups', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ members: picked, name, place }) });
+    const answer = await response.json();
+    if (!response.ok) { groupNote = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.'; return drawNewGroup(); }
+    groupNote = null; lastBody = '';
+    await refresh();
+    location.hash = GROUP + answer.id;
+  } catch { groupNote = 'PACh did not answer. No group was made.'; drawNewGroup(); }
+}
+
+function drawNewGroup() {
+  document.documentElement.style.removeProperty('--hue');
+  document.title = 'New group · PACh';
+  const worlds = state.worlds || [];
+  const section = (w) => {
+    const ticks = w.members.map((m, i) => [m, el('input', { type: 'checkbox', ...(i < 6 ? { checked: '' } : {}) })]);
+    const name = el('input', { class: 'find', 'aria-label': 'A name for the group', placeholder: 'A name for the group (optional)' });
+    const place = el('input', { class: 'find', 'aria-label': 'Where you all are', placeholder: 'Where you all are, such as: the harbour tavern (optional)' });
+    return [el('h2', {}, w.world),
+      el('div', { class: 'rows' }, el('div', { class: 'row' }, ticks.map(([m, box]) => el('label', { class: 'pick' }, box, m.name)))),
+      el('div', { class: 'tools' }, name, place,
+        el('button', { class: 'chip on', onclick: () => makeGroup(w, ticks.filter(([, box]) => box.checked).map(([m]) => m.id), name.value, place.value) }, 'Start the group'))];
+  };
+  document.getElementById('main').replaceChildren(el('div', { id: 'newgroup' },
+    el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'New group'),
+      el('div', { class: 'sub' }, 'A conversation with two or more characters at once, all in one place with you.'))),
+    worlds.length ? worlds.flatMap(section) : el('p', { class: 'none' }, 'A group is for characters whose cards name the same world. Give two or more of them the same World on their Card tab, and they can be brought together here.'),
+    groupNote ? el('p', { class: 'hint bad' }, groupNote) : null,
+    el('p', { class: 'hint' }, 'Each of them answers from their own card and memory, and keeps their own note of the conversation once it has gone quiet. When you name someone, they answer; when you name nobody, the one who has been quiet longest does; say "everyone" and they all do. Six at most: every line is a whole request to the model, and counts against that character\'s chat budget for the day.')));
+}
+
 function drawBody() {
   const c = current();
   const parts = { chat: drawChat, feed: drawFeed, memories: drawMemories, mind: drawMind, card: drawCard }[tab](c);
@@ -1346,6 +1587,11 @@ function draw() {
       sets = null; drawSettings(); loadSettings();
     }
   } else if (sel === '+') { const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting'); drawAdd(); }
+  else if (sel === GROUP_NEW) {     // drawn once: nothing is rebuilt under the boxes being filled in
+    if (!document.getElementById('newgroup')) {
+      const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting'); drawNewGroup();
+    }
+  } else if (sel.startsWith(GROUP)) drawGroup();
   else drawMain();
 }
 
@@ -1385,6 +1631,8 @@ refresh();
 setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, REFRESH_MS);
 const chatOpen = () => state && tab === 'chat' && sel !== '+' && current();
 setInterval(() => { if (document.visibilityState === 'visible' && chatOpen()) loadTalk(current()); }, TALK_MS);
+const bandOpen = () => state && band && sel === GROUP + band.id && document.getElementById('band');
+setInterval(() => { if (document.visibilityState === 'visible' && bandOpen()) loadBand(); }, 2000);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && chatOpen() && talk) { talk.rev = null; loadTalk(current()); }
 });

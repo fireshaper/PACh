@@ -33,6 +33,7 @@ from .models import (ModelError, ask_model_server, build_models, check_model_set
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
 from .store import CharacterConfig, RecordStore
+from .group import Groups
 from .talk import Busy, Talk, Unlinked
 from .tools import default_tools
 
@@ -243,6 +244,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
     # The chat page's conversations.
     say = lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True)
     talk = talk or (Talk(store, engine, say) if engine else None)
+    groups = Groups(store, engine, say) if engine else None     # conversations with several characters at once
     # The picture settings PACh was started with: what the Settings page falls back to.
     pictures_started = pictures_started or from_start()
     # And how the characters were behaving. The name new characters call the user is among it.
@@ -384,6 +386,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     person["card_file"] = Path(file).name if file else None
                 self._json(200, {"now": store._now(), "characters": people, "user_name": calls_you(),
                                  "can_upload": bool(uploads), "pictures": bool(talk and talk.painter),
+                                 "groups": groups.listing() if groups else [],
+                                 "worlds": groups.worlds() if groups else [],
                                  "cards": [{k: v for k, v in card.items() if k != "path"} for card in waiting]})
             elif path == "/api/settings":
                 self._json(200, self._settings())
@@ -393,6 +397,12 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     return self._error(404, "no such character")
                 rev = re.search(r"[?&]rev=([\w.]+)", self.path)
                 self._json(200, talk.view(int(cid), rev.group(1) if rev else None))
+            elif re.fullmatch(r"/api/groups/\d+", path):
+                rev = re.search(r"[?&]rev=([\w.]+)", self.path)
+                try:
+                    self._json(200, groups.view(int(path.split("/")[3]), rev.group(1) if rev else None))
+                except (KeyError, AttributeError):
+                    self._error(404, "no such group")
             elif re.fullmatch(r"/api/characters/\d+/pictures/\d+", path):
                 found = talk.picture_file(int(path.split("/")[3]), int(path.split("/")[5])) if talk else None
                 if not found:
@@ -715,6 +725,55 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._error(400, str(e))
             self._json(200, answer)
 
+        def _group(self, parts: list[str]) -> None:
+            """A group conversation: one made, something said in it, one of them asked to speak or to
+            write their last line again, a line of theirs rewritten, or the group removed."""
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 100_000:
+                self._discard(length)
+                return self._error(413, "too long")
+            raw = self.rfile.read(length)
+            if not groups:
+                return self._error(404, "no such group")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                body = json.loads(raw or b"{}")
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                return self._error(400, "send JSON")
+            what = parts[4] if len(parts) > 4 else "say" if len(parts) == 4 else "new"
+            text, number = body.get("text"), lambda v: isinstance(v, int) and not isinstance(v, bool)
+            try:
+                if what == "new":
+                    members = body.get("members")
+                    if (not isinstance(members, list) or not all(number(m) for m in members)
+                            or not all(isinstance(body.get(k, ""), str) for k in ("name", "place"))):
+                        return self._error(400, 'send JSON: {"members": [1, 2], "name": "...", "place": "..."}')
+                    return self._json(200, groups.create(members, body.get("name", ""), body.get("place", "")))
+                gid = int(parts[3])
+                if what == "say" and isinstance(text, str):
+                    answer = groups.send(gid, text)
+                elif what == "speak" and number(body.get("character")):
+                    answer = groups.speak(gid, body["character"])
+                elif what == "again":
+                    answer = groups.again(gid)
+                elif what == "lines" and isinstance(text, str):
+                    answer = groups.reword(gid, int(parts[5]), text)
+                elif what == "remove":
+                    groups.remove(gid)
+                    answer = {"removed": gid}
+                else:
+                    return self._error(400, "send JSON with what this needs")
+            except Busy:
+                return self._error(409, "a line is already being written")
+            except KeyError:
+                return self._error(404, "no such group")
+            except ValueError as e:
+                return self._error(400, str(e))
+            self._json(200, answer)
+
         def _repaint(self, cid: str, pid: str) -> None:
             """The chat page's "Draw it again" on a picture. It takes nothing from the request but which."""
             self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 10_000))
@@ -904,6 +963,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if (len(parts) == 8 and parts[:3] == ["", "api", "characters"] and parts[4:6] == ["chat", "pictures"]
                     and parts[7] == "again"):
                 return self._repaint(parts[3], parts[6])
+            if (parts[:3] == ["", "api", "groups"] and all(p.isdigit() for p in parts[3:4] + parts[5:6])
+                    and (len(parts) in (3, 4) or (len(parts) == 5 and parts[4] in ("speak", "again", "remove"))
+                         or (len(parts) == 6 and parts[4] == "lines"))):
+                return self._group(parts)
             if path.startswith("/api/characters/") and path.endswith("/refresh-lore"):
                 return self._refresh_lore(path.split("/")[3])
             if path not in ("/v1/chat/completions", "/chat/completions"):

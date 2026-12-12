@@ -186,6 +186,24 @@ CREATE TABLE IF NOT EXISTS meetings (
     agreed_at TEXT,
     held_at TEXT
 );
+CREATE TABLE IF NOT EXISTS group_chats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    place TEXT NOT NULL DEFAULT '',     -- where they all are, if the user said
+    members TEXT NOT NULL,              -- JSON: the ids of the characters in it
+    noted TEXT,                         -- JSON: character id -> the last line they have kept a note of
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS group_lines (
+    id INTEGER PRIMARY KEY,
+    group_id INTEGER NOT NULL,
+    who TEXT NOT NULL,                  -- user | self (one of the characters) | note (a notice from PACh)
+    speaker_id INTEGER,                 -- the character, when it is one of theirs
+    name TEXT NOT NULL DEFAULT '',      -- their name as it was, so the line reads the same once they are gone
+    text TEXT NOT NULL,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS group_lines_group ON group_lines(group_id, id);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,               -- a group of settings changed on the dashboard, e.g. "pictures"
     value TEXT NOT NULL                 -- JSON: only what differs from what PACh was started with
@@ -368,6 +386,16 @@ class RecordStore:
                         self._db.execute(f"DELETE FROM {table} WHERE character_id=?", (cid,))
                 # A later character can be given the same number; they must not inherit these.
                 self._db.execute("DELETE FROM meetings WHERE other_id=?", (cid,))
+                # They leave every group conversation they were in; one left with a single character is over.
+                for row in self._db.execute("SELECT id, members FROM group_chats").fetchall():
+                    members = json.loads(row["members"])
+                    if cid in members:
+                        left = [m for m in members if m != cid]
+                        if len(left) < 2:
+                            self._db.execute("DELETE FROM group_lines WHERE group_id=?", (row["id"],))
+                            self._db.execute("DELETE FROM group_chats WHERE id=?", (row["id"],))
+                        else:
+                            self._db.execute("UPDATE group_chats SET members=? WHERE id=?", (json.dumps(left), row["id"]))
                 for row in self._db.execute("SELECT id, meta FROM events WHERE type='peer'").fetchall():
                     if (json.loads(row["meta"]) if row["meta"] else {}).get("with") == cid:
                         self._db.execute("DELETE FROM events WHERE id=?", (row["id"],))
@@ -393,6 +421,54 @@ class RecordStore:
     def between(self, cid: int, other: int, limit: int = 6) -> list[dict]:
         """What this character and another have said to each other, as she has it; the latest few."""
         return [e for e in self.events_of_types(cid, ("peer",), 300) if e["meta"].get("with") == other][-limit:]
+
+    # -- group conversations: the user and several characters of one world ----
+    @staticmethod
+    def _group(row: dict | None) -> dict | None:
+        if row:
+            row["members"] = json.loads(row["members"])
+            row["noted"] = {int(k): v for k, v in json.loads(row["noted"] or "{}").items()}
+        return row
+
+    def add_group(self, name: str, members: list[int], place: str = "") -> int:
+        return self._exec("INSERT INTO group_chats(name, place, members, created_at) VALUES (?,?,?,?)",
+                          (name, place, json.dumps(members), self._now()))
+
+    def group(self, gid: int) -> dict | None:
+        return self._group(self._one("SELECT * FROM group_chats WHERE id=?", (gid,)))
+
+    def groups(self) -> list[dict]:
+        return [self._group(r) for r in self._all("SELECT * FROM group_chats ORDER BY id")]
+
+    def set_group_noted(self, gid: int, cid: int, line_id: int) -> None:
+        with self._lock:      # read and written in one go: two characters may note the same group at once
+            row = self._db.execute("SELECT noted FROM group_chats WHERE id=?", (gid,)).fetchone()
+            if row:
+                noted = json.loads(row["noted"] or "{}")
+                noted[str(cid)] = line_id
+                self._db.execute("UPDATE group_chats SET noted=? WHERE id=?", (json.dumps(noted), gid))
+                self._db.commit()
+
+    def drop_group(self, gid: int) -> None:
+        self._exec("DELETE FROM group_lines WHERE group_id=?", (gid,))
+        self._exec("DELETE FROM group_chats WHERE id=?", (gid,))
+
+    def add_group_line(self, gid: int, who: str, text: str, speaker: int | None = None, name: str = "") -> int:
+        return self._exec("INSERT INTO group_lines(group_id, who, speaker_id, name, text, ts) VALUES (?,?,?,?,?,?)",
+                          (gid, who, speaker, name, text, self._now()))
+
+    def group_lines(self, gid: int, limit: int = 400) -> list[dict]:
+        return self._all("SELECT * FROM (SELECT * FROM group_lines WHERE group_id=? ORDER BY id DESC LIMIT ?) ORDER BY id",
+                         (gid, limit))
+
+    def group_line(self, gid: int, line_id: int) -> dict | None:
+        return self._one("SELECT * FROM group_lines WHERE group_id=? AND id=?", (gid, line_id))
+
+    def group_line_count(self, gid: int) -> int:
+        return self._one("SELECT COUNT(*) AS n FROM group_lines WHERE group_id=?", (gid,))["n"]
+
+    def update_group_line(self, line_id: int, text: str) -> None:
+        self._exec("UPDATE group_lines SET text=? WHERE id=?", (text, line_id))
 
     # -- meeting in person -------------------------------------------------
     def add_meeting(self, cid: int, other: int, place: str) -> int:

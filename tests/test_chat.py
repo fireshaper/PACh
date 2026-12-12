@@ -2930,3 +2930,156 @@ class BackupTests(Base):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class GroupTests(Base):
+    """The user and several characters of one world, in one conversation."""
+
+    def setUp(self):
+        super().setUp()
+        from pach.group import Groups
+        person = lambda name, about, world: self.store.create_character(
+            name, {"name": name, "description": about, "world": world, "secret": f"{name}-private"},
+            CharacterConfig(user_name="Rory"))
+        self.ada = person("Ada", "Ada keeps the light on Skerry.", "The Arlow coast")
+        self.bo = person("Bo", "Bo mends clocks in Arlow harbour.", "the arlow  coast")
+        self.eve = person("Eve", "Eve flies cargo between stations.", "The Belt")
+        self.groups = Groups(self.store, self.engine)
+
+    def lines(self, view):
+        return [(l["name"] or l["who"], l["text"]) for l in view["lines"]]
+
+    def test_only_characters_of_one_world_make_a_group(self):
+        self.assertEqual([[m["name"] for m in w["members"]] for w in self.groups.worlds()], [["Ada", "Bo"]])
+        for bad in ([self.ada], [self.ada, self.eve], [self.ada, 99], [self.ada, self.ada]):
+            with self.assertRaises(ValueError):
+                self.groups.create(bad)
+        view = self.groups.create([self.ada, self.bo], place=" the harbour  tavern ")
+        self.assertEqual((view["name"], view["place"], [m["name"] for m in view["members"]]),
+                         ("Ada and Bo", "the harbour tavern", ["Ada", "Bo"]))
+        self.assertEqual(self.groups.listing()[0]["last"], None)
+
+    def test_who_is_named_answers_and_otherwise_the_quietest(self):
+        gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]
+        self.script("The lamp is trimmed and the glass is clean.", "Ada: Wound and running.\nBo: I heard it chime.",
+                    "The tide table says noon.", "Nothing to add from the tower.", "Nor from the bench.", purpose="chat")
+        view = self.groups.send(gid, "Bo first, then Ada: how was the day?")
+        # Named out of order of membership: Bo is asked first. Ada's reply is queued first, so the
+        # speakers are told apart by who the request was made for.
+        asked = [c[1].split(".")[0] for c in self.model.calls if c[0] == "chat"]
+        self.assertEqual(asked, ["You are Bo", "You are Ada"])
+        # A line that goes on to speak for someone else is cut there, and her own name is taken off.
+        self.assertEqual(self.lines(view)[1:], [("Bo", "The lamp is trimmed and the glass is clean."),
+                                                ("Ada", "Wound and running.")])
+        # Nobody named: the one who has been quiet longest, which is Bo.
+        view = self.groups.send(gid, "What time is high water?")
+        self.assertEqual(self.lines(view)[-1], ("Bo", "The tide table says noon."))
+        view = self.groups.send(gid, "Anything else, everyone?")
+        self.assertEqual([n for n, _ in self.lines(view)[-2:]], ["Ada", "Bo"])
+        with self.assertRaises(ValueError):
+            self.groups.send(gid, "!remember the tide")
+
+    def test_each_speaks_from_their_own_card_and_hears_the_others_by_name(self):
+        gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]
+        self.script("The lamp is trimmed.", "The mainspring held.", purpose="chat")
+        self.groups.send(gid, "Ada, how is the light?")
+        self.groups.speak(gid, self.bo)
+        _, system, turns = [c for c in self.model.calls if c[0] == "chat"][-1]
+        self.assertIn("You are Bo. You are in a conversation with Ada and Rory, all together at the harbour tavern", system)
+        self.assertIn("Bo mends clocks", system)
+        self.assertIn("What you know of Ada", system)
+        self.assertNotIn("Ada-private", system)
+        said = json.loads(turns)
+        self.assertEqual(said[-1]["role"], "user")
+        self.assertTrue(said[-1]["content"].endswith("Rory: Ada, how is the light?\nAda: The lamp is trimmed."))
+        # Their own earlier line comes back to them as their own turn.
+        self.script("And the escapement is clean.", purpose="chat")
+        self.groups.speak(gid, self.bo)
+        said = json.loads(self.model.calls[-1][2])
+        self.assertEqual([m["role"] for m in said[-2:]], ["assistant", "user"])
+        self.assertEqual(said[-2]["content"], "The mainspring held.")
+
+    def test_a_line_can_be_written_again_or_rewritten_and_an_echo_is_refused(self):
+        gid = self.groups.create([self.ada, self.bo])["id"]
+        self.script("The lamp is trimmed and burning clean tonight.", "The wick was cut fresh at dusk.", purpose="chat")
+        first = self.groups.send(gid, "Ada, how is the light?")
+        again = self.groups.again(gid)
+        self.assertEqual(len(again["lines"]), len(first["lines"]))
+        self.assertEqual(self.lines(again)[-1], ("Ada", "The wick was cut fresh at dusk."))
+        view = self.groups.reword(gid, again["lines"][-1]["id"], " The wick is new. ")
+        self.assertEqual(self.lines(view)[-1], ("Ada", "The wick is new."))
+        with self.assertRaises(ValueError):
+            self.groups.reword(gid, view["lines"][0]["id"], "Mine cannot be rewritten here.")
+        # A model that only hands back what was said gets two more tries, and then no line is kept.
+        self.script(*["Ada, how is the light?"] * 3, purpose="chat")
+        view = self.groups.speak(gid, self.bo)
+        self.assertIn("Bo:", view["failed"])
+        self.assertEqual(len(view["lines"]), 2)
+        self.assertFalse(view["writing"])
+
+    def test_once_it_is_quiet_each_keeps_their_own_note_of_it(self):
+        gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]
+        self.script("I have kept the Skerry light for nine winters now and never missed a night.", "Good.", purpose="chat")
+        self.groups.send(gid, "Ada and Bo, tell me something.")
+        self.script("I sat with Bo and Rory at the tavern and told them about my nine winters.", purpose="groupnote")
+        self.clock.advance(timedelta(minutes=11))
+        self.sched.run_due()
+        notes = {c: [e for e in self.store.events_of_types(c, ("life",), 5) if e["meta"].get("group") == gid]
+                 for c in (self.ada, self.bo)}
+        self.assertEqual(notes[self.ada][0]["text"], "I sat with Bo and Rory at the tavern and told them about my nine winters.")
+        self.assertEqual(notes[self.bo][0]["text"], "I spent a while talking with Ada and Rory, all together at the harbour tavern.")
+        self.assertIn("nine winters", " ".join(t["text"] for t in self.store.told(self.ada)))
+        # Nothing new said: no second note.
+        self.clock.advance(timedelta(minutes=30))
+        self.sched.run_due()
+        self.assertEqual(len([e for e in self.store.events_of_types(self.ada, ("life",), 9) if e["meta"].get("group")]), 1)
+        # Rory was there, so in a later one-to-one it is not offered as news they have not heard.
+        self.clock.advance(timedelta(hours=2))
+        self.script("Evening.", purpose="chat")
+        self.engine.chat(self.ada, "Hello again")
+        system = [c for c in self.model.calls if c[0] == "chat"][-1][1]
+        self.assertIn("nine winters", system)
+        self.assertNotIn("has not heard any of this yet", system)
+
+    def test_a_paused_one_stays_silent_and_one_removed_leaves_the_group(self):
+        gid = self.groups.create([self.ada, self.bo])["id"]
+        self.engine.set_paused(self.bo, True)
+        self.script("Only me, then.", purpose="chat")
+        view = self.groups.send(gid, "Everyone, a word?")
+        self.assertEqual(self.lines(view)[1:], [("Ada", "Only me, then.")])
+        with self.assertRaises(ValueError):
+            self.groups.speak(gid, self.bo)
+        self.store.delete_character(self.bo)
+        self.assertEqual(self.store.groups(), [])       # one character alone is not a group
+
+    def test_the_page_reaches_it_over_http(self):
+        server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def call(path, body=None):
+            req = urllib.request.Request(url + path, None if body is None else json.dumps(body).encode(),
+                                         {"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return json.load(resp)
+        try:
+            self.assertEqual([w["world"] for w in call("/api/state")["worlds"]], ["The Arlow coast"])
+            gid = call("/api/groups", {"members": [self.ada, self.bo], "name": "The harbour lot"})["id"]
+            self.script("Here.", "Still here.", purpose="chat")
+            said = call(f"/api/groups/{gid}", {"text": "Ada?"})
+            self.assertEqual(self.lines(said), [("user", "Ada?"), ("Ada", "Here.")])
+            said = call(f"/api/groups/{gid}/speak", {"character": self.bo})
+            self.assertEqual(self.lines(said)[-1], ("Bo", "Still here."))
+            self.assertEqual(call(f"/api/groups/{gid}?rev={said['rev']}"), {"rev": said["rev"], "writing": None, "same": True})
+            self.assertEqual(call("/api/state")["groups"][0]["last"]["text"], "Still here.")
+            for path, body in ((f"/api/groups/{gid}/speak", {"character": self.eve}), ("/api/groups", {"members": [self.ada, self.eve]}),
+                               ("/api/groups/999", {"text": "Anyone?"})):
+                with self.assertRaises(urllib.error.HTTPError) as refused:
+                    call(path, body)
+                self.assertIn(refused.exception.code, (400, 404))
+                refused.exception.close()
+            self.assertEqual(call(f"/api/groups/{gid}/remove", {}), {"removed": gid})
+            self.assertEqual(call("/api/state")["groups"], [])
+        finally:
+            server.shutdown()
+            server.server_close()
