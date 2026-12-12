@@ -244,7 +244,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
     # The chat page's conversations.
     say = lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True)
     talk = talk or (Talk(store, engine, say) if engine else None)
-    groups = Groups(store, engine, say) if engine else None     # conversations with several characters at once
+    groups = Groups(store, engine, say, background=True) if engine else None     # conversations with several characters at once
     # The picture settings PACh was started with: what the Settings page falls back to.
     pictures_started = pictures_started or from_start()
     # And how the characters were behaving. The name new characters call the user is among it.

@@ -2,6 +2,7 @@ import base64
 import json
 import struct
 import threading
+import time
 import urllib.error
 import urllib.request
 from datetime import timedelta
@@ -3065,12 +3066,27 @@ class GroupTests(Base):
         try:
             self.assertEqual([w["world"] for w in call("/api/state")["worlds"]], ["The Arlow coast"])
             gid = call("/api/groups", {"members": [self.ada, self.bo], "name": "The harbour lot"})["id"]
+
+            def settled():
+                # The request does not wait for the lines: they are written behind it, and the page asks.
+                for _ in range(200):
+                    view = call(f"/api/groups/{gid}")
+                    if not view["writing"]:
+                        return view
+                    time.sleep(0.02)
+                self.fail("the line never came")
             self.script("Here.", "Still here.", purpose="chat")
-            said = call(f"/api/groups/{gid}", {"text": "Ada?"})
-            self.assertEqual(self.lines(said), [("user", "Ada?"), ("Ada", "Here.")])
-            said = call(f"/api/groups/{gid}/speak", {"character": self.bo})
+            call(f"/api/groups/{gid}", {"text": "Ada?"})
+            self.assertEqual(self.lines(settled()), [("user", "Ada?"), ("Ada", "Here.")])
+            call(f"/api/groups/{gid}/speak", {"character": self.bo})
+            said = settled()
             self.assertEqual(self.lines(said)[-1], ("Bo", "Still here."))
-            self.assertEqual(call(f"/api/groups/{gid}?rev={said['rev']}"), {"rev": said["rev"], "writing": None, "same": True})
+            # A line that never comes is on the page for whoever asks, not only in the answer to the request.
+            self.script(*["Still here."] * 3, purpose="chat")
+            call(f"/api/groups/{gid}/speak", {"character": self.ada})
+            said = settled()
+            self.assertIn("Ada:", said["failed"])
+            self.assertEqual(call(f"/api/groups/{gid}?rev={said['rev']}"), {"rev": said["rev"], "writing": None, "same": True, "failed": said["failed"]})
             self.assertEqual(call("/api/state")["groups"][0]["last"]["text"], "Still here.")
             for path, body in ((f"/api/groups/{gid}/speak", {"character": self.eve}), ("/api/groups", {"members": [self.ada, self.eve]}),
                                ("/api/groups/999", {"text": "Anyone?"})):

@@ -186,6 +186,12 @@ h2 .mark + .mark { margin-left: 12px; }
 .line.note .pic a, .line.note .pic img { margin-left: auto; margin-right: auto; }
 .line .by { display: block; font: 600 11px var(--sans); letter-spacing: .06em; text-transform: uppercase;
   color: hsl(var(--hue, 200) 50% 55%); margin: 0 0 3px 2px; }
+.line.toned .said.hers { background: hsl(var(--hue) 45% 92%); }
+.line.toned .by { color: hsl(var(--hue) 45% 36%); }
+@media (prefers-color-scheme: dark) {
+  .line.toned .said.hers { background: hsl(var(--hue) 30% 21%); }
+  .line.toned .by { color: hsl(var(--hue) 55% 70%); }
+}
 .pick { display: inline-flex; gap: 6px; align-items: center; margin-right: 16px; }
 .pick input { width: 18px; height: 18px; accent-color: var(--accent); }
 .ends { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 24px; }
@@ -1315,10 +1321,17 @@ let band = null;         // the group on screen: { id, lines, rev, writing, can,
 let groupNote = null;    // why the last new group was not made
 const groupOf = () => (state.groups || []).find((g) => GROUP + g.id === sel);
 
+/* A colour for each of them, by their place in the group: colours made from names can fall side by side. */
+const TONES = [205, 22, 140, 285, 52, 330];
+function tone(id, name) {
+  const at = (band.members || []).findIndex((m) => m.id === id);
+  return at < 0 ? hue(name) : TONES[at % TONES.length];
+}
+
 function takeBand(answer) {
   band.rev = answer.rev;
   band.writing = answer.writing;
-  if (answer.failed) band.failed = answer.failed;
+  band.failed = answer.failed || null;
   if (answer.same) return;
   band.lines = answer.lines; band.can = answer.can; band.earlier = answer.earlier; band.members = answer.members;
 }
@@ -1367,7 +1380,7 @@ function bandSay() {
   const text = band.box.value.trim();
   if (!text || band.writing || band.posting) return;
   band.box.value = ''; drafts[GROUP + band.id] = ''; bandGrow();
-  band.failed = null; band.note = null;
+  band.note = null;
   band.lines.push({ id: Infinity, who: 'user', text, ts: new Date().toISOString(), wait: true });
   band.writing = true;
   drawBandLines(true);
@@ -1376,7 +1389,7 @@ function bandSay() {
 
 function bandAsk(path, body) {
   if (band.writing || band.posting) return;
-  band.failed = null; band.note = null; band.writing = body ? body.character : true;
+  band.note = null; band.writing = body ? body.character : true;
   drawBandLines(true);
   bandPost(path, body);
 }
@@ -1431,7 +1444,7 @@ function drawBandLines(toEnd) {
     if (l.who === 'note') { out.push(el('div', { class: 'line note' }, l.text)); continue; }
     const theirs = l.who === 'self';
     if (theirs && band.reword && band.reword.id === l.id) { out.push(bandRewordBox(l)); continue; }
-    out.push(el('div', { class: `line ${theirs ? 'hers' : 'yours'}${l.wait ? ' wait' : ''}`, style: theirs ? `--hue:${hue(l.name)}` : '' },
+    out.push(el('div', { class: `line ${theirs ? 'hers toned' : 'yours'}${l.wait ? ' wait' : ''}`, style: theirs ? `--hue:${tone(l.speaker, l.name)}` : '' },
       theirs ? el('b', { class: 'by' }, l.name) : null,
       el('div', { class: `said ${theirs ? 'hers' : 'yours'}` }, rich(l.text)),
       el('small', { title: new Date(l.ts).toLocaleString() }, clock(l.ts),
@@ -1442,7 +1455,7 @@ function drawBandLines(toEnd) {
   if (!band.lines.length && band.rev) out.push(el('p', { class: 'none' }, 'Nothing said here yet. Write to everyone below, or say who you are speaking to.'));
   if (band.writing) {
     const who = (band.members || []).find((m) => m.id === band.writing);
-    out.push(el('div', { class: 'line hers', style: who ? `--hue:${hue(who.name)}` : '' },
+    out.push(el('div', { class: `line hers${who ? ' toned' : ''}`, style: who ? `--hue:${tone(who.id, who.name)}` : '' },
       who ? el('b', { class: 'by' }, who.name) : null,
       el('div', { class: 'said hers writing' }, who ? `${who.name} is writing…` : 'Someone is writing…')));
   }
@@ -1634,6 +1647,9 @@ const chatOpen = () => state && tab === 'chat' && sel !== '+' && current();
 setInterval(() => { if (document.visibilityState === 'visible' && chatOpen()) loadTalk(current()); }, TALK_MS);
 const bandOpen = () => state && band && sel === GROUP + band.id && document.getElementById('band');
 setInterval(() => { if (document.visibilityState === 'visible' && bandOpen()) loadBand(); }, 2000);
+document.addEventListener('visibilitychange', () => {      // back from another app: ask for everything again
+  if (document.visibilityState === 'visible' && bandOpen()) { band.rev = null; loadBand(); }
+});
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && chatOpen() && talk) { talk.rev = null; loadTalk(current()); }
 });

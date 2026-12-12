@@ -20,8 +20,13 @@ _ALL = re.compile(r"(?i)\b(every(one|body)|all of you|both of you|you (two|both|
 
 
 class Groups:
-    def __init__(self, store: RecordStore, engine: TickEngine, log=None):
+    def __init__(self, store: RecordStore, engine: TickEngine, log=None, background: bool = False):
         self.store, self.engine = store, engine
+        # On the server the lines are written on a thread of their own, and the page follows along by
+        # asking. A request that waited for all of them would lose every speaker after the first
+        # whenever the browser let go of it: a phone switching apps, a proxy's timeout.
+        self.background = background
+        self._failed: dict[int, str] = {}      # group -> why the last line asked for never came
         self.log = log or (lambda line: None)
         self._lock = threading.Lock()
         self._writing: dict[int, int] = {}     # group -> the character writing now
@@ -64,9 +69,10 @@ class Groups:
         writing = self._writing.get(gid)
         now = f"{self._born}.{self._changes}.{lines[-1]['id'] if lines else 0}"
         out: dict = {"rev": now, "writing": writing}
+        failed = failed or self._failed.get(gid)
         if failed:
             out["failed"] = failed
-        if rev == now and not failed:
+        if rev == now:
             return {**out, "same": True}
         spoken = [l for l in lines if l["who"] != "note"]
         out.update(id=gid, name=group["name"], place=group["place"], members=self._people(group),
@@ -135,13 +141,28 @@ class Groups:
         return [cid for _, cid in sorted(named)] or [people[0]["id"]]
 
     # -- writing ---------------------------------------------------------
-    def _run(self, gid: int, speakers: list[int], replace: dict | None = None) -> dict:
-        """Have these characters speak, one after another. `replace` is a line being written again."""
+    def _begin(self, gid: int) -> None:
+        """One thing at a time in each group. Taken before anything is changed."""
         with self._lock:
             if gid in self._writing:
                 raise Busy()
-            self._writing[gid] = speakers[0] if speakers else 0
+            self._writing[gid] = 0
+            self._failed.pop(gid, None)
             self._changes += 1
+
+    def _run(self, gid: int, speakers: list[int], replace: dict | None = None) -> dict:
+        """Have these characters speak, one after another, after `_begin`. `replace` is a line being
+        written again. On the server this returns at once and the lines arrive as they are written."""
+        with self._lock:
+            self._writing[gid] = speakers[0]
+            self._changes += 1
+        if self.background:
+            threading.Thread(target=self._speak, args=(gid, speakers, replace), daemon=True).start()
+        else:
+            self._speak(gid, speakers, replace)
+        return self.view(gid)
+
+    def _speak(self, gid: int, speakers: list[int], replace: dict | None) -> None:
         failed = None
         try:
             names = {c["id"]: c["name"] for c in self.store.list_characters()}
@@ -165,11 +186,15 @@ class Groups:
                     self.store.add_group_line(gid, "self", result.reply, cid, name)
                     self.log(f"group      {name}: {result.reply[:90]!r}  ({result.tokens} tok)")
             self.engine.group_heard(gid)
+        except Exception as e:      # nothing on a thread of its own may fail unseen
+            failed = f"{type(e).__name__}: {e}"
+            self.log(f"group      FAILED: {failed}")
         finally:
             with self._lock:
                 self._writing.pop(gid, None)
+                if failed:
+                    self._failed[gid] = failed
                 self._changes += 1
-        return self.view(gid, failed=failed)
 
     def send(self, gid: int, text: str) -> dict:
         """The user says something to the group."""
@@ -181,14 +206,14 @@ class Groups:
             raise ValueError(f"that is over {MAX_TEXT:,} characters")
         if re.match(r"\s*![a-z]", text, re.I):
             raise ValueError("commands such as !remember are for a conversation with one character")
-        with self._lock:
-            if gid in self._writing:
-                raise Busy()
+        self._begin(gid)
         self.store.add_group_line(gid, "user", text)
         speakers = self._addressed(gid, group, text)
         if not speakers:
             self.store.add_group_line(gid, "note", "Everyone in this group is paused, so nobody answers.")
-            self._touch()
+            with self._lock:
+                self._writing.pop(gid, None)
+                self._changes += 1
             return self.view(gid)
         return self._run(gid, speakers)
 
@@ -199,6 +224,7 @@ class Groups:
             raise ValueError("they are not in this group")
         if cid not in [p["id"] for p in self._awake(group)]:
             raise ValueError("they are paused; resume them first")
+        self._begin(gid)
         return self._run(gid, [cid])
 
     def again(self, gid: int) -> dict:
@@ -207,6 +233,7 @@ class Groups:
         spoken = [l for l in self.store.group_lines(gid) if l["who"] != "note"]
         if not spoken or spoken[-1]["who"] != "self" or spoken[-1]["speaker_id"] not in group["members"]:
             raise ValueError("only the last line, if one of them said it, can be written again")
+        self._begin(gid)
         return self._run(gid, [spoken[-1]["speaker_id"]], replace=spoken[-1])
 
     def reword(self, gid: int, line_id: int, text: str) -> dict:
