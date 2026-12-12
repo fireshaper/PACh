@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · PACh</title>
+<style>
+:root {
+  --bg: #f4f1ea; --panel: #fffdf8; --line: #e2dccf; --ink: #26231d; --soft: #6f695d; --faint: #a39c8e;
+  --accent: hsl(220 45% 38%); --bad: #b34a3c;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #16171a; --panel: #1f2125; --line: #32353b; --ink: #e8e5de; --soft: #a19c92; --faint: #6f6b64;
+    --accent: hsl(220 55% 68%); --bad: #e07b6c; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); display: grid; place-items: center; padding: 20px; }
+form { width: 100%; max-width: 360px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 26px 26px 22px; }
+.brand { font: 600 13px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--soft); }
+h1 { font: 600 28px/1.1 var(--serif); margin: 6px 0 4px; }
+p { color: var(--soft); font-size: 13px; margin: 0 0 18px; }
+label { display: block; font: 600 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--soft); margin-bottom: 5px; }
+input { display: block; width: 100%; font: inherit; font-size: 16px; color: inherit; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px 12px; outline: none; }
+input:focus { border-color: var(--accent); }
+button { margin-top: 16px; width: 100%; font: inherit; font-weight: 600; color: var(--bg); background: var(--accent); border: 0;
+  border-radius: 999px; padding: 10px 16px; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+#note { min-height: 20px; margin: 12px 0 0; color: var(--bad); }
+.hidden { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+</style>
+</head>
+<body>
+<form id="login">
+  <div class="brand">PACh</div>
+  <h1>Sign in</h1>
+  <p>This PACh is kept behind a password.</p>
+  <!-- For password managers, which want a name to file the password under. PACh does not use it. -->
+  <input class="hidden" type="text" name="username" autocomplete="username" value="PACh" tabindex="-1" aria-hidden="true">
+  <label for="word">Password</label>
+  <input id="word" type="password" name="password" autocomplete="current-password" required autofocus>
+  <button id="go" type="submit">Sign in</button>
+  <p id="note" role="alert"></p>
+</form>
+<script>
+'use strict';
+const form = document.getElementById('login'), word = document.getElementById('word');
+const go = document.getElementById('go'), note = document.getElementById('note');
+form.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  go.disabled = true; note.textContent = '';
+  try {
+    const response = await fetch('api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: word.value }) });
+    if (response.ok) return location.reload();      // the same address, now with the page that was asked for
+    note.textContent = response.status === 401 ? 'That is not the password.' : 'PACh could not sign you in. Try again.';
+  } catch { note.textContent = 'PACh did not answer. Try again.'; }
+  go.disabled = false; word.select();
+});
+</script>
+</body>
+</html>

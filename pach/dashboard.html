@@ -225,6 +225,12 @@ h2 .mark + .mark { margin-left: 12px; }
 .item .txt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .widget .none { margin: 0; text-align: left; font-size: 13px; }
 h2.band { margin-top: 30px; }
+#setup { max-width: 520px; }
+#setup .field { margin: 18px 0 0; }
+#setup .field label { display: block; font: 600 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--soft); margin-bottom: 5px; }
+#setup .field .find { display: block; width: 100%; border-radius: 10px; padding: 9px 12px; font-size: 16px; }
+#setup .field .hint { display: block; margin-top: 5px; }
+#setup .tools { margin-top: 22px; }
 .fresh { display: inline-block; font: 600 11px var(--sans); letter-spacing: .04em; color: var(--bg); background: var(--warn);
   border-radius: 999px; padding: 1px 8px; margin-left: 8px; vertical-align: middle; white-space: nowrap; }
 .item.new .nm::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--warn);
@@ -688,6 +694,9 @@ function drawSettings() {
   }
   main.replaceChildren(el('div', { id: 'settings' }, head,
     ...Object.keys(SETTING_GROUPS).flatMap(settingsGroup).filter(Boolean),
+    state.locked ? el('h2', {}, 'Signed in') : null,
+    state.locked ? el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: signOut }, 'Sign out of this browser')) : null,
+    state.locked ? el('p', { class: 'hint' }, 'A sign-in lasts a month on each browser. SillyTavern is not signed out: it sends the password itself, as its Custom API Key.') : null,
     el('h2', {}, 'Backup'),
     el('div', { class: 'tools' }, el('a', { class: 'chip on', href: 'api/backup', download: '' }, 'Download a backup')),
     el('p', { class: 'hint' }, 'One zip file with everything PACh keeps: the whole record (conversations, notes, memories, these settings), the pictures characters have sent, the files they keep, and each character\'s card as a JSON file. PACh goes on running while it is made. A README inside says how to put it back. The password and the API key are not in it, but your conversations are: keep it somewhere private.'),
@@ -1900,8 +1909,57 @@ function drawMain() {
   }
 }
 
+let setupNote = null;      // what the first-run page has to say about the last try
+
+async function setUp(skip) {
+  const val = (id) => document.getElementById(id).value;
+  const name = val('su-name').trim(), word = val('su-word');
+  const say = (text) => { setupNote = text; const n = document.getElementById('su-note'); n.textContent = text; n.className = 'hint bad'; };
+  if (!name) return say('A name, please: it is what the characters will call you.');
+  if (!skip) {
+    if (word.length < 8) return say('A password of at least 8 characters, please.');
+    if (word !== val('su-again')) return say('The two passwords are not the same.');
+  } else if (!confirm('Use PACh with no password?\n\nAnyone who can reach this address will be able to read and change everything. A password can only be added later by the person who runs the server.')) return;
+  try {
+    const response = await fetch('api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(skip ? { name, skip: true } : { name, password: word }) });
+    if (!response.ok) return say((await response.json()).error.message);
+  } catch { return say('PACh did not answer. Nothing was saved.'); }
+  location.hash = '';
+  location.reload();      // signed in already, by the answer to that
+}
+
+async function signOut() {
+  try { await fetch('api/logout', { method: 'POST' }); } catch { /* the reload shows what is so */ }
+  location.reload();
+}
+
+/** Nobody has claimed this PACh yet: a name and a password, before anything else. */
+function drawSetup() {
+  if (document.getElementById('setup')) return;      // drawn once: nothing is rebuilt under the boxes being filled in
+  document.title = 'Welcome · PACh';
+  document.getElementById('side').replaceChildren(el('div', { class: 'brand' }, 'PACh'));
+  const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting');
+  const box = (id, label, hint, props) => el('div', { class: 'field' }, el('label', { for: id }, label),
+    el('input', { id, class: 'find', ...props }), hint ? el('small', { class: 'hint' }, hint) : null);
+  main.replaceChildren(el('form', { id: 'setup', onsubmit: (ev) => { ev.preventDefault(); setUp(false); } },
+    el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'Welcome to PACh'),
+      el('div', { class: 'sub' }, 'This PACh is new and belongs to nobody yet. Two things, and it is yours.'))),
+    box('su-name', 'Your name', 'What the characters will call you. You can change it later on the Settings page, for characters added after that.',
+      { type: 'text', autocomplete: 'nickname', maxlength: '60', required: '', value: state.user_name && state.user_name !== 'the user' ? state.user_name : '' }),
+    box('su-word', 'A password', 'At least 8 characters. Every page here will ask for it, and SillyTavern sends it as the Custom API Key.',
+      { type: 'password', autocomplete: 'new-password', minlength: '8', maxlength: '200' }),
+    box('su-again', 'The password again', null, { type: 'password', autocomplete: 'new-password', maxlength: '200' }),
+    el('div', { class: 'tools' }, el('button', { class: 'chip on', type: 'submit' }, 'Make it mine'),
+      el('button', { class: 'chip', type: 'button', onclick: () => setUp(true) }, 'Use it without a password')),
+    el('p', { id: 'su-note', class: 'hint' }, setupNote || ''),
+    el('p', { class: 'hint' }, 'You stay signed in on this browser for a month, and other browsers are asked for the password on a sign-in page. It is kept on the server as a scrambled check, not as written, so nobody can read it back, and it is in no backup. If you forget it, the person who runs the server can set a new one.')));
+  document.getElementById('su-name').focus();
+}
+
 function draw() {
   if (!state) return;
+  if (state.setup) return drawSetup();
   if (!state.characters.length && sel !== SETTINGS) sel = '+';       // nobody yet: only the pages that need nobody
   if (sel === null && state.characters.length > 1) sel = EVERYONE;      // several of them: open on what they have all been doing
   if (sel !== EVERYONE) everyOpen = false;
@@ -1931,6 +1989,7 @@ function readHash() {
 async function refresh() {
   try {
     const response = await fetch('api/state', { cache: 'no-store' });
+    if (response.status === 401) return location.reload();      // signed out, or the sign-in ran out: the sign-in page
     if (!response.ok) throw new Error(response.status);
     const body = await response.text();
     failed = false;
@@ -1945,7 +2004,7 @@ async function refresh() {
       return;
     }
   } catch { failed = true; }
-  if (state) drawSide();     // keeps "x min ago" moving
+  if (state && !state.setup) drawSide();     // keeps "x min ago" moving
 }
 
 window.addEventListener('resize', fitHead);

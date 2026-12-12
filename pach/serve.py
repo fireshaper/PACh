@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -51,6 +52,101 @@ LIMIT_BOUNDS = {"daily_tokens_chat": (5_000, 1_000_000_000), "daily_tokens_auto"
                 "daily_message_cap": (0, 50), "daily_picture_cap": (0, 200)}
 EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "looks",
             "picture_tags", "calendar")                        # what the dashboard may rewrite
+
+
+def _scrypt(password: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+
+
+class Account:
+    """Who this PACh belongs to, when no password came with the start: a name and a password chosen
+    on the dashboard the first time it is opened. Kept in a file of its own beside the record, as a
+    salted hash, so it is in no backup and the password itself is written down nowhere."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self._lock = threading.Lock()
+        self._known: set[bytes] = set()     # passwords already checked against the hash, by their digest
+        try:
+            self.held = json.loads(self.path.read_text("utf-8"))
+        except (OSError, ValueError):
+            self.held = None
+
+    @property
+    def made(self) -> bool:
+        return isinstance(self.held, dict)
+
+    @property
+    def locked(self) -> bool:
+        return self.made and bool(self.held.get("hash"))
+
+    def make(self, name: str, password: str | None) -> None:
+        held = {"name": name}
+        if password:
+            salt = os.urandom(16)
+            held.update(salt=salt.hex(), hash=_scrypt(password, salt).hex())
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(held), "utf-8")
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
+            self.held, self._known = held, set()
+
+    def opens(self, given: str) -> bool:
+        """Whether this is the password. The slow check is made once for each thing tried; after
+        that a right one is known by its digest, so a page's every request does not pay for it."""
+        if not self.locked or not given:
+            return False
+        digest = hashlib.sha256(bytes.fromhex(self.held["salt"]) + given.encode()).digest()
+        if digest in self._known:
+            return True
+        with self._lock:
+            right = hmac.compare_digest(_scrypt(given, bytes.fromhex(self.held["salt"])), bytes.fromhex(self.held["hash"]))
+            if right:
+                self._known.add(digest)
+        return right
+
+
+class Sessions:
+    """Who is signed in on the dashboard. A browser that gave the password is handed a cookie good
+    for a month: when it runs out, a random part, and a seal over both made with a key only this
+    PACh holds and with the password as it stands, so changing the password signs everyone out."""
+
+    NAME, DAYS = "pach_session", 30
+
+    def __init__(self, path: str | Path | None = None):
+        self.key = os.urandom(32)       # with nowhere to keep it, sign-ins last until the restart
+        if path:
+            path = Path(path)
+            try:
+                self.key = bytes.fromhex(path.read_text("ascii").strip())
+            except (OSError, ValueError):
+                try:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(self.key.hex(), "ascii")
+                    os.chmod(path, 0o600)
+                except OSError:
+                    pass
+
+    def _seal(self, body: str, secret: str) -> str:
+        return hmac.new(self.key + hashlib.sha256(secret.encode()).digest(), body.encode(), hashlib.sha256).hexdigest()
+
+    def issue(self, secret: str) -> str:
+        body = f"{int(time.time()) + self.DAYS * 86400}.{os.urandom(12).hex()}"
+        return f"{body}.{self._seal(body, secret)}"
+
+    def valid(self, token: str, secret: str) -> bool:
+        body, _, seal = token.rpartition(".")
+        until = body.partition(".")[0]
+        return bool(body and until.isdigit() and int(until) > time.time()
+                    and hmac.compare_digest(seal, self._seal(body, secret)))
+
+    def cookie(self, token: str | None) -> str:
+        """The Set-Cookie line that signs a browser in, or out with no token."""
+        return (f"{self.NAME}={token or ''}; Path=/; HttpOnly; SameSite=Strict; "
+                f"Max-Age={self.DAYS * 86400 if token else 0}")
 
 
 def settings_in_force(store: RecordStore, group: str, started: dict, check) -> tuple[dict, list[str]]:
@@ -238,8 +334,17 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 card_folders: list | None = None, uploads: str | Path | None = None,
                 user_name: str = "the user", talk: Talk | None = None, pictures_started: dict | None = None,
                 model_started: dict | None = None, api_key: str | None = None,
-                behaviour_started: dict | None = None):
+                behaviour_started: dict | None = None, account: Account | None = None):
     card_files = {} if card_files is None else card_files      # character id -> their card file
+    # With no password from the start, the dashboard asks whoever opens it first to choose one.
+    sessions = Sessions(account.path.with_name("session.key") if account else None)
+    account = None if password else account
+    locked = lambda: bool(password or (account and account.locked))
+    # What a sign-in is sealed with: the password itself, or the scrambled check of the one chosen here.
+    secret = lambda: password or (account.held["hash"] if account and account.locked else "")
+    right = lambda given: bool(given) and (hmac.compare_digest(given.encode(), password.encode()) if password
+                                           else bool(account and account.opens(given)))
+    setup_due = lambda: bool(account and not account.made)
     # Where card files are looked for, uploaded ones first, so a newer upload stands in for an older file.
     card_folders = ([uploads] if uploads else []) + list(card_folders or [])
     # The chat page's conversations.
@@ -323,10 +428,19 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             except OSError:
                 pass
 
+        def _signed_in(self) -> bool:
+            """Whether this browser carries the cookie a sign-in gave it."""
+            for part in self.headers.get("Cookie", "").split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == Sessions.NAME and value and sessions.valid(value, secret()):
+                    return True
+            return False
+
         def _allowed(self) -> bool:
             """With a password set, every request must carry it: as the API key (SillyTavern sends
-            "Bearer <key>") or as the password of a browser's sign-in box, whatever the user name."""
-            if not password:
+            "Bearer <key>"), as a Basic sign-in (scripts), or as the cookie the sign-in page gave a
+            browser. Without it a page request is shown the sign-in page, and anything else is refused."""
+            if not locked():
                 return True
             kind, _, given = self.headers.get("Authorization", "").partition(" ")
             if kind.lower() == "basic":
@@ -336,7 +450,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     given = ""
             elif kind.lower() != "bearer":
                 given = ""
-            if given and hmac.compare_digest(given.strip().encode(), password.encode()):
+            if right(given.strip()) or (not given and self._signed_in()):
                 return True
             if given:
                 time.sleep(1)                  # a wrong password; make guessing slow
@@ -347,11 +461,17 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1_000_000))
             except (ValueError, OSError):
                 pass
-            body = json.dumps({"error": {"message": "password required", "type": "authentication_error"}}).encode()
+            path = self.path.split("?")[0]
+            if self.command == "GET" and not path.startswith(("/api/", "/v1/")) and path != "/models":
+                body, kind = Path(__file__).with_name("login.html").read_bytes(), "text/html; charset=utf-8"
+            else:
+                body = json.dumps({"error": {"message": "password required", "type": "authentication_error"}}).encode()
+                kind = "application/json"
+            # No WWW-Authenticate: that would have the browser put up its own box over the page.
             self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="PACh", charset="UTF-8"')
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             try:
                 self.end_headers()
@@ -359,6 +479,33 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             except (BrokenPipeError, ConnectionResetError):
                 pass
             return False
+
+        def _sign(self, token: str | None, answer: dict) -> None:
+            """Answer with the cookie that signs this browser in, or out."""
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Set-Cookie", sessions.cookie(token))
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def _login(self) -> None:
+            """The sign-in page's button: the password, for a cookie that stands in for it."""
+            body = self._object()
+            if body is None:
+                return
+            if not locked():
+                return self._json(200, {"signed_in": True})
+            word = body.get("password")
+            if not isinstance(word, str) or not right(word.strip()):
+                time.sleep(1)                  # make guessing slow
+                return self._error(401, "that is not the password")
+            self._sign(sessions.issue(secret()), {"signed_in": True})
 
         def do_GET(self):
             if not self._allowed():
@@ -391,6 +538,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                                  "worlds": groups.worlds() if groups else [],
                                  # When the Everyone page was last opened, and the latest morning papers.
                                  "looked": (store.setting("looked") or {}).get("at"),
+                                 # Nobody has claimed this PACh yet: the page asks for a name and a password.
+                                 "setup": setup_due(),
+                                 "locked": locked(),      # a password is in force: the page offers to sign out
                                  "papers": store.papers(8),
                                  "cards": [{k: v for k, v in card.items() if k != "path"} for card in waiting]})
             elif path == "/api/settings":
@@ -498,6 +648,31 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             print(f"[{time.strftime('%H:%M')}] dashboard  picture settings saved "
                   f"({'drawn by ' + talk.painter.url if talk.painter else 'no image server'})", flush=True)
             self._json(200, self._settings())
+
+        def _setup(self) -> None:
+            """The first-run page: the name the characters will know the user by, and the password
+            every page and chat request must carry from now on. Once, and only while nothing is set."""
+            body = self._object()
+            if body is None:
+                return
+            if not setup_due():
+                return self._error(409, "this PACh is already set up")
+            name = " ".join(str(body.get("name") or "").split())[:60]
+            word = body.get("password")
+            if not name:
+                return self._error(400, "a name, please: it is what the characters will call you")
+            if body.get("skip") is True:
+                word = None
+            elif not isinstance(word, str) or len(word) < 8 or len(word) > 200 or word != word.strip():
+                return self._error(400, "a password of at least 8 characters, with no space at either end")
+            account.make(name, word)
+            if behaviour_started is not None:
+                keep_settings(store, "behaviour", behaviour_started, check_behaviour, {"user_name": name})
+            print(f"[{time.strftime('%H:%M')}] dashboard  set up for {name}, "
+                  f"{'with a password' if word else 'with no password'}", flush=True)
+            # Whoever just chose the password is signed in with it, and need not type it again.
+            answer = {"name": name, "password": bool(word)}
+            self._sign(sessions.issue(secret()), answer) if word else self._json(200, answer)
 
         def _save_behaviour(self) -> None:
             """The Settings page's Save on how characters behave, or its button back to what PACh was
@@ -921,9 +1096,14 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             self._json(200, {"mark": None if mark == "none" else mark})
 
         def do_POST(self):
+            path = self.path.split("?")[0].rstrip("/")
+            if path == "/api/login":        # the one thing that may be asked without being signed in
+                return self._login()
             if not self._allowed():
                 return
-            path = self.path.split("?")[0].rstrip("/")
+            if path == "/api/logout":
+                self._discard(0)
+                return self._sign(None, {"signed_in": False})
             parts = path.split("/")
             if (len(parts) == 8 and parts[:3] == ["", "api", "characters"] and parts[4] == "events"
                     and parts[6] == "mark"):
@@ -939,6 +1119,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     self.rfile.read(int(sent))
                 store.set_setting("looked", {"at": store._now()})
                 return self._json(200, {"looked": store._now()})
+            if path == "/api/setup":
+                return self._setup()
             if path == "/api/settings/behaviour":
                 return self._save_behaviour()
             if path == "/api/settings/model":
@@ -1212,7 +1394,7 @@ def main() -> None:
     painter = talk.painter
     server = make_server(store, engine, args.host, args.port, card_files, password or None,
                          card_folders, uploads, args.user_name, talk, pictures_started,
-                         model_started, args.api_key, behaviour_started)
+                         model_started, args.api_key, behaviour_started, Account(root / "account.json"))
     names = ", ".join(c["name"] for c in store.list_characters()) or "nobody yet"
     print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")
@@ -1221,8 +1403,8 @@ def main() -> None:
     if password:
         print("A password is required: the dashboard asks for it, and SillyTavern sends it as the API key.")
     elif args.host not in ("127.0.0.1", "localhost", "::1"):
-        print("WARNING: no password is set, so anyone who can reach this machine can read and change everything. "
-              "Start with --password-file FILE, or set PACH_PASSWORD.")
+        print("No password is set. The dashboard asks whoever opens it first to choose a name and a password, so open "
+              "it yourself before anyone else can. To set one from here instead: --password-file FILE, or PACH_PASSWORD.")
 
     def terminate(*_):   # `docker stop` sends SIGTERM; shut down the same way as Ctrl+C
         raise KeyboardInterrupt

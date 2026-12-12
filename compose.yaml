@@ -11,7 +11,8 @@ services:
       # Anyone who can reach this port can read and change everything unless PACH_PASSWORD is set.
       - "${PACH_PORT:-8000}:8000"
     environment:
-      # Every page, button and chat request must carry this. Empty = no password.
+      # Every page, button and chat request must carry this. Empty = the dashboard asks whoever opens it
+      # first to choose a name and a password (kept in account.json in the data folder).
       PACH_PASSWORD: ${PACH_PASSWORD:-}
       # 1 = send a JSON schema with wake-up and reflection requests (KoboldCpp and llama.cpp honour it).
       PACH_JSON_MODE: ${PACH_JSON_MODE:-0}

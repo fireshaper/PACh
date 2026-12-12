@@ -1662,13 +1662,14 @@ class PasswordTests(Base):
                     return resp.status
             except urllib.error.HTTPError as e:
                 with e:
-                    return e.code, e.headers.get("WWW-Authenticate", "")[:5]
+                    return e.code, e.headers.get("Content-Type", "")[:9]
 
         basic = lambda pw: "Basic " + base64.b64encode(f"anyone:{pw}".encode()).decode()
         chat = json.dumps({"model": "Wren", "messages": [{"role": "user", "content": "!memories"}]}).encode()
         try:
             for path in ("/", "/api/state", "/feed", "/memories", "/v1/models"):
-                self.assertEqual(ask(path), (401, "Basic"), path)          # a browser shows its sign-in box
+                # A page is answered with the sign-in page, anything else with an error; no browser box either way.
+                self.assertEqual(ask(path), (401, "applicati" if path.startswith(("/api", "/v1")) else "text/html"), path)
                 self.assertEqual(ask(path, "Bearer tide table 9"), 200, path)
                 self.assertEqual(ask(path, basic("tide table 9")), 200, path)
             self.assertEqual(ask("/api/state", "Bearer tide table 8")[0], 401)
@@ -3190,3 +3191,130 @@ class PaperTests(Base):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class SetupTests(Base):
+    """A PACh started with no password asks whoever opens it first for a name and a password."""
+
+    def serve(self, **more):
+        from pach.serve import Account
+        server = make_server(self.store, self.engine, port=0, account=Account(self.root / "account.json"), **more)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        self.base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def ask(self, path, body=None, auth=None):
+        import base64
+        headers = {"Content-Type": "application/json"}
+        if auth:
+            headers["Authorization"] = auth if auth.startswith("Bearer ") else \
+                "Basic " + base64.b64encode(f"anyone:{auth}".encode()).decode()
+        req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.load(resp)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.load(e)
+
+    def test_the_first_visitor_makes_it_theirs(self):
+        self.serve()
+        self.assertTrue(self.ask("/api/state")[1]["setup"])
+        # What will not do is refused, and it stays open and unclaimed.
+        for bad in ({"name": "", "password": "long enough"}, {"name": "Mara", "password": "short"},
+                    {"name": "Mara"}, {"name": "Mara", "password": " padded word "}):
+            self.assertEqual(self.ask("/api/setup", bad)[0], 400, bad)
+        self.assertFalse((self.root / "account.json").exists())
+        self.assertEqual(self.ask("/api/setup", {"name": "  Mara ", "password": "kelp and tar 4"}),
+                         (200, {"name": "Mara", "password": True}))      # and it signs that browser in: see SignInTests
+        # From now on every request needs it: a sign-in, or SillyTavern's API key.
+        self.assertEqual(self.ask("/api/state")[0], 401)
+        self.assertEqual(self.ask("/api/state", auth="kelp and tar 5")[0], 401)
+        status, state = self.ask("/api/state", auth="kelp and tar 4")
+        self.assertEqual((status, state["setup"], state["user_name"]), (200, False, "Mara"))
+        self.assertEqual(self.ask("/api/state", auth="Bearer kelp and tar 4")[0], 200)
+        # It cannot be claimed twice, and the password is written down nowhere.
+        self.assertEqual(self.ask("/api/setup", {"name": "Odd", "password": "another word"}, auth="kelp and tar 4")[0], 409)
+        kept = (self.root / "account.json").read_text("utf-8")
+        self.assertNotIn("kelp", kept)
+        self.assertNotIn("kelp", json.dumps(self.store.setting("behaviour")))
+        # A restart finds it as it was left.
+        self.serve()
+        self.assertEqual(self.ask("/api/state")[0], 401)
+        self.assertEqual(self.ask("/api/state", auth="kelp and tar 4")[0], 200)
+
+    def test_it_can_be_left_open_and_is_not_asked_again(self):
+        self.serve()
+        self.assertEqual(self.ask("/api/setup", {"name": "Mara", "skip": True}), (200, {"name": "Mara", "password": False}))
+        status, state = self.ask("/api/state")
+        self.assertEqual((status, state["setup"], state["user_name"]), (200, False, "Mara"))
+
+    def test_a_password_from_the_start_needs_no_setting_up(self):
+        self.serve(password="tide table 9")
+        status, state = self.ask("/api/state", auth="tide table 9")
+        self.assertEqual((status, state["setup"]), (200, False))
+        self.assertEqual(self.ask("/api/setup", {"name": "Mara", "password": "kelp and tar 4"}, auth="tide table 9")[0], 409)
+        self.assertFalse((self.root / "account.json").exists())
+
+
+class SignInTests(Base):
+    """The sign-in page: the password once, then a cookie that stands in for it on that browser."""
+
+    def setUp(self):
+        super().setUp()
+        from pach.serve import Account
+        self.server = make_server(self.store, self.engine, port=0, password="tide table 9",
+                                  account=Account(self.root / "account.json"))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (self.server.shutdown(), self.server.server_close()))
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def ask(self, path, body=None, cookie=None):
+        headers = {"Content-Type": "application/json", **({"Cookie": cookie} if cookie else {})}
+        req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.headers.get("Set-Cookie") or "", resp.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.headers.get("WWW-Authenticate"), e.read()
+
+    def test_the_password_once_then_the_cookie(self):
+        # A stranger asking for the page is shown the sign-in page, with nothing for a browser's own box.
+        status, box, page = self.ask("/")
+        self.assertEqual((status, box), (401, None))
+        self.assertIn(b"<h1>Sign in</h1>", page)
+        self.assertEqual(self.ask("/api/login", {"password": "tide table 8"})[0], 401)
+        self.assertEqual(self.ask("/api/login", {})[0], 401)
+        status, cookie, _ = self.ask("/api/login", {"password": "tide table 9"})
+        self.assertEqual(status, 200)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        self.assertNotIn("tide", cookie)
+        mine = cookie.split(";")[0]
+        status, _, page = self.ask("/", cookie=mine)
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"<h1>Sign in</h1>", page)
+        status, _, state = self.ask("/api/state", cookie=mine)
+        self.assertEqual((status, json.loads(state)["locked"]), (200, True))
+        # One made up, or tampered with, opens nothing.
+        self.assertEqual(self.ask("/api/state", cookie="pach_session=9999999999.abcd.abcd")[0], 401)
+        self.assertEqual(self.ask("/api/state", cookie=mine[:-1] + ("0" if mine[-1] != "0" else "1"))[0], 401)
+        # Signing out takes the cookie back off the browser.
+        status, cookie, _ = self.ask("/api/logout", {}, cookie=mine)
+        self.assertEqual(status, 200)
+        self.assertIn("pach_session=;", cookie)
+        self.assertIn("Max-Age=0", cookie)
+
+    def test_a_sign_in_outlasts_a_restart_but_not_a_new_password(self):
+        from pach.serve import Account
+        mine = self.ask("/api/login", {"password": "tide table 9"})[1].split(";")[0]
+        def again(password):
+            server = make_server(self.store, self.engine, port=0, password=password, account=Account(self.root / "account.json"))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+            self.base = f"http://127.0.0.1:{server.server_address[1]}"
+        again("tide table 9")
+        self.assertEqual(self.ask("/api/state", cookie=mine)[0], 200)
+        again("a new password")
+        self.assertEqual(self.ask("/api/state", cookie=mine)[0], 401)
