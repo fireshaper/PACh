@@ -3256,6 +3256,43 @@ class SetupTests(Base):
         self.assertEqual(self.ask("/api/setup", {"name": "Mara", "password": "kelp and tar 4"}, auth="tide table 9")[0], 409)
         self.assertFalse((self.root / "account.json").exists())
 
+    def test_the_password_chosen_here_can_be_changed_here(self):
+        self.serve()
+        self.ask("/api/setup", {"name": "Mara", "password": "kelp and tar 4"})
+        old, new = "kelp and tar 4", "salt and rope 7"
+        self.assertEqual(self.ask("/api/state", auth=old)[1]["password"], "chosen")
+        # Not without the one in force, and not for one that will not do.
+        self.assertEqual(self.ask("/api/password", {"current": "a guess at it", "new": new}, auth=old)[0], 403)
+        self.assertEqual(self.ask("/api/password", {"new": new}, auth=old)[0], 403)
+        self.assertEqual(self.ask("/api/password", {"current": old, "new": "short"}, auth=old)[0], 400)
+        self.assertEqual(self.ask("/api/password", {"current": old, "new": new})[0], 401)      # nor by someone not signed in
+        self.assertEqual(self.ask("/api/state", auth=old)[0], 200)
+        self.assertEqual(self.ask("/api/password", {"current": old, "new": new}, auth=old), (200, {"changed": True}))
+        # The old one opens nothing now, the name is kept, and the new one is written down nowhere.
+        self.assertEqual(self.ask("/api/state", auth=old)[0], 401)
+        status, state = self.ask("/api/state", auth=new)
+        self.assertEqual((status, state["user_name"], state["password"]), (200, "Mara", "chosen"))
+        kept = json.loads((self.root / "account.json").read_text("utf-8"))
+        self.assertEqual(kept["name"], "Mara")
+        self.assertNotIn("salt and rope", json.dumps(kept))
+        self.serve()        # and a restart finds the new one
+        self.assertEqual(self.ask("/api/state", auth=new)[0], 200)
+
+    def test_one_left_open_can_be_given_a_password_later(self):
+        self.serve()
+        self.ask("/api/setup", {"name": "Mara", "skip": True})
+        self.assertEqual(self.ask("/api/state")[1]["password"], "none")
+        self.assertEqual(self.ask("/api/password", {"new": "salt and rope 7"})[0], 200)
+        self.assertEqual(self.ask("/api/state")[0], 401)
+        self.assertEqual(self.ask("/api/state", auth="salt and rope 7")[1]["locked"], True)
+
+    def test_a_password_from_the_start_is_changed_there(self):
+        self.serve(password="tide table 9")
+        self.assertEqual(self.ask("/api/state", auth="tide table 9")[1]["password"], "start")
+        self.assertEqual(self.ask("/api/password", {"current": "tide table 9", "new": "salt and rope 7"},
+                                  auth="tide table 9")[0], 409)
+        self.assertEqual(self.ask("/api/state", auth="tide table 9")[0], 200)
+
 
 class SignInTests(Base):
     """The sign-in page: the password once, then a cookie that stands in for it on that browser."""
@@ -3431,3 +3468,111 @@ class NotifyTests(Base):
         self.assertEqual((answer["ok"], "tk_sample" in json.dumps(answer)), (False, False))
         status, saved = post("/notify", {"topic": "pach-flynn", "paper": False})
         self.assertEqual((status, saved["notify"]["set_here"], saved["notify"]["on"]), (200, ["paper", "topic"], True))
+
+
+class SharedModelTests(Base):
+    """A model server shared with other people answers one request at a time. What characters do in
+    their own time gives way to someone talking, and to a server that is busy with anyone's request."""
+
+    def perf(self, answer):
+        """A stand-in for KoboldCpp's report of how busy it is. `answer` is a dict to send, or None for a 404."""
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from pach.models import OpenAICompatBackend
+        asked = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                body = json.dumps(answer[0]).encode() if answer[0] is not None else b"{}"
+                self.send_response(200 if answer[0] is not None else 404)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), OpenAICompatBackend._deaf.clear()))
+        return OpenAICompatBackend(f"http://127.0.0.1:{server.server_address[1]}/v1", "local"), asked
+
+    def test_the_server_says_when_it_is_busy(self):
+        answer = [{"idle": 1, "queue": 0}]
+        model, asked = self.perf(answer)
+        self.assertFalse(model.busy())
+        self.assertEqual(asked, ["/api/extra/perf"])
+        answer[0] = {"idle": 0, "queue": 0}
+        self.assertTrue(model.busy())
+        answer[0] = {"idle": 1, "queue": 2}
+        self.assertTrue(model.busy())
+
+    def test_a_server_that_does_not_say_counts_as_free_and_is_not_pestered(self):
+        answer = [None]
+        model, asked = self.perf(answer)
+        self.assertFalse(model.busy())
+        self.assertFalse(model.busy())
+        self.assertEqual(len(asked), 1)
+
+    def test_own_time_holds_off_and_then_goes_ahead(self):
+        from pach.models import Patience
+        talking, busy, now, said = [False], [False], [0.0], []
+
+        class Model:
+            def busy(self):
+                return busy[0]
+
+        hold = Patience(lambda: talking[0], lambda: Model(), limit=600, say=said.append, clock=lambda: now[0])
+        self.assertFalse(hold())
+        talking[0] = True
+        self.assertTrue(hold())
+        talking[0], busy[0] = False, True
+        now[0] = 300
+        self.assertTrue(hold())
+        self.assertEqual(len(said), 1)          # said once, not on every pass
+        now[0] = 601
+        self.assertFalse(hold())                # it has waited long enough: one goes ahead
+        self.assertTrue(hold())                 # and the wait starts over
+        busy[0] = False
+        self.assertFalse(hold())
+        # A model that cannot say how busy it is (the demo model, the tests') never holds anything up.
+        self.assertFalse(Patience(lambda: False, lambda: self.model)())
+
+    def test_a_held_wake_up_stays_due(self):
+        from pach.scheduler import Scheduler
+        cid, held = self.make(), [True]
+        sched = Scheduler(self.store, self.engine, self.clock, hold=lambda: held[0])
+        self.assertEqual(sched.run_due(), [])
+        self.assertEqual(self.model.calls, [])
+        held[0] = False
+        self.assertEqual(len(sched.run_due()), 1)
+
+    def test_someone_talking_is_known_for_as_long_as_the_reply_takes(self):
+        cid, seen = self.make(), []
+        chat = self.model.chat
+        self.model.chat = lambda *a, **k: (seen.append(self.engine.talking), chat(*a, **k))[1]
+        self.assertFalse(self.engine.talking)
+        self.engine.chat(cid, "Are you there?")
+        self.assertEqual(seen[:1], [True])
+        self.assertFalse(self.engine.talking)
+        self.engine.chat(cid, "!pending")       # a command asks the model nothing, and holds nothing up
+        self.assertEqual(len(seen), 1)
+
+    def test_own_time_waits_twice_as_long_for_its_answer(self):
+        from unittest import mock
+        from pach.models import ModelError, OpenAICompatBackend, background
+        waits = []
+
+        def refuse(request, timeout=None):
+            waits.append(timeout)
+            raise OSError("nobody home")
+
+        model = OpenAICompatBackend("http://127.0.0.1:9/v1", "local", timeout=40)
+        with mock.patch("pach.models.urllib.request.urlopen", refuse):
+            with self.assertRaises(ModelError):
+                model.chat("You are Wren.", [{"role": "user", "content": "Hello"}])
+            with background(), self.assertRaises(ModelError):
+                model.complete("triage", "You are Wren.", "Anything to do?")
+            with self.assertRaises(ModelError):
+                model.chat("You are Wren.", [{"role": "user", "content": "Hello"}])
+        self.assertEqual(waits, [40, 80, 40])

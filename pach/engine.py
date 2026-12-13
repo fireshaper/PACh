@@ -16,6 +16,7 @@ import shutil
 import re
 import threading
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -501,6 +502,7 @@ class TickEngine:
         self.tools = tools if tools is not None else default_tools()
         self._locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
         self._chat_waiting: dict[int, int] = defaultdict(int)   # chats queued behind a running wake-up
+        self._talking, self._talking_lock = 0, threading.Lock()   # replies to the user being written right now
         # Night. Between these local hours a character nobody is talking to sleeps: wake-ups pass without
         # the model being called. None means they never sleep.
         self.sleep_hours: tuple[int, int] | None = (0, 7)
@@ -575,7 +577,7 @@ class TickEngine:
         # A wake-up can run for minutes on a slow model. Someone talking to her comes first: a running
         # wake-up sees this and stops after its current step.
         self._chat_waiting[character_id] += 1
-        with self._locks[character_id]:
+        with self._answering(), self._locks[character_id]:
             self._chat_waiting[character_id] -= 1
             try:
                 return self._chat(character_id, messages, replace)
@@ -583,13 +585,28 @@ class TickEngine:
                 tick_id = self.store.close_open_tick(character_id, "error", {"error": str(e)})
                 return TickResult(tick_id, "error", error=str(e))
 
+    @property
+    def talking(self) -> bool:
+        """Whether a reply to the user is being written, or waiting to be. Own-time work gives way to it."""
+        return self._talking > 0
+
+    @contextmanager
+    def _answering(self):
+        with self._talking_lock:
+            self._talking += 1
+        try:
+            yield
+        finally:
+            with self._talking_lock:
+                self._talking -= 1
+
     # -- group conversations ------------------------------------------------
     def group_say(self, cid: int, gid: int, skip: int | None = None) -> TickResult:
         """This character's next line in a group conversation: the user and several characters of one
         world, all together. They speak from their own card and memory, as in any other conversation.
         `skip` is a line of theirs being written again, left out of what they are shown."""
         self._chat_waiting[cid] += 1
-        with self._locks[cid]:
+        with self._answering(), self._locks[cid]:
             self._chat_waiting[cid] -= 1
             try:
                 return self._group_say(cid, gid, skip)

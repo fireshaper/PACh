@@ -698,6 +698,41 @@ function settingsGroup(g) {
       p.note ? el('span', { class: p.bad ? 'hint bad' : 'hint' }, p.note) : null)];
 }
 
+const pw = { current: '', next: '', again: '', note: '', bad: false };      // the password boxes, kept across redraws
+
+async function changePassword() {
+  const say = (note, bad) => { Object.assign(pw, { note, bad }); drawSettings(); };
+  if (pw.next.length < 8) return say('A password of at least 8 characters, please.', true);
+  if (pw.next !== pw.again) return say('The two new passwords are not the same.', true);
+  try {
+    const response = await fetch('api/password', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current: pw.current, new: pw.next }) });
+    if (!response.ok) return say(`${(await response.json()).error.message}.`.replace(/^./, (a) => a.toUpperCase()), true);
+  } catch { return say('PACh did not answer. Nothing was changed.', true); }
+  Object.assign(pw, { current: '', next: '', again: '' });
+  state.password = 'chosen'; state.locked = true;
+  say('The password is changed. This browser stays signed in; any other is asked for the new one. Put it in SillyTavern too, as the Custom API Key, or its chats will be refused.', false);
+}
+
+/** The Settings page's part for the password: changed here when it was chosen here. */
+function drawPassword() {
+  if (!state.password) return [];
+  if (state.password === 'start') {
+    return [el('h2', {}, 'Password'), el('p', { class: 'hint' }, 'The password was set where PACh is started (PACH_PASSWORD in the .env file), and is changed there.')];
+  }
+  const had = state.password === 'chosen';
+  const box = (key, title, what, auto) => el('div', { class: 'row cardfile' }, el('div', {}, el('b', {}, title), el('small', {}, what)),
+    el('input', { class: 'find calls', type: 'password', 'aria-label': `Password: ${title}`, autocomplete: auto, maxlength: '200', value: pw[key],
+      oninput: (ev) => { pw[key] = ev.target.value; } }));
+  return [el('h2', {}, 'Password'),
+    had ? null : el('p', { class: 'hint bad', style: 'margin-top:0' }, 'No password is set: anyone who can reach this address can read and change everything.'),
+    rows([had ? box('current', 'The password now', 'As you sign in with it today.', 'current-password') : null,
+      box('next', 'A new password', 'At least 8 characters.', 'new-password'),
+      box('again', 'The new one again', '', 'new-password')].filter(Boolean)),
+    el('div', { class: 'tools' }, el('button', { class: 'chip on', onclick: changePassword }, had ? 'Change the password' : 'Set a password'),
+      pw.note ? el('span', { class: pw.bad ? 'hint bad' : 'hint' }, pw.note) : null)];
+}
+
 /** The page for what is the same for every character. Typed values are kept in each group's form across redraws. */
 function drawSettings() {
   document.documentElement.style.removeProperty('--hue');
@@ -711,13 +746,14 @@ function drawSettings() {
   }
   main.replaceChildren(el('div', { id: 'settings' }, head,
     ...Object.keys(SETTING_GROUPS).flatMap(settingsGroup).filter(Boolean),
+    ...drawPassword(),
     state.locked ? el('h2', {}, 'Signed in') : null,
     state.locked ? el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: signOut }, 'Sign out of this browser')) : null,
     state.locked ? el('p', { class: 'hint' }, 'A sign-in lasts a month on each browser. SillyTavern is not signed out: it sends the password itself, as its Custom API Key.') : null,
     el('h2', {}, 'Backup'),
     el('div', { class: 'tools' }, el('a', { class: 'chip on', href: 'api/backup', download: '' }, 'Download a backup')),
     el('p', { class: 'hint' }, 'One zip file with everything PACh keeps: the whole record (conversations, notes, memories, these settings), the pictures characters have sent, the files they keep, and each character\'s card as a JSON file. PACh goes on running while it is made. A README inside says how to put it back. The password and the API key are not in it, but your conversations are: keep it somewhere private.'),
-    el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. The password, the port and the API key are not here: they stay in the .env file. Each character\'s own picture tags, looks and daily limits are on their Card tab.')));
+    el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. The port and the API key are not here: they stay in the .env file. Each character\'s own picture tags, looks and daily limits are on their Card tab.')));
 }
 
 function drawHead(c) {
@@ -1936,7 +1972,7 @@ async function setUp(skip) {
   if (!skip) {
     if (word.length < 8) return say('A password of at least 8 characters, please.');
     if (word !== val('su-again')) return say('The two passwords are not the same.');
-  } else if (!confirm('Use PACh with no password?\n\nAnyone who can reach this address will be able to read and change everything. A password can only be added later by the person who runs the server.')) return;
+  } else if (!confirm('Use PACh with no password?\n\nAnyone who can reach this address will be able to read and change everything. You can set one later on the Settings page.')) return;
   try {
     const response = await fetch('api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(skip ? { name, skip: true } : { name, password: word }) });

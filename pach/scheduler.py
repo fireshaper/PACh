@@ -14,7 +14,9 @@ BROKEN_AFTER = timedelta(hours=24)  # an open commitment this far past due is ma
 
 class Scheduler:
     def __init__(self, store: RecordStore, engine: TickEngine, clock: Clock,
-                 on_tick: Callable[[dict, TickResult], None] | None = None):
+                 on_tick: Callable[[dict, TickResult], None] | None = None,
+                 hold: Callable[[], bool] | None = None):
+        self.hold = hold  # asked before each wake-up: True leaves what is due for the next pass
         self.store = store
         self.engine = engine
         self.clock = clock
@@ -26,7 +28,7 @@ class Scheduler:
         self._break_overdue()
         while True:
             due = self.store.due_wakeups(self.clock.now())
-            if not due:
+            if not due or (self.hold and self.hold()):
                 return results
             w = due[0]  # one at a time: a tick can cancel or replace the wake-ups queued behind it
             self.store.mark_fired(w["id"])

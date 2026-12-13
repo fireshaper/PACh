@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -28,6 +31,21 @@ class ModelBackend(Protocol):
              temperature: float | None = None) -> ModelReply:
         """A free-text, in-character reply to a conversation."""
         ...
+
+
+# Work a character does in their own time (wake-ups, meetings, the morning paper) is marked as such
+# by the thread that does it. It gives way to someone talking, and waits longer for its answer.
+_turn = threading.local()
+
+
+@contextmanager
+def background():
+    before = getattr(_turn, "background", False)
+    _turn.background = True
+    try:
+        yield
+    finally:
+        _turn.background = before
 
 
 def estimate_tokens(*texts: str) -> int:
@@ -85,13 +103,18 @@ class OpenAICompatBackend:
                      "required": ["where", "minutes"]},
     }
 
-    def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 300,
+    # Seconds to wait for a reply before giving up. A model server shared with other people answers one
+    # request at a time, so the wait includes theirs. Work done in a character's own time waits twice as long.
+    WAIT = 300.0
+    _deaf: dict[str, float] = {}     # servers that do not say how busy they are, and when that was found out
+
+    def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float | None = None,
                  json_mode: bool = False, chat_params: dict | None = None):
         self.chat_params = chat_params or {}  # extra request fields for chat replies, e.g. {"rep_pen": 1.15}
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.model = model
         self.api_key = api_key
-        self.timeout = timeout
+        self.timeout = timeout or self.WAIT
         self.json_mode = json_mode  # have the server hold wake-up and reflection replies to their JSON shape
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:
@@ -104,6 +127,24 @@ class OpenAICompatBackend:
              temperature: float | None = None) -> ModelReply:
         return self._post([{"role": "system", "content": system}, *messages], max_tokens, None, temperature,
                           self.chat_params)
+
+    def busy(self) -> bool:
+        """Whether the model server is at work on something or has a queue, as KoboldCpp reports it.
+        A server that does not say (any other kind, or one that is down) counts as free."""
+        from urllib.parse import urlsplit
+        at = urlsplit(self.url)
+        perf = f"{at.scheme}://{at.netloc}/api/extra/perf"
+        if time.monotonic() - self._deaf.get(perf, -1e9) < 600:
+            return False
+        try:
+            with urllib.request.urlopen(perf, timeout=4) as resp:
+                told = json.loads(resp.read(100_000))
+            return not told["idle"] or told["queue"] > 0
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            if hasattr(e, "close"):
+                e.close()      # an HTTP error holds the server's answer open
+            self._deaf[perf] = time.monotonic()      # not asked again for ten minutes
+            return False
 
     def _post(self, messages: list[dict], max_tokens: int, schema: dict | None,
               temperature: float | None = None, extra: dict | None = None) -> ModelReply:
@@ -118,7 +159,8 @@ class OpenAICompatBackend:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(self.url, data=body, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            wait = self.timeout * (2 if getattr(_turn, "background", False) else 1)
+            with urllib.request.urlopen(req, timeout=wait) as resp:
                 data = json.load(resp)
             text = data["choices"][0]["message"]["content"] or ""
         except (OSError, ValueError, KeyError, IndexError, TypeError) as e:  # OSError covers timeouts and URLError
@@ -323,6 +365,36 @@ def check_model_settings(given: dict) -> dict:
             if key == "model" and not out[key]:
                 out[key] = MODEL_BLANK["model"]
     return out
+
+
+class Patience:
+    """Whether work done in a character's own time should hold off for now: while someone is being
+    answered here, or while the model server is busy with anyone's request (another person's PACh
+    sharing it, say). Asked before each wake-up. So that a server which is never free does not stop
+    the characters' days altogether, one piece of work goes ahead after `limit` seconds of waiting."""
+
+    def __init__(self, talking, model, limit: float = 600, say=None, clock=time.monotonic):
+        self.talking, self.model = talking, model      # both are asked afresh each time: the model can be changed
+        self.limit, self.say, self.clock = limit, say, clock
+        self.since: float | None = None
+
+    def __call__(self) -> bool:
+        busy = getattr(self.model(), "busy", None)
+        why = "someone is talking" if self.talking() else "the model server is busy" if busy and busy() else None
+        now = self.clock()
+        if why is None:
+            self.since = None
+            return False
+        if self.since is None:
+            self.since = now
+            if self.say:
+                self.say(f"waiting    {why}: the characters' own time holds off")
+        if now - self.since >= self.limit:
+            self.since = None      # one goes ahead and queues with the rest; the wait starts over
+            if self.say:
+                self.say(f"waiting    over, after {int(self.limit // 60)} minutes: going ahead")
+            return False
+        return True
 
 
 def same_server(a: str, b: str) -> bool:

@@ -29,8 +29,8 @@ from . import backup, calendar
 from .cards import fill_macros, load_card
 from .clock import SystemClock
 from .engine import TickEngine, _local
-from .models import (ModelError, ask_model_server, build_models, check_model_settings, model_from_start,
-                     same_server)
+from .models import (ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
+                     check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, notify_from_start, publish
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
@@ -395,6 +395,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
     right = lambda given: bool(given) and (hmac.compare_digest(given.encode(), password.encode()) if password
                                            else bool(account and account.opens(given)))
     setup_due = lambda: bool(account and not account.made)
+    # Where the password comes from: "start" (PACH_PASSWORD or a file, changed there), "chosen" on the
+    # dashboard, or "none" chosen there. Only the last two can be changed on the Settings page.
+    word_from = lambda: ("start" if password else None if not (account and account.made)
+                         else "chosen" if account.locked else "none")
     # Where card files are looked for, uploaded ones first, so a newer upload stands in for an older file.
     card_folders = ([uploads] if uploads else []) + list(card_folders or [])
     # The chat page's conversations.
@@ -591,6 +595,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                                  # Nobody has claimed this PACh yet: the page asks for a name and a password.
                                  "setup": setup_due(),
                                  "locked": locked(),      # a password is in force: the page offers to sign out
+                                 "password": word_from(),
                                  "papers": store.papers(8),
                                  "cards": [{k: v for k, v in card.items() if k != "path"} for card in waiting]})
             elif path == "/api/settings":
@@ -768,6 +773,26 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             # Whoever just chose the password is signed in with it, and need not type it again.
             answer = {"name": name, "password": bool(word)}
             self._sign(sessions.issue(secret()), answer) if word else self._json(200, answer)
+
+        def _password(self) -> None:
+            """The Settings page's change of password: the one in force now, and the new one. Every other
+            browser is signed out by it, and SillyTavern needs the new one as its API key."""
+            body = self._object()
+            if body is None:
+                return
+            if word_from() == "start":
+                return self._error(409, "this password was set where PACh is started (PACH_PASSWORD): change it there")
+            if word_from() is None:
+                return self._error(409, "this PACh has no account to change")
+            if account.locked and not account.opens(str(body.get("current") or "")):
+                time.sleep(1)                  # make guessing slow
+                return self._error(403, "that is not the password as it stands")
+            word = body.get("new")
+            if not isinstance(word, str) or len(word) < 8 or len(word) > 200 or word != word.strip():
+                return self._error(400, "a password of at least 8 characters, with no space at either end")
+            account.make(account.held["name"], word)
+            print(f"[{time.strftime('%H:%M')}] dashboard  the password was changed", flush=True)
+            self._sign(sessions.issue(secret()), {"changed": True})      # this browser stays signed in
 
         def _save_behaviour(self) -> None:
             """The Settings page's Save on how characters behave, or its button back to what PACh was
@@ -1216,6 +1241,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._json(200, {"looked": store._now()})
             if path == "/api/setup":
                 return self._setup()
+            if path == "/api/password":
+                return self._password()
             if path == "/api/settings/behaviour":
                 return self._save_behaviour()
             if path == "/api/settings/model":
@@ -1310,8 +1337,9 @@ def run_scheduler(scheduler: Scheduler, stop: threading.Event, interval: float =
                   notifier: Notifier | None = None) -> None:
     while not stop.is_set():
         try:
-            scheduler.run_due()
-            papers = scheduler.engine.write_papers()
+            with background():      # all of it gives way to someone talking, and waits longer for the model
+                scheduler.run_due()
+                papers = scheduler.engine.write_papers()
             for paper in papers:
                 print(f"[{time.strftime('%H:%M')}] paper      {paper['place']}: {paper['headline']}", flush=True)
             if notifier:
@@ -1373,6 +1401,11 @@ def main() -> None:
     ap.add_argument("--model", default="local")
     ap.add_argument("--triage-model", help="defaults to --model")
     ap.add_argument("--api-key")
+    ap.add_argument("--model-wait", type=float, metavar="SECONDS",
+                    default=float(os.environ.get("PACH_MODEL_WAIT") or 300),
+                    help="how long to wait for the model server's reply before giving up (default 300). Raise it "
+                         "when the server is shared, since it answers one request at a time. Work a character does "
+                         "in their own time waits twice as long. Also the PACH_MODEL_WAIT environment variable.")
     ap.add_argument("--ntfy-url", default=os.environ.get("PACH_NTFY_URL", "").strip() or None, metavar="URL",
                     help="an ntfy server to send notifications through when a character writes first, like "
                          "http://192.168.1.50:8090; also PACH_NTFY_URL. An access token goes in PACH_NTFY_TOKEN")
@@ -1458,6 +1491,9 @@ def main() -> None:
     # it, and what was saved there is kept in the record and wins. The API key stays a flag.
     model_started = model_from_start(args.base_url, args.model, args.triage_model, args.json_mode, chat_params)
     model_now, _ = model_settings(store, model_started)
+    if not 30 <= args.model_wait <= 3600:
+        raise SystemExit("--model-wait (PACH_MODEL_WAIT) is a number of seconds from 30 to 3600")
+    OpenAICompatBackend.WAIT = args.model_wait
     main_model, triage_model = build_models(model_now, args.api_key, model_started["url"])
     if not model_now["url"]:
         print("No model server is set (--base-url, or the dashboard's Settings page): using the built-in demo model.")
@@ -1485,7 +1521,11 @@ def main() -> None:
             line += f"\n    {r.error!r}"
         print(line, flush=True)
 
-    scheduler = Scheduler(store, engine, clock, on_tick=show)
+    # The characters' own time holds off while someone is being answered, or the model server is busy
+    # with anyone's request: it may be shared with another person's PACh.
+    patience = Patience(lambda: engine.talking, lambda: engine.main,
+                        say=lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True))
+    scheduler = Scheduler(store, engine, clock, on_tick=show, hold=patience)
     stop = threading.Event()
     # Notifications on the user's phone, by way of an ntfy server. The Settings page can change all but the token.
     try:

@@ -3,7 +3,8 @@
 services:
   pach:
     build: .
-    container_name: pach
+    # A second person's PACh on the same machine needs its own name, port and data folder: see SHARING.md.
+    container_name: ${PACH_NAME:-pach}
     restart: unless-stopped
     # Run as your own user so the files in the data folder stay yours (`id -u`, `id -g`).
     user: "${PUID:-1000}:${PGID:-1000}"
@@ -16,6 +17,8 @@ services:
       PACH_PASSWORD: ${PACH_PASSWORD:-}
       # 1 = send a JSON schema with wake-up and reflection requests (KoboldCpp and llama.cpp honour it).
       PACH_JSON_MODE: ${PACH_JSON_MODE:-0}
+      # Seconds to wait for the model server's reply. Raise it (600) when several people share the server.
+      PACH_MODEL_WAIT: ${PACH_MODEL_WAIT:-300}
       # 1 = on start, replace an existing character's lore entries with the ones in its card file.
       PACH_REFRESH_LORE: ${PACH_REFRESH_LORE:-0}
       # 1 = on start, replace an existing character's whole card with its card file.
