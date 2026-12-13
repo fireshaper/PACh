@@ -812,3 +812,59 @@ class RecallTests(Base):
         self.noon(4, 1)
         self.engine.chat(cid, "I have an exam tomorrow.")
         self.assertEqual((self.store.ahead(cid), len(self.topics(cid))), ([], 1))
+
+
+class RaisedTests(Base):
+    """Something she wanted to bring up comes off her list once she has brought it up."""
+
+    TOPIC = "The new queen bee arrived, and I want to tell them about introducing her to hive three."
+
+    def open(self, cid):
+        return [(t["text"], t["offered"]) for t in self.store.open_topics(cid)]
+
+    def write(self, cid, text):
+        self.script(act("message_user", text=text))
+        self.engine.tick(cid, "timer")
+        self.clock.advance(timedelta(hours=3))
+
+    def test_writing_to_them_about_it_first_takes_it_off_the_list(self):
+        cid = self.make(daily_message_cap=10)
+        self.store.add_topic(cid, self.TOPIC)
+        self.store.add_topic(cid, "Ask whether the ferry strike is over.")
+        self.write(cid, "The lamp glass cracked in the night. Nothing to do with anything, I just wanted to say.")
+        self.assertEqual(len(self.open(cid)), 2)                       # about neither: both still waiting
+        self.write(cid, "The queen arrived this morning! I am introducing her to hive three tomorrow.")
+        self.assertEqual(self.open(cid), [("Ask whether the ferry strike is over.", 0)])
+        self.engine.tick(cid, "timer")
+        self.assertNotIn("queen bee arrived", self.model.calls[-1][2])  # and she is no longer told to bring it up
+
+    def test_one_she_keeps_writing_about_in_other_words_is_retired(self):
+        cid = self.make(daily_message_cap=10)
+        self.store.add_topic(cid, self.TOPIC)
+        for n, text in enumerate(("Good news about the hive, I will say more when we talk.",
+                                  "I keep meaning to write properly. The bee yard has been busy.",
+                                  "Remind me to show you what came in the post for hive work.")):
+            self.assertEqual(len(self.open(cid)), 1, n)
+            self.write(cid, text)
+        self.assertEqual(self.open(cid), [])
+
+    def test_bringing_it_up_in_a_reply_takes_it_off_at_once(self):
+        cid = self.make()
+        self.store.add_topic(cid, self.TOPIC)
+        self.script("Fine, thanks. Windy out.", purpose="chat")
+        self.engine.chat(cid, "How are you?")
+        self.assertEqual(self.open(cid), [(self.TOPIC, 1)])            # put in front of her, not raised
+        self.script("Oh, the new queen arrived! I am introducing her to hive three this week.", purpose="chat")
+        self.engine.chat(cid, "Anything new?")
+        self.assertEqual(self.open(cid), [])
+
+    def test_asking_how_it_went_settles_what_the_user_said_was_coming_up(self):
+        from pach.clock import UTC
+        cid = self.make()
+        self.clock.set(datetime(2026, 1, 1, 12, tzinfo=UTC))
+        self.engine.chat(cid, "I have a job interview on Monday.")
+        self.clock.set(datetime(2026, 1, 6, 12, tzinfo=UTC))
+        self.write(cid, "So, how did the interview go? I have been wondering all morning.")
+        self.assertEqual(self.open(cid), [])
+        self.engine.tick(cid, "timer")
+        self.assertNotIn("Ask how it went", self.model.calls[-1][2])

@@ -1043,6 +1043,7 @@ class TickEngine:
                 break
             text = raw
 
+        self._mark_raised(char, text, topics)
         if regen:
             said_in = chats[-1]["id"]
             self.store.update_event_text(said_in, f"{char['name']}: {text}")
@@ -1381,6 +1382,29 @@ class TickEngine:
                 self.store.add_topic(cid, f"{span[1].capitalize()} today: {m['text']} Bring it up if it fits, as "
                                           "something you remember.", "it comes round today")
                 return
+
+    def _mark_raised(self, char: dict, said: str, among: list[dict] | None = None, first: bool = False) -> None:
+        """Take off her list what she has just brought up with the user. Without this a thing stays
+        "to bring up" after she has, and at her next wake-up she writes to them about it again.
+
+        A topic counts as brought up when what she said shares enough of its distinctive words. For
+        something the user said was coming up, those are the words of their own sentence. With
+        `first`, a message she started that matched nothing closely still counts against the topic
+        it is nearest to, so that one worded differently every time is retired like any other."""
+        cid, cfg = char["id"], char["config"]
+        skip = memory.names(char["name"], cfg.user_name)
+        mine = memory.stems(said, skip)
+        nearest, most = None, 0
+        for t in self.store.open_topics(cid) if among is None else among:
+            quoted = re.findall(r'"([^"]+)"', t["text"])
+            key = memory.stems(" ".join(quoted) or t["text"], skip)
+            shared = len(key & mine)
+            if key and (shared >= 3 or shared / len(key) >= (0.3 if quoted else 0.5)):
+                self.store.close_topic(cid, t["id"], "raised")
+            elif shared > most:
+                nearest, most = t, shared
+        if first and nearest:
+            self.store.offer_topics(cid, [nearest["id"]], cfg.topic_offers)
 
     def forget_ahead(self, cid: int, aid: int) -> dict | None:
         """The user takes something off the list of what the character will ask after."""
@@ -1858,6 +1882,9 @@ class TickEngine:
                                              importance=0.3, provenance="web")
                     result.actions.append(action)
                     result.outcome = "acted"
+                    if action == "message_user":
+                        # What she has now written to them about is no longer waiting to be brought up.
+                        self._mark_raised(char, str(args.get("text", "")), first=True)
                 except ToolError as e:
                     outcome = f"error: {e}"
                     if action == "note_event" and focus:
