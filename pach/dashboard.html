@@ -184,6 +184,8 @@ h2 .mark + .mark { margin-left: 12px; }
 .pic .prompt { margin-top: 4px; max-width: 420px; font-size: 12.5px; line-height: 1.45; opacity: .8; text-align: left;
   user-select: text; overflow-wrap: anywhere; }
 .line.note .pic .prompt { margin-left: auto; margin-right: auto; }
+.pic .edit.prompting { max-width: 420px; min-height: 130px; margin: 6px 0; font: 13px/1.5 var(--sans); }
+.line.note .pic .edit.prompting { margin-left: auto; margin-right: auto; }
 .line.note .pic a, .line.note .pic img { margin-left: auto; margin-right: auto; }
 .line .by { display: block; font: 600 11px var(--sans); letter-spacing: .06em; text-transform: uppercase;
   color: hsl(var(--hue, 200) 50% 55%); margin: 0 0 3px 2px; }
@@ -1367,7 +1369,7 @@ function field(c, key, title) {
         onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
       el('p', { class: text ? 'prose' : 'none' }, text || 'None.'),
       el('p', { class: 'hint' }, !state.pictures ? `Used once an image server is linked on the Settings page.`
-        : `Added to the prompt of every picture ${c.name} sends, whether or not they are in it, exactly as typed: quality tags the image model expects, an art style, a LoRA such as <lora:name:0.8>. They come after the style set for all characters and before how ${c.name} looks. A picture drawn again keeps the prompt it had.`)];
+        : `Added to the prompt of every picture ${c.name} sends, whether or not they are in it, exactly as typed: quality tags the image model expects, an art style, a LoRA such as <lora:name:0.8>. They come after the style set for all characters and before how ${c.name} looks. A picture drawn again keeps the prompt it had, unless you rewrite it with Edit prompt on the Chat tab.`)];
   }
   return [el('h2', {}, title, el('button', { class: 'mark',
       onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
@@ -1556,16 +1558,45 @@ function fold(p, away) {
   drawLines();
 }
 
-async function redraw(c, p) {
+let promptEdit = null;        // the picture whose prompt is being rewritten: { id, box, note }
+
+/** Draw a picture again: from the same prompt, or from the user's rewriting of it. */
+async function redraw(c, p, prompt) {
   const mine = talk;
   try {
-    const response = await fetch(`api/characters/${c.id}/chat/pictures/${p.id}/again`, { method: 'POST' });
+    const response = await fetch(`api/characters/${c.id}/chat/pictures/${p.id}/again`, prompt === undefined ? { method: 'POST' }
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt }) });
     const answer = await response.json();
     if (talk !== mine) return;
-    if (response.ok) { mine.note = null; takeTalk(answer); }
-    else mine.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.';
-  } catch { if (talk === mine) mine.note = 'PACh did not answer. The picture is as it was.'; }
+    const said = response.ok ? null : answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.';
+    if (response.ok) { mine.note = null; promptEdit = null; takeTalk(answer); }
+    else if (prompt !== undefined && promptEdit) promptEdit.note = said;
+    else mine.note = said;
+  } catch {
+    if (talk !== mine) return;
+    if (prompt !== undefined && promptEdit) promptEdit.note = 'PACh did not answer. The picture is as it was.';
+    else mine.note = 'PACh did not answer. The picture is as it was.';
+  }
   if (talk === mine) drawLines();
+}
+
+/** The prompt of a picture, open to be rewritten. The box is kept between redraws, with what is typed in it. */
+function promptBox(c, p) {
+  const e = promptEdit;
+  const draw = () => { e.note = null; redraw(c, p, e.box.value); };
+  if (!e.box) {
+    e.box = el('textarea', { class: 'edit prompting', maxlength: '2000', 'aria-label': 'The prompt for this picture' }, p.prompt || '');
+    e.box.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') { promptEdit = null; drawLines(); }
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) draw();
+    });
+  }
+  return [e.box,
+    el('div', { class: 'tools' },
+      el('button', { class: 'chip on', onclick: draw }, 'Draw this'),
+      el('button', { class: 'chip', onclick: () => { promptEdit = null; drawLines(); } }, 'Cancel'),
+      el('span', { class: e.note ? 'hint bad' : 'hint' }, e.note
+        || 'Drawn exactly as written here, in place of this picture. Nothing is added to it, so keep the style and tags you want.'))];
 }
 
 /** The picture that goes with a line: on its way, here, or why it never came. */
@@ -1576,8 +1607,12 @@ function picture(c, l) {
     return el('div', { class: 'pic writing' }, l.who === 'note' ? 'Drawing…' : `${c.name} is getting a picture ready…`);
   }
   if (p.status === 'failed') {
+    const editing = promptEdit && promptEdit.id === p.id;
     return el('div', { class: 'pic' }, el('span', { class: 'hint bad' }, `The picture did not come: ${p.error || 'no reason given'}`),
-      el('button', { class: 'mark', onclick: () => redraw(c, p) }, 'Try again'));
+      editing ? null : el('button', { class: 'mark', onclick: () => redraw(c, p) }, 'Try again'),
+      p.prompt && !editing ? el('button', { class: 'mark', title: 'Rewrite the prompt and draw that instead',
+        onclick: () => { promptEdit = { id: p.id }; drawLines(); promptEdit.box.focus(); } }, 'Edit prompt') : null,
+      editing ? promptBox(c, p) : null);
   }
   if (foldedPictures.has(p.id)) {
     return el('div', { class: 'pic folded' }, el('span', { class: 'hint' }, 'A picture, put away.'),
@@ -1593,11 +1628,14 @@ function picture(c, l) {
         } }));
   }
   const open = openPrompts.has(p.id);
+  if (promptEdit && promptEdit.id === p.id) return el('div', { class: 'pic' }, shownPictures[p.id], promptBox(c, p));
   return el('div', { class: 'pic' }, shownPictures[p.id],
     el('button', { class: 'mark', 'aria-expanded': 'true', title: 'Put the picture away. It is kept, and comes back with Show picture.', onclick: () => fold(p, true) }, 'Hide picture'),
     el('button', { class: 'mark', title: 'The same prompt, a different picture', onclick: () => redraw(c, p) }, 'Draw it again'),
     p.prompt ? el('button', { class: 'mark', 'aria-expanded': String(open),
       onclick: () => { open ? openPrompts.delete(p.id) : openPrompts.add(p.id); drawLines(); } }, open ? 'Hide prompt' : 'Prompt') : null,
+    p.prompt ? el('button', { class: 'mark', title: 'Rewrite the prompt and draw that instead',
+      onclick: () => { promptEdit = { id: p.id }; drawLines(); promptEdit.box.focus(); } }, 'Edit prompt') : null,
     open && p.prompt ? el('div', { class: 'prompt' }, p.prompt) : null);
 }
 
@@ -1676,8 +1714,11 @@ function drawLines(toEnd) {
       } }, 'Change my last message') : null));
   const typing = talk.reword && talk.reword.box && document.activeElement === talk.reword.box;
   if (talk.reword && !talk.lines.some((l) => l.id === talk.reword.id)) talk.reword = null;     // the line is gone
+  const prompting = promptEdit && promptEdit.box && document.activeElement === promptEdit.box;
+  if (promptEdit && !talk.lines.some((l) => l.picture && l.picture.id === promptEdit.id)) promptEdit = null;   // the picture is gone
   talk.list.replaceChildren(...out);
   if (typing && talk.reword) talk.reword.box.focus();
+  if (prompting && promptEdit) promptEdit.box.focus();
   talk.banner.replaceChildren(...(talk.editing ? ['Changing your last message. ', el('button', { class: 'mark',
     onclick: () => { talk.editing = false; talk.box.value = ''; grow(); drawLines(); } }, 'Cancel')] : []));
   talk.banner.style.display = talk.editing ? '' : 'none';

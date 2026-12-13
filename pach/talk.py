@@ -23,6 +23,7 @@ from .pictures import ASKED, LOOKS_SYSTEM, NEGATIVE, PROMPT_SYSTEM, SENT, Pictur
 from .store import RecordStore
 
 MAX_TEXT = 8_000          # characters in one message from the page
+MAX_PROMPT = 2_000        # characters in a picture's prompt written by the user
 HISTORY = 80              # spoken lines handed to the engine; it keeps what fits and is current
 CARRIED = 6               # lines of an earlier conversation, held elsewhere, that a new transcript opens with
 _COMMAND = re.compile(r"\s*![a-z]+\b", re.I)
@@ -379,8 +380,15 @@ class Talk:
             if p["file"] and self.folder:
                 (self.folder / str(cid) / p["file"]).unlink(missing_ok=True)
 
-    def repaint(self, cid: int, pid: int) -> dict:
-        """Draw a picture again: the same words, a different picture. Also how one that failed is retried."""
+    def repaint(self, cid: int, pid: int, prompt: str | None = None) -> dict:
+        """Draw a picture again: the same words, a different picture. Also how one that failed is retried.
+        Given a prompt, that is drawn instead, word for word: the user has rewritten it, and nothing
+        (the style, her tags, how she looks) is added to what they wrote."""
+        if prompt is not None:
+            prompt = " ".join(prompt.split())
+            if not prompt or len(prompt) > MAX_PROMPT:
+                raise ValueError("give the prompt to draw" if not prompt
+                                 else f"that prompt is over {MAX_PROMPT:,} characters")
         old = self.store.picture(cid, pid)
         if not old:
             raise ValueError("there is no such picture")
@@ -389,7 +397,7 @@ class Talk:
         if old["status"] == "making":
             raise Busy()
         self._drop(cid, pid=pid)
-        self._picture(cid, old["line_id"], forced=True, prompt=old["prompt"] or None)
+        self._picture(cid, old["line_id"], forced=True, prompt=prompt or old["prompt"] or None)
         return self.view(cid)
 
     def picture_file(self, cid: int, pid: int) -> tuple[bytes, str] | None:

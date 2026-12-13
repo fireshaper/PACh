@@ -2348,6 +2348,26 @@ class PictureTests(Base):
         with self.assertRaises(ValueError):
             self.talk.repaint(self.cid, again["id"])
 
+    def test_a_pictures_prompt_can_be_rewritten(self):
+        self.script("*sends a photo*", purpose="chat")
+        first = self.talk.send(self.cid, "Send me a picture of the hives?")["lines"][-1]["picture"]
+        asked, drawn = self.purposes().count("picture"), len(self.easel.asked)
+        view = self.talk.repaint(self.cid, first["id"], "  a row of hives,\n   heavy snow, night ")
+        new = view["lines"][-1]["picture"]
+        # Drawn word for word, in the old one's place, and the model is asked nothing.
+        self.assertEqual((new["status"], new["prompt"]), ("done", "a row of hives, heavy snow, night"))
+        self.assertEqual([p for p, _ in self.easel.asked[drawn:]], ["a row of hives, heavy snow, night"])
+        self.assertEqual(self.purposes().count("picture"), asked)
+        self.assertEqual(len(list((self.root / "pictures" / str(self.cid)).iterdir())), 1)
+        # Drawn again after that, it keeps the rewritten words.
+        again = self.talk.repaint(self.cid, new["id"])["lines"][-1]["picture"]
+        self.assertEqual(again["prompt"], "a row of hives, heavy snow, night")
+        # An empty one, or one far too long, is refused and the picture stays.
+        for bad in ("   ", "x" * 2001):
+            with self.assertRaises(ValueError):
+                self.talk.repaint(self.cid, again["id"], bad)
+        self.assertEqual(self.talk.view(self.cid)["lines"][-1]["picture"]["id"], again["id"])
+
     def test_a_reply_written_again_loses_its_picture(self):
         self.script("*sends a photo of the hives*", "No, the camera is broken.", purpose="chat")
         self.talk.send(self.cid, "What are you up to?")
@@ -2553,6 +2573,13 @@ class PictureTests(Base):
             status, answer = post(f"characters/{self.cid}/chat/pictures/{pid}/again")
             self.assertEqual((status, answer["lines"][-1]["picture"]["status"]), (200, "done"))
             self.assertEqual(post(f"characters/{self.cid}/chat/pictures/{pid}/again")[0], 404)
+            new = answer["lines"][-1]["picture"]["id"]
+            status, answer = post(f"characters/{self.cid}/chat/pictures/{new}/again", b'{"prompt": "hives in snow"}',
+                                  "application/json")
+            self.assertEqual((status, answer["lines"][-1]["picture"]["prompt"]), (200, "hives in snow"))
+            new = answer["lines"][-1]["picture"]["id"]
+            for bad in (b'{"prompt": 3}', b'{"prompt": " "}', b'{"words": "x"}', b'nonsense'):
+                self.assertEqual(post(f"characters/{self.cid}/chat/pictures/{new}/again", bad, "application/json")[0], 400)
             self.assertEqual(post(f"characters/{self.cid}/limits", b'{"daily_picture_cap": 0}', "application/json"),
                              (200, {"changed": ["daily_picture_cap"]}))
             self.assertEqual(post(f"characters/{self.cid}/card", json.dumps({"looks": "red hair, bee veil"}).encode(),

@@ -1087,19 +1087,31 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             self._json(200, answer)
 
         def _repaint(self, cid: str, pid: str) -> None:
-            """The chat page's "Draw it again" on a picture. It takes nothing from the request but which."""
-            self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 10_000))
+            """The chat page's "Draw it again" on a picture: with no body the same prompt is drawn
+            again, with {"prompt": "..."} the user's rewriting of it is drawn in its place."""
+            raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 20_000))
             if (not talk or not cid.isdigit() or not pid.isdigit()
                     or int(cid) not in {c["id"] for c in store.list_characters()}):
                 return self._error(404, "no such picture")
+            prompt = None
+            if raw.strip() not in (b"", b"{}"):
+                try:
+                    body = json.loads(raw)
+                except ValueError:
+                    body = None
+                if not isinstance(body, dict) or set(body) != {"prompt"} or not isinstance(body["prompt"], str):
+                    return self._error(400, 'send nothing, or {"prompt": "the words to draw"}')
+                prompt = body["prompt"]
             try:
-                self._json(200, talk.repaint(int(cid), int(pid)))
+                self._json(200, talk.repaint(int(cid), int(pid), prompt))
+                if prompt is not None:
+                    print(f"[{time.strftime('%H:%M')}] dashboard  a picture's prompt was rewritten", flush=True)
             except Busy:
                 self._error(409, "that picture is still being made")
             except Unlinked:
                 self._error(409, "no image server is linked now: give its address on the Settings page")
             except ValueError as e:
-                self._error(404, str(e))
+                self._error(404 if "no such" in str(e) else 400, str(e))
 
         def _add_card(self) -> None:
             """The dashboard's Add: import one of the card files that are waiting. The request names the
