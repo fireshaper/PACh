@@ -1113,7 +1113,8 @@ class RecordStore:
             "neighbours": [n["name"] for n in self.neighbours(cid)],
             "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example",
                                                        "world", "looks", "picture_tags", "calendar")},
-                     "lore": [{"keys": e.get("keys") or [], "content": e.get("content") or ""}
+                     "lore": [{"keys": e.get("keys") or [], "content": e.get("content") or "",
+                               "constant": bool(e.get("constant"))}
                               for e in card.get("lore", [])]},
             "identity": pick(ident, ("version", "notes", "goals", "created_at")),
             "about_user": {"summary": rel.get("summary") or "", "last_contact": rel.get("last_contact")},

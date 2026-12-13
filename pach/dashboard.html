@@ -139,6 +139,11 @@ h2 .mark { margin-left: 8px; color: var(--accent); }
 .mark:hover, .mark:focus-visible { background: var(--tint); color: var(--ink); }
 .mark.good.on { color: var(--good); font-weight: 600; } .mark.bad.on { color: var(--bad); font-weight: 600; }
 .row .mark { float: right; margin-left: 10px; }
+.edit.lore { min-height: 110px; font: 15px/1.55 var(--serif); margin-bottom: 8px; }
+.lorebox .find.wide { display: block; width: 100%; box-sizing: border-box; border-radius: 12px; margin-bottom: 8px; }
+.lorebox .always { display: flex; gap: 8px; align-items: center; font-size: 13.5px; color: var(--soft); }
+.lorebox .tick { width: 18px; height: 18px; accent-color: var(--accent); }
+.lorebox .tools { margin-top: 10px; }
 .edit.routine { min-height: 200px; font: 14px/1.6 var(--mono, ui-monospace, monospace); }
 h2 .mark + .mark { margin-left: 12px; }
 .rows { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
@@ -1397,8 +1402,46 @@ async function refreshLore(c) {
   refresh();
 }
 
+/** Save, add or remove a lorebook entry. `editing` holds the boxes: { key: 'lore', index (null for a new one), content, keys, constant }. */
+async function saveLore(c, remove) {
+  const mine = editing;
+  const was = mine.index === null ? {} : { index: mine.index, was: c.card.lore[mine.index].content };
+  const body = remove ? { ...was, remove: true }
+    : { ...was, content: mine.content, keys: mine.keys.split(',').map((k) => k.trim()).filter(Boolean), constant: mine.constant };
+  try {
+    const response = await fetch(`api/characters/${c.id}/lore`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!response.ok) { const said = (await response.json()).error.message; mine.note = said[0].toUpperCase() + said.slice(1) + '.'; return drawBody(); }
+  } catch { mine.note = 'PACh did not answer. Nothing was saved.'; return drawBody(); }
+  editing = null;
+  await refresh();
+  drawBody();
+}
+
+/** The boxes a lorebook entry is written in. */
+function loreBox(c) {
+  const e = editing, fresh = e.index === null;
+  return el('div', { class: 'row lorebox' },
+    el('textarea', { class: 'edit lore', id: 'edit', 'aria-label': 'The entry', maxlength: '4000',
+      placeholder: `Something true of ${c.name}'s world: a person, a place, how a thing works.`,
+      oninput: (ev) => { e.content = ev.target.value; } }, e.content),
+    el('input', { class: 'find wide', 'aria-label': 'Words it comes up with, separated by commas', value: e.keys,
+      placeholder: 'Comes up with these words, separated by commas: tam, the mail boat',
+      oninput: (ev) => { e.keys = ev.target.value; } }),
+    el('label', { class: 'always' }, el('input', { type: 'checkbox', class: 'tick', checked: e.constant ? '' : null,
+      onchange: (ev) => { e.constant = ev.target.checked; } }), ` Always in view, whatever is being talked about`),
+    el('div', { class: 'tools' },
+      el('button', { class: 'chip on', onclick: () => saveLore(c) }, fresh ? 'Add' : 'Save'),
+      el('button', { class: 'chip', onclick: () => { editing = null; drawBody(); } }, 'Cancel'),
+      fresh ? null : el('button', { class: 'chip danger', onclick: () => {
+        if (confirm(`Remove this entry from ${c.name}'s lorebook?\n\n${c.card.lore[e.index].content}`)) saveLore(c, true); } }, 'Remove'),
+      el('span', { class: e.note ? 'hint bad' : 'hint' }, e.note
+        || `${c.name} is shown the entry when one of its words comes up in conversation or in their day. {{user}} and {{char}} are filled in.`)));
+}
+
 function drawCard(c) {
   const note = loreNote && loreNote.id === c.id ? loreNote : null;
+  const onLore = editing && editing.id === c.id && editing.key === 'lore' ? editing : null;
   const taught = c.marked.slice().reverse();
   const day = (iso) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   return [
@@ -1425,8 +1468,18 @@ function drawCard(c) {
           title: `Replaces the whole card, not only the lorebook, with ${c.card_file} on the server` }, `Read the whole card again from ${c.card_file}`)
         : el('span', { class: 'hint' }, 'No card file was given for this character when PACh was started, so nothing can be read again from a file here.'),
       note ? el('span', { class: note.bad ? 'hint bad' : 'hint' }, note.text) : null),
-    rows(c.card.lore.map((e) => el('div', { class: 'row' }, e.content,
-      e.keys.length ? el('small', {}, `Comes up with: ${e.keys.join(', ')}`) : el('small', {}, 'Always in view'))), 'The card has no lorebook.'),
+    rows(c.card.lore.map((e, i) => onLore && onLore.index === i ? loreBox(c) : el('div', { class: 'row' },
+      el('button', { class: 'mark', 'aria-label': 'Edit this entry', onclick: () => {
+        editing = { id: c.id, key: 'lore', index: i, content: e.content, keys: e.keys.join(', '), constant: e.constant };
+        drawBody(); document.getElementById('edit').focus(); } }, 'Edit'),
+      e.content,
+      el('small', {}, [e.constant ? 'Always in view' : null, e.keys.length ? `Comes up with: ${e.keys.join(', ')}` : null]
+        .filter(Boolean).join(' · ') || 'Never comes up: it has no words and is not always in view'))), 'The card has no lorebook.'),
+    onLore && onLore.index === null ? rows([loreBox(c)]) : el('div', { class: 'tools' },
+      el('button', { class: 'chip', onclick: () => {
+        editing = { id: c.id, key: 'lore', index: null, content: '', keys: '', constant: false };
+        drawBody(); document.getElementById('edit').focus(); } }, '+ Add an entry'),
+      c.card_file ? el('span', { class: 'hint' }, `Entries added or changed here are lost if the lorebook is read again from ${c.card_file}. Download the card as JSON above to keep them in a file.`) : null),
     el('p', { class: 'hint' }, `The card is who ${c.name} is. Press Edit on a part to rewrite it here, or change the card file and read it again. Memories and history are kept either way. Things already worked out from the old card (the ordinary day, the threads going on in ${c.name}'s life) are not worked out again.`),
     ...limits(c),
     el('h2', {}, `Remove ${c.name}`),

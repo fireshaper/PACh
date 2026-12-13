@@ -941,6 +941,65 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                   f"(changed: {', '.join(changed) or 'nothing'})", flush=True)
             self._json(200, {"changed": changed})
 
+        def _edit_lore(self, cid: str) -> None:
+            """The dashboard's Save, Add and Remove on a lorebook entry. JSON only, like the card's text.
+            {"content", "keys", "constant"} adds an entry; with "index" it replaces that one; {"index",
+            "remove": true} takes it away. "was" is the entry's text as the page had it: if the lorebook
+            has changed since (read again from the file, say), nothing is done."""
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 50_000:
+                self._discard(length)
+                return self._error(413, "too long")
+            raw = self.rfile.read(length)
+            if not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                return self._error(400, "body must be JSON")
+            if not isinstance(body, dict) or set(body) - {"index", "was", "remove", "content", "keys", "constant"}:
+                return self._error(400, 'give "content", "keys" and "constant", with "index" to change an entry, '
+                                        'or "index" and "remove": true')
+            char = store.get_character(int(cid))
+            lore = [dict(e) for e in char["seed_card"].get("lore", [])]
+            at = body.get("index")
+            if at is not None:
+                if isinstance(at, bool) or not isinstance(at, int) or not 0 <= at < len(lore):
+                    return self._error(404, "no such lorebook entry")
+                if "was" in body and body["was"] != lore[at]["content"]:
+                    return self._error(409, "the lorebook has changed since this page was drawn; nothing was done")
+            if body.get("remove") is True and at is not None:
+                gone = lore.pop(at)
+                what = f"removed: {gone['content'][:100]}"
+            else:
+                content, keys = body.get("content"), body.get("keys", [])
+                if (not isinstance(content, str) or not isinstance(keys, list) or len(keys) > 30
+                        or any(not isinstance(k, str) or len(k) > 80 for k in keys)
+                        or not isinstance(body.get("constant", False), bool)):
+                    return self._error(400, "an entry is its text, a list of the words it comes up with, and "
+                                            "whether it is always in view")
+                content = fill_macros(" ".join(content.split()), char["name"], char["config"].user_name)
+                keys = list(dict.fromkeys(" ".join(k.lower().split()) for k in keys if k.strip()))
+                constant = bool(body.get("constant", False))
+                if not content or len(content) > 4_000:
+                    return self._error(400, "give the entry's text (4,000 characters at most)")
+                if not keys and not constant:
+                    return self._error(400, "give the words it comes up with, or have it always in view: "
+                                            "with neither it would never be seen")
+                if at is None and len(lore) >= 500:
+                    return self._error(400, "the lorebook is full (500 entries)")
+                entry = {"keys": keys, "content": content, "constant": constant}
+                if at is None:
+                    lore.append(entry)
+                else:
+                    lore[at] = entry
+                what = f"{'added' if at is None else 'changed'}: {content[:100]}"
+            changed = store.change_card(int(cid), {"lore": lore}, "edited on the dashboard")
+            print(f"[{time.strftime('%H:%M')}] dashboard  {char['name']}'s lorebook, {what}", flush=True)
+            self._json(200, {"changed": changed, "entries": len(lore)})
+
         def _day(self, cid: str) -> None:
             """The dashboard's Save on a character's ordinary day or day off, its ticks for which days
             are days off, or its "Write it again". JSON only."""
@@ -1294,6 +1353,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._remove(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "reimport":
                 return self._reimport(parts[3])
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "lore":
+                return self._edit_lore(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "card":
                 return self._edit_card(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "day":

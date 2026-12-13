@@ -685,6 +685,48 @@ class CardEditTests(Base):
         self.assertEqual(self.card()["description"], "Ada is 41 and keeps goats.")
         self.assertEqual([m["text"] for m in self.store.memories(self.cid)], ["Rory is allergic to bee stings."])
 
+    def test_lorebook_entries_are_added_changed_and_removed_on_the_dashboard(self):
+        server = make_server(self.store, self.engine, port=0, card_files=self.files)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        lore = lambda body, kind="application/json": self.post(server, f"{self.cid}/lore", json.dumps(body).encode(), kind)
+        held = lambda: self.card()["lore"]
+        try:
+            before = held()
+            status, answer = lore({"content": "  {{char}}'s neighbour Tam brings the post\n on Thursdays. ",
+                                   "keys": ["Tam", " the  Post ", "tam", ""], "constant": False})
+            self.assertEqual((status, answer), (200, {"changed": ["lore"], "entries": len(before) + 1}))
+            self.assertEqual(held()[-1], {"keys": ["tam", "the post"], "constant": False,
+                                          "content": "Ada's neighbour Tam brings the post on Thursdays."})
+            self.assertEqual(held()[:-1], before)
+            at = len(before)
+            # Changed in place; one with no words has to be always in view, or it would never be seen.
+            self.assertEqual(lore({"index": at, "was": held()[at]["content"], "content": "Tam brings the post on Fridays.",
+                                   "keys": [], "constant": True})[0], 200)
+            self.assertEqual(held()[at], {"keys": [], "content": "Tam brings the post on Fridays.", "constant": True})
+            self.assertEqual(lore({"content": "Nobody would ever see this.", "keys": [], "constant": False})[0], 400)
+            self.assertEqual(lore({"content": "   ", "keys": ["tam"]})[0], 400)
+            self.assertEqual(lore({"content": "x" * 4001, "keys": ["tam"]})[0], 400)
+            self.assertEqual(lore({"content": "Fine.", "keys": "tam"})[0], 400)
+            self.assertEqual(lore({"content": "Fine.", "keys": ["tam"], "name": "Eve"})[0], 400)
+            self.assertEqual(lore({"content": "Fine.", "keys": ["tam"]}, "text/plain")[0], 415)
+            self.assertEqual(lore({"index": 99, "content": "Fine.", "keys": ["tam"]})[0], 404)
+            # The page was drawn before the lorebook changed: nothing is done.
+            self.assertEqual(lore({"index": at, "was": "Something else.", "remove": True})[0], 409)
+            self.assertEqual(len(held()), at + 1)
+            # She is shown it, and the page is told whether it is always in view.
+            self.script("Morning.", purpose="chat")
+            self.engine.chat(self.cid, "Good morning, Ada.")
+            self.assertIn("Tam brings the post on Fridays.", next(c[1] for c in self.model.calls if "## Who you are" in c[1]))
+            with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/api/state") as resp:
+                self.assertEqual(json.load(resp)["characters"][0]["card"]["lore"][at],
+                                 {"keys": [], "content": "Tam brings the post on Fridays.", "constant": True})
+            self.assertEqual(lore({"index": at, "was": "Tam brings the post on Fridays.", "remove": True})[1],
+                             {"changed": ["lore"], "entries": at})
+            self.assertEqual(held(), before)
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_an_edited_card_is_what_she_answers_from(self):
         self.store.change_card(self.cid, {"description": "Ada is 41 and keeps goats."}, "edited on the dashboard")
         self.script("Morning.", purpose="chat")
