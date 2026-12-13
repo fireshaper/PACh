@@ -1213,15 +1213,19 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 found = next((m for m in store.memories(c) if m["id"] == n), None)
                 if found:
                     store.close_memory(c, n, "forgotten")
+            elif what == "ahead":
+                found = store.drop_ahead(c, n)       # and what it has turned into, if she has not raised it yet
             else:
                 found = store.life_note(c, n)
                 if found:
                     store.delete_told(c, event_id=n)      # and her having told the user about it
                     store.delete_life_note(c, n)
             if not found:
-                return self._error(404, "no such memory" if what == "memories" else "no such note")
+                return self._error(404, {"memories": "no such memory", "ahead": "nothing of that number is being kept"}
+                                   .get(what, "no such note"))
             name = store.get_character(c)["name"]
-            print(f"[{time.strftime('%H:%M')}] dashboard  {name} forgot a {'memory' if what == 'memories' else 'note'}: "
+            kind = {"memories": "a memory", "ahead": "something to ask after"}.get(what, "a note")
+            print(f"[{time.strftime('%H:%M')}] dashboard  {name} forgot {kind}: "
                   f"{found['text'][:120]}", flush=True)
             self._json(200, {"forgotten": found["text"]})
 
@@ -1253,7 +1257,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if (len(parts) == 8 and parts[:3] == ["", "api", "characters"] and parts[4] == "events"
                     and parts[6] == "mark"):
                 return self._mark(parts[3], parts[5], parts[7])
-            if (len(parts) == 7 and parts[:3] == ["", "api", "characters"] and parts[4] in ("memories", "notes")
+            if (len(parts) == 7 and parts[:3] == ["", "api", "characters"] and parts[4] in ("memories", "notes", "ahead")
                     and parts[6] == "forget"):
                 return self._forget(parts[3], parts[4], parts[5])
             if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):

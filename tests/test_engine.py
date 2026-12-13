@@ -683,3 +683,132 @@ class NightTests(Base):
         self.assertEqual(self.engine.asleep_until(cid), datetime(2026, 1, 3, 6).astimezone())
         self.at(3, 12)
         self.assertIsNone(self.engine.asleep_until(cid))
+
+
+class RecallTests(Base):
+    """Asking after what the user said was coming up, and the days things come round again."""
+
+    def noon(self, month, day):
+        from pach.clock import UTC
+        self.clock.set(datetime(2026, month, day, 12, tzinfo=UTC))     # the same date in most of the world
+
+    def topics(self, cid):
+        return [t["text"] for t in self.store.open_topics(cid)]
+
+    def test_what_is_coming_up_is_read_from_what_the_user_says(self):
+        from datetime import date
+        from pach import ahead
+        thursday = date(2026, 1, 1)
+        for said, day in (("I have a job interview on Monday.", date(2026, 1, 5)),
+                          ("My sister is visiting this weekend!", date(2026, 1, 4)),
+                          ("Ugh. I'm seeing the dentist tomorrow morning.", date(2026, 1, 2)),
+                          ("We're flying to Spain in two weeks.", date(2026, 1, 15)),
+                          ("I've got my driving test next Friday.", date(2026, 1, 9)),
+                          ("I have to give a talk at work tonight.", date(2026, 1, 1))):
+            found = ahead.coming_up(said, thursday)
+            self.assertEqual([d for _, d in found], [day], said)
+        self.assertEqual(ahead.coming_up("Long day. I have a job interview on Monday. Wish me luck!", thursday)[0][0],
+                         "I have a job interview on Monday.")
+        for said in ("I'll talk to you tomorrow.", "What are you doing tomorrow?", "I went to the dentist on Monday.",
+                     "I'm going to bed, I'll be back tomorrow.", "See you on Friday then.",
+                     "I'm visiting you on Saturday.", "My interview was moved, it is in four months.",
+                     "*I look at the calendar: my interview is tomorrow*"):
+            self.assertEqual(ahead.coming_up(said, thursday), [], said)
+
+    def test_a_day_comes_round_a_month_three_six_and_whole_years_on(self):
+        from datetime import date
+        from pach.ahead import since
+        self.assertEqual(since(date(2025, 12, 1), date(2026, 1, 1)), ("a month", "a month ago"))
+        self.assertEqual(since(date(2025, 7, 1), date(2026, 1, 1))[0], "six months")
+        self.assertEqual(since(date(2025, 1, 1), date(2026, 1, 1))[0], "a year")
+        self.assertEqual(since(date(2023, 1, 1), date(2026, 1, 1))[0], "three years")
+        self.assertEqual(since(date(2026, 1, 31), date(2026, 2, 28))[0], "a month")     # no 31st to land on
+        for then in (date(2025, 11, 1), date(2025, 12, 2), date(2026, 1, 1), date(2025, 12, 31)):
+            self.assertIsNone(since(then, date(2026, 1, 1)), then)
+
+    def test_she_wishes_them_well_on_the_day_and_asks_how_it_went_after(self):
+        cid = self.make()
+        self.noon(1, 1)                                               # a Thursday
+        self.engine.chat(cid, "Big news. I have a job interview on Monday.")
+        kept = self.store.ahead(cid)
+        self.assertEqual([(a["text"], a["day"]) for a in kept], [("I have a job interview on Monday.", "2026-01-05")])
+        self.assertEqual(self.topics(cid), [])                        # nothing to say about it yet
+        self.engine.chat(cid, "Big news. I have a job interview on Monday.")     # said twice, kept once
+        self.assertEqual(len(self.store.ahead(cid)), 1)
+        calls = len(self.model.calls)
+        # On the day itself.
+        self.noon(1, 5)
+        self.engine.chat(cid, "Morning.")
+        self.assertIn('the user told you 4 days ago: "I have a job interview on Monday." That is today.',
+                      self.model.calls[-1][1])
+        # The day after: the wish is out of date, and she asks how it went. Once.
+        self.noon(1, 6)
+        self.engine.chat(cid, "Hello again.")
+        self.engine.chat(cid, "Still here.")
+        self.assertEqual(self.topics(cid), ['the user told you 5 days ago: "I have a job interview on Monday." '
+                                            'That was yesterday. Ask how it went.'])
+        self.assertEqual(self.store.ahead(cid), [])
+        # None of it asked anything more of the model than the replies themselves.
+        self.assertEqual(len(self.model.calls) - calls, 3)
+
+    def test_a_wake_up_brings_it_up_too_and_one_long_past_is_let_go(self):
+        cid = self.make()
+        self.noon(1, 1)
+        self.engine.chat(cid, "I'm seeing the dentist tomorrow.")
+        self.engine.chat(cid, "And my sister is visiting this weekend.")
+        self.noon(1, 3)
+        self.script('{"action": "sleep", "args": {}, "reason": "nothing to do"}')
+        self.engine.tick(cid, "timer")
+        self.assertEqual(self.topics(cid), ['the user told you 2 days ago: "I\'m seeing the dentist tomorrow." '
+                                            'That was yesterday. Ask how it went.'])
+        self.assertIn("That was yesterday. Ask how it went.", self.model.calls[-1][2])
+        # Nobody spoke for a fortnight: the weekend is too long ago to ask about out of the blue.
+        self.noon(1, 20)
+        self.engine.chat(cid, "Hello!")
+        self.assertEqual(self.store.ahead(cid), [])
+        self.assertEqual(len(self.topics(cid)), 1)
+
+    def test_the_user_can_take_one_off_the_list(self):
+        cid = self.make()
+        self.noon(1, 1)
+        self.engine.chat(cid, "I have a job interview on Monday.")
+        self.noon(1, 5)
+        self.engine.chat(cid, "Morning.")
+        aid = self.store.ahead(cid)[0]["id"]
+        self.assertEqual(self.engine.forget_ahead(cid, aid)["text"], "I have a job interview on Monday.")
+        self.assertEqual((self.store.ahead(cid), self.topics(cid)), ([], []))
+        self.assertIsNone(self.engine.forget_ahead(cid, aid))
+        self.noon(1, 6)
+        self.engine.chat(cid, "Hello.")
+        self.assertEqual(self.topics(cid), [])
+        # Said again, it is not taken up again either.
+        self.assertEqual(self.store.overview(cid)["ahead"], [])
+
+    def test_the_day_they_first_spoke_and_the_day_of_a_memory_come_round(self):
+        cid = self.make()
+        self.noon(1, 1)
+        self.engine.chat(cid, "Hello, I am new here.")
+        self.noon(1, 10)
+        self.store.add_memory(cid, "Wren and the user agreed to repaint the lamp room together.")
+        self.store.add_memory(cid, "The user's birthday is in March.", pinned=True, source="user")
+        self.noon(2, 1)
+        self.engine.chat(cid, "Morning.")
+        self.engine.chat(cid, "Still here.")
+        month = "It is a month today since you and the user first spoke. Mention it if the moment allows."
+        self.assertEqual(self.topics(cid), [month])
+        self.assertIn(month, self.model.calls[-1][1])
+        # The next day it is no longer true, and is taken away.
+        self.noon(2, 2)
+        self.engine.chat(cid, "Hello.")
+        self.assertEqual(self.topics(cid), [])
+        # A memory made in conversation comes round; one the user typed in is a fact, not a day.
+        self.noon(2, 10)
+        self.script('{"action": "sleep", "args": {}, "reason": "nothing to do"}')
+        self.engine.tick(cid, "timer")
+        self.assertEqual(self.topics(cid), ["A month ago today: Wren and the user agreed to repaint the lamp room "
+                                            "together. Bring it up if it fits, as something you remember."])
+        # Turned off, nothing is kept and nothing comes round.
+        self.engine.recall = False
+        self.noon(4, 1)
+        self.engine.chat(cid, "I have an exam tomorrow.")
+        self.assertEqual((self.store.ahead(cid), len(self.topics(cid))), ([], 1))

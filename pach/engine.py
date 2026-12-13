@@ -18,10 +18,10 @@ import threading
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import calendar, cards, memory
+from . import ahead, calendar, cards, memory
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .pictures import ASKED as _PICTURE_ASKED
@@ -29,6 +29,9 @@ from .store import CharacterConfig, RecordStore
 from .tools import ENDED as _ENDED
 from .tools import sealed as _sealed
 from .tools import MEET_KEEP, Tool, ToolContext, ToolError, _contained, _same_subject, _words, default_tools
+
+AHEAD_KEPT = 12                    # things the user has coming up that are kept at once
+AHEAD_ASK = timedelta(days=3)      # how long after the day it is still natural to ask how it went
 
 TRIAGED_TRIGGERS = {"heartbeat", "bus"}  # timers, due commitments and post-chat wakes always reach the main model
 
@@ -533,6 +536,8 @@ class TickEngine:
         self._paper_done: set = set()      # (day, world) with nothing to print
         self._paper_tries: dict = {}       # (day, world) -> times the model has been asked
         self.rhythm = True                 # ask once for her ordinary day, and tell her what part of it this is
+        # Asking after what the user said was coming up, and the days things come round again. No model is asked.
+        self.recall = True
         self._rhythm_asked: dict[int, object] = {}
         self._dayoff_asked: dict[int, object] = {}   # and for the days of her week that are not like it
         # Visits: whether the user is away, on the way or with her in person, worked out from what they say.
@@ -555,6 +560,7 @@ class TickEngine:
             self.store.delete_character(cid)
             shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
             self._sleeping.discard(cid)
+            self.store.set_setting(f"recalled:{cid}", None)
             for kept in (self._night_event, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
                 kept.pop(cid, None)
 
@@ -951,6 +957,10 @@ class TickEngine:
             self._lapse(char)
             if not regen:
                 noticing = self._notice_where(char, said, tick_id, noticed)
+        if self.recall:
+            if not regen and not unanswered:
+                self._look_ahead(cid, said)
+            self._ripen(char)
 
         topics = self.store.open_topics(cid)[-2:]
         unseen = self.store.take_undelivered_initiated(cid)
@@ -1321,6 +1331,61 @@ class TickEngine:
                          "you are writing to.")
         return "\n".join(parts)
 
+    # -- looking ahead and looking back -----------------------------------
+    def _look_ahead(self, cid: int, said: str) -> None:
+        """Keep what the user says is coming up for them, with its day, to ask after later."""
+        if len(self.store.ahead(cid)) >= AHEAD_KEPT:
+            return
+        today = _local(self.clock.now()).date()
+        for sentence, day in ahead.coming_up(said, today):
+            self.store.add_ahead(cid, sentence, day.isoformat())
+
+    def _ripen(self, char: dict) -> None:
+        """Turn what today is the day for into things to bring up: something of the user's that is
+        today or has just been, and a day that has come round again. Run before every reply and
+        wake-up; it does each thing once."""
+        cid, user = char["id"], char["config"].user_name
+        now = self.clock.now()
+        today = _local(now).date()
+        midnight = iso(datetime.combine(today, datetime.min.time()).astimezone())
+        # "That is today" and "a month ago today" are only true for the day.
+        self.store.drop_stale_topics(cid, ("the day itself", "it comes round today"), midnight)
+        for a in self.store.ahead(cid):
+            day, said_on = date.fromisoformat(a["day"]), _local(a["said_at"]).date()
+            told = f'{user} told you {ahead.days_ago(said_on, today)}: "{a["text"]}"'
+            if day == today and a["status"] == "waiting" and said_on < today:
+                tid = self.store.add_topic(cid, f"{told} That is today. Wish them well with it, or ask how it is going.",
+                                           "the day itself")
+                self.store.set_ahead(a["id"], "today", tid)
+            elif day < today:
+                if a["topic_id"]:
+                    self.store.close_topic(cid, a["topic_id"], "dropped")
+                if today - day > AHEAD_ASK:
+                    self.store.set_ahead(a["id"], "missed")      # too long ago to ask after out of the blue
+                    continue
+                tid = self.store.add_topic(
+                    cid, f"{told} That was {ahead.days_ago(day, today)}. Ask how it went.", "they said it was coming up")
+                self.store.set_ahead(a["id"], "asked", tid)
+        if self.store.setting(f"recalled:{cid}") == today.isoformat():
+            return
+        self.store.set_setting(f"recalled:{cid}", today.isoformat())
+        first = self.store.first_chat(cid)
+        span = ahead.since(_local(first).date(), today) if first else None
+        if span:
+            self.store.add_topic(cid, f"It is {span[0]} today since you and {user} first spoke. Mention it if the "
+                                      "moment allows.", "it comes round today")
+            return
+        for m in self.store.memories(cid):
+            span = ahead.since(_local(m["created_at"]).date(), today) if m["source"] != "user" else None
+            if span:
+                self.store.add_topic(cid, f"{span[1].capitalize()} today: {m['text']} Bring it up if it fits, as "
+                                          "something you remember.", "it comes round today")
+                return
+
+    def forget_ahead(self, cid: int, aid: int) -> dict | None:
+        """The user takes something off the list of what the character will ask after."""
+        return self.store.drop_ahead(cid, aid)
+
     # -- visits ----------------------------------------------------------
     def where(self, cid: int) -> dict:
         """Where the user is: {"state": away | coming | here, "due_at", "ts"}. Reads only.
@@ -1645,6 +1710,9 @@ class TickEngine:
         # A quiet spell in a visit: this wake-up is about whether to say something to them.
         lull = (here and quiet is not None and quiet >= VISIT_QUIET and not arc
                 and trigger in ("heartbeat", "timer"))
+
+        if self.recall and trigger != "night":
+            self._ripen(char)
 
         # Triage: a cheap model decides whether a low-signal wake is worth the main model.
         if trigger in TRIAGED_TRIGGERS and not arc and not lull:

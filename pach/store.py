@@ -151,6 +151,15 @@ CREATE TABLE IF NOT EXISTS days_off (
     character_id INTEGER PRIMARY KEY REFERENCES characters(id),
     days TEXT NOT NULL                  -- JSON list of weekdays, 0 for Monday; no row = not worked out yet
 );
+CREATE TABLE IF NOT EXISTS ahead (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    text TEXT NOT NULL,                 -- the user's own sentence about something of theirs coming up
+    day TEXT NOT NULL,                  -- the local date it is on
+    said_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'waiting',  -- waiting | today | asked | missed | dropped
+    topic_id INTEGER                    -- the thing to bring up that it has turned into
+);
 CREATE TABLE IF NOT EXISTS presence (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
@@ -691,6 +700,40 @@ class RecordStore:
             if row and row["offered"] >= retire_after:
                 self.close_topic(cid, tid, "raised")
 
+    def drop_stale_topics(self, cid: int, why: tuple[str, ...], before: str) -> None:
+        """Things to bring up that were only true of a day now past."""
+        marks = ",".join("?" * len(why))
+        self._exec(f"UPDATE topics SET status='dropped', closed_at=? WHERE character_id=? AND status='open'"
+                   f" AND why IN ({marks}) AND created_at < ?", (self._now(), cid, *why, before))
+
+    # -- what the user has coming up --------------------------------------
+    def add_ahead(self, cid: int, text: str, day: str) -> int | None:
+        """Keep something the user said is coming up. None if it is already kept, or was taken off."""
+        if self._one("SELECT id FROM ahead WHERE character_id=? AND text=? AND day=?", (cid, text, day)):
+            return None
+        return self._exec("INSERT INTO ahead(character_id, text, day, said_at) VALUES (?,?,?,?)",
+                          (cid, text, day, self._now()))
+
+    def ahead(self, cid: int) -> list[dict]:
+        """What is still to come, or still to be asked after, soonest first."""
+        return self._all("SELECT * FROM ahead WHERE character_id=? AND status IN ('waiting', 'today')"
+                         " ORDER BY day, id", (cid,))
+
+    def set_ahead(self, aid: int, status: str, topic_id: int | None = None) -> None:
+        self._exec("UPDATE ahead SET status=?, topic_id=COALESCE(?, topic_id) WHERE id=?", (status, topic_id, aid))
+
+    def drop_ahead(self, cid: int, aid: int) -> dict | None:
+        row = self._one("SELECT * FROM ahead WHERE character_id=? AND id=? AND status IN ('waiting', 'today')", (cid, aid))
+        if row:
+            self.set_ahead(aid, "dropped")
+            if row["topic_id"]:
+                self.close_topic(cid, row["topic_id"], "dropped")
+        return row
+
+    def first_chat(self, cid: int) -> str | None:
+        """When the user and the character first spoke."""
+        return self._one("SELECT MIN(ts) AS ts FROM events WHERE character_id=? AND type='chat'", (cid,))["ts"]
+
     # -- relationships ---------------------------------------------------
     def get_relationship(self, cid: int, party: str) -> dict | None:
         return self._one("SELECT * FROM relationships WHERE character_id=? AND party=?", (cid, party))
@@ -1091,6 +1134,7 @@ class RecordStore:
             "rhythm": self.rhythm(cid),
             "rhythm_off": self.rhythm(cid, "off"),
             "days_off": self.days_off(cid),
+            "ahead": [pick(a, ("id", "text", "day", "said_at", "status")) for a in self.ahead(cid)],
             "presence": self.presence(cid),
             "events": rows[::-1],
             "marked": self.marked(cid, limit=200),

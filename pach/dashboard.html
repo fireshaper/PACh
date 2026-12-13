@@ -786,7 +786,7 @@ function drawHead(c) {
 
 function drawTabs(c) {
   const tabs = [['chat', 'Chat', null], ['feed', 'Feed', c.events.length], ['memories', 'Memories', c.memories.length],
-    ['mind', `On ${c.name}'s mind`, c.topics.length + c.commitments.length + c.arcs.filter((a) => a.status === 'open').length], ['card', 'Card', null]];
+    ['mind', `On ${c.name}'s mind`, c.topics.length + c.commitments.length + (c.ahead || []).length + c.arcs.filter((a) => a.status === 'open').length], ['card', 'Card', null]];
   return el('div', { class: 'tabs' }, tabs.map(([id, label, n]) =>
     el('button', { class: `tab${tab === id ? ' on' : ''}`, onclick: () => { location.hash = `${slug(c.name)}/${id}`; } },
       label, n === null ? null : el('span', {}, String(n)))));
@@ -1212,6 +1212,13 @@ function drawMind(c) {
       el('small', {}, [t.why ? `Because ${t.why}` : null, `added ${ago(t.created_at)}`,
         t.offered ? `offered in ${t.offered} repl${t.offered === 1 ? 'y' : 'ies'}` : 'not offered yet']
         .filter(Boolean).join(' · ')))), 'Nothing waiting.'),
+    el('h2', {}, `Will ask ${c.user} about`),
+    rows((c.ahead || []).map((a) => el('div', { class: 'row' }, `“${a.text}”`,
+      el('small', {}, [`${a.status === 'today' ? 'today' : new Date(a.day + 'T12:00').toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}`,
+        `said ${ago(a.said_at)}`, a.status === 'today' ? `${c.name} asks how it went from tomorrow` : `${c.name} asks how it went the day after`].join(' · ')),
+      el('button', { class: 'mark', title: `${c.name} will not ask about this`,
+        onclick: () => forget(c, 'ahead', a, `Have ${c.name} not ask about this?\n\n${a.text}`) }, '×'))),
+      `Nothing yet. When you say something of yours is coming up ("I have an interview on Thursday"), ${c.name} keeps it, and asks how it went afterwards.`),
     el('h2', {}, 'Means to do'),
     rows(c.commitments.map((k) => el('div', { class: 'row' }, k.text,
       el('small', {}, [k.to_party && k.to_party !== 'self' ? `owed to ${k.to_party}` : null,
