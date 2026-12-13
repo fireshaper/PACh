@@ -153,6 +153,31 @@ class SameWorldTests(Base):
         self.say(self.ada, "Bo", self.HELLO)
         self.assertEqual(self.between(self.bo, self.ada), [])
 
+    def test_what_is_written_to_another_character_does_not_reach_the_user(self):
+        for text in ("Bo, the mail boat brought your parcel of clock oil.",
+                     "Hey Bo! Shall I send the clock oil on with Tam on Thursday?",
+                     "Good morning, Bo. The lamp glass cracked in the night."):
+            self.script(act("message_user", text=text))
+            self.engine.tick(self.ada, "timer")
+            self.assertIn("that is written to Bo, and this goes to Rory. Nothing sent. To reach Bo, use "
+                          "message_character", self.model.calls[-1][2], text)
+        self.script(act("message_user", to="Bo", text="The mail boat brought your parcel of clock oil."))
+        self.engine.tick(self.ada, "timer")
+        self.assertEqual(self.store.outbox(self.ada), [])
+        # Told what to use, she uses it, and it goes where it was meant.
+        self.script(act("message_user", text="Bo, the gear you cut for the lamp runs true."),
+                    act("message_character", to="Bo", text="The gear you cut for the lamp runs true."))
+        self.engine.tick(self.ada, "timer")
+        self.assertEqual(self.between(self.bo, self.ada), ["Ada: The gear you cut for the lamp runs true."])
+        self.assertEqual(self.store.outbox(self.ada), [])
+        # Telling the user about Bo is another thing, and so is a message that names them both.
+        for text in ("Bo came by with the clock oil today, and stayed for tea.",
+                     "Bo, Rory. Bo is the one who mends the clocks; I thought you should know his name."):
+            self.script(act("message_user", text=text))
+            self.engine.tick(self.ada, "timer")
+            self.clock.advance(timedelta(hours=2))
+        self.assertEqual(len(self.store.outbox(self.ada)), 2)
+
     def test_one_says_something_and_the_other_is_woken_to_answer(self):
         self.engine.tick(self.ada, "timer")
         first = self.model.calls[-1]

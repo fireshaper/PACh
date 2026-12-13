@@ -260,6 +260,19 @@ def message_user(ctx: ToolContext, args: dict) -> str:
     text = str(args.get("text", "")).strip()
     if not text:
         raise ToolError("text is required")
+    # A small model reaches for this to write to someone else in her world, and the user then finds a
+    # message to them in their own conversation. Who it is written to is read from how it opens, and
+    # from a "to" it was not asked for.
+    user = ctx.config.user_name
+    named = str(args.get("to") or args.get("recipient") or "").strip().lower()
+    for name in ctx.others or {}:
+        if name.lower() == user.lower():
+            continue
+        opens = re.match(rf"(?i)\W*(?:(?:hey|hi|hello|dear|oh|so|well|listen|(?:good )?(?:morning|afternoon|evening))"
+                         rf"[\s,]+)?{re.escape(name)}\s*[,:;!.?\u2014\u2013-]", text)
+        if named == name.lower() or (opens and not re.search(rf"(?i)\b{re.escape(user)}\b", text[:80])):
+            raise ToolError(f"that is written to {name}, and this goes to {user}. Nothing sent. To reach {name}, "
+                            f"use message_character")
     if ctx.store.initiated_messages_today(ctx.character_id) >= ctx.config.daily_message_cap:
         raise ToolError("daily message cap reached")
     sent = ctx.store.outbox(ctx.character_id)
