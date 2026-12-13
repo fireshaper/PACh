@@ -579,7 +579,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     person["asleep_until"] = wake.isoformat() if wake else None
                     person["usual"] = engine.usual_part(person["id"]) if engine and not wake else None
                     # Whether an ordinary day is kept at all, and the hours it may cover.
-                    person["day"] = {"on": engine.rhythm, "waking": list(engine._waking())} if engine else None
+                    person["day"] = {"on": engine.rhythm, "waking": list(engine._waking()),
+                                     "today": engine.day_kind(person["id"])} if engine else None
                     if engine:
                         person["presence"] = engine.where(person["id"])     # a visit gone quiet reads as over
                     # The date as they have it today: None when it is the real one, "" when they have none.
@@ -941,7 +942,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             self._json(200, {"changed": changed})
 
         def _day(self, cid: str) -> None:
-            """The dashboard's Save on a character's ordinary day, or its "Write it again". JSON only."""
+            """The dashboard's Save on a character's ordinary day or day off, its ticks for which days
+            are days off, or its "Write it again". JSON only."""
             raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 10_000))
             if not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
                 return self._error(404, "no such character")
@@ -958,13 +960,24 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 engine.forget_day(int(cid))
                 print(f"[{time.strftime('%H:%M')}] dashboard  {name}'s ordinary day is to be written again", flush=True)
                 return self._json(200, {"day": []})
-            if not isinstance(body, dict) or set(body) != {"text"} or not isinstance(body["text"], str):
-                return self._error(400, 'give "text", a line for each part of the day, or "again": true')
+            if isinstance(body, dict) and set(body) == {"days_off"}:
+                try:
+                    days = engine.set_days_off(int(cid), body["days_off"])
+                except ValueError as e:
+                    return self._error(400, str(e)[0].upper() + str(e)[1:] + ".")
+                print(f"[{time.strftime('%H:%M')}] dashboard  {name}'s days off set ({len(days)})", flush=True)
+                return self._json(200, {"days_off": days})
+            if (not isinstance(body, dict) or not {"text"} <= set(body) <= {"text", "kind"}
+                    or not isinstance(body["text"], str) or body.get("kind", "day") not in ("day", "off")):
+                return self._error(400, 'give "text", a line for each part of the day (and "kind": "off" for a day '
+                                        'off), or "days_off", or "again": true')
+            kind = body.get("kind", "day")
             try:
-                day = engine.set_day(int(cid), body["text"])
+                day = engine.set_day(int(cid), body["text"], kind)
             except ValueError as e:
                 return self._error(400, str(e)[0].upper() + str(e)[1:] + ".")
-            print(f"[{time.strftime('%H:%M')}] dashboard  {name}'s ordinary day edited ({len(day)} parts)", flush=True)
+            print(f"[{time.strftime('%H:%M')}] dashboard  {name}'s {'day off' if kind == 'off' else 'ordinary day'} "
+                  f"edited ({len(day)} parts)", flush=True)
             self._json(200, {"day": [{"from_hour": h, "doing": d} for h, d in day]})
 
         def _limits(self, cid: str) -> None:

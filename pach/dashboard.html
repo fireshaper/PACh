@@ -77,6 +77,7 @@ a.chip { display: inline-block; text-decoration: none; }
   font-size: 13px; color: var(--soft); }
 .chip.on { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 .chip.danger { color: var(--bad); border-color: var(--bad); }
+.daysoff { margin: 0 0 10px; }
 .add { width: 100%; margin-top: 8px; padding: 8px; border: 1px dashed var(--line); border-radius: 10px; background: none;
   color: var(--soft); cursor: pointer; text-align: center; }
 .add:hover, .add.on { background: var(--panel); color: var(--ink); }
@@ -548,7 +549,7 @@ SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character l
     ['peer_messages', 'Messages to each other', 'how many times a day a character may get in touch with others whose cards name the same world; 0 for never'],
     ['meetings', 'Meetings in person', 'how many times a day a character may meet another from the same world face to face, played out between them a line each in turn; 0 for never'],
     ['moods', 'Moods', 'Ask characters how they feel after something has happened, and let it colour what they say.', 'check'],
-    ['rhythm', 'An ordinary day', 'Give each character a usual day, so they know what they would be doing at this hour.', 'check'],
+    ['rhythm', 'An ordinary day', 'Give each character a usual day, and a day off for the days they do not work, so they know what they would be doing at this hour.', 'check'],
     ['visits', 'Visits', 'Work out from what you say whether you are with a character in person, on your way, or gone.', 'check'],
     ['paper', 'The morning paper', 'Each morning, write up what the characters of each world did the day before as a short newspaper, on the Everyone page. It costs one request to the model a day for each world.', 'check']] };
 
@@ -989,7 +990,7 @@ function widgetFor(c) {
       el('div', {}, el('b', {}, c.name, freshIn(c).length ? el('span', { class: 'fresh' }, `${freshIn(c).length} new`) : null),
         el('small', {}, `${statusOf(c)}${c.mood && !c.asleep_until ? ` · feeling ${c.mood.text}` : ''}`)),
       el('i', { class: `dot ${c.asleep_until ? 'asleep' : c.status}` })),
-    c.usual ? fact('Around now, usually', c.usual.doing) : null,
+    c.usual ? fact(c.day && c.day.today === 'off' ? 'Around now, on a day off' : 'Around now, usually', c.usual.doing) : null,
     note ? fact(`Latest from their day · ${ago(note.ts)}`, el('span', { class: 'clamp' }, note.text), 'told')
       : fact('Latest from their day', 'Nothing written yet'),
     el('div', { class: 'pair' },
@@ -1137,33 +1138,53 @@ async function saveDay(c, body) {
   drawBody();
 }
 
-/** Their ordinary day: its parts with Edit and "Write it again", or the box it is being rewritten in. */
-function drawDay(c, hour) {
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/** One of their two routines: its parts with Edit, or the box it is being rewritten in. `off` is the day off. */
+function drawRoutine(c, hour, off) {
   const can = c.day, [up, bed] = can ? can.waking : [7, 23];
-  if (editing && editing.id === c.id && editing.key === 'day') {
-    return [el('h2', {}, 'An ordinary day'),
-      el('textarea', { class: 'edit routine', id: 'edit', 'aria-label': 'An ordinary day, a line for each part',
+  const key = off ? 'dayoff' : 'day', title = off ? 'A day off' : 'An ordinary day';
+  const parts = off ? c.rhythm_off : c.rhythm;
+  if (editing && editing.id === c.id && editing.key === key) {
+    return [el('h2', {}, title),
+      el('textarea', { class: 'edit routine', id: 'edit', 'aria-label': `${title}, a line for each part`,
         oninput: (ev) => { editing.text = ev.target.value; } }, editing.text),
       el('div', { class: 'tools' },
-        el('button', { class: 'chip on', onclick: () => saveDay(c, { text: editing.text }) }, 'Save'),
+        el('button', { class: 'chip on', onclick: () => saveDay(c, off ? { text: editing.text, kind: 'off' } : { text: editing.text }) }, 'Save'),
         el('button', { class: 'chip', onclick: () => { editing = null; refresh().then(drawBody); } }, 'Cancel'),
         el('span', { class: editing.note ? 'hint bad' : 'hint' }, editing.note
-          || `A line for each part: the hour it begins, then what ${c.name} does, like "09:00 mending nets". Up to 12 parts, on the hour, between ${hour(up)} and ${hour(bed)}. Takes effect at the next reply or wake-up.`))];
+          || `A line for each part: the hour it begins, then what ${c.name} does, like "${off ? '10:00 a walk along the shore' : '09:00 mending nets'}". Up to 12 parts, on the hour, between ${hour(up)} and ${hour(bed)}. Takes effect at the next reply or wake-up.`))];
   }
-  const text = c.rhythm.map((p) => `${hour(p.from_hour)} ${p.doing}`).join('\n');
+  const text = parts.map((p) => `${hour(p.from_hour)} ${p.doing}`).join('\n');
+  const today = can && can.today === (off ? 'off' : 'day');       // the routine today follows
+  const days = c.days_off || [];
+  const tick = (d) => saveDay(c, { days_off: days.includes(d) ? days.filter((x) => x !== d) : [...days, d] });
   return [
-    el('h2', {}, 'An ordinary day', can ? el('button', { class: 'mark',
-      onclick: () => { editing = { id: c.id, key: 'day', text }; drawBody(); document.getElementById('edit').focus(); } },
-      c.rhythm.length ? 'Edit' : 'Write it') : null,
-      can && can.on && c.rhythm.length ? el('button', { class: 'mark', onclick: () => {
-        if (confirm(`Throw away ${c.name}'s ordinary day and have it worked out again from the card?\n\nIt is written afresh at ${c.name}'s next wake-up. Anything you changed in it by hand is lost.`)) saveDay(c, { again: true });
+    el('h2', {}, title, can ? el('button', { class: 'mark',
+      onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } },
+      parts.length ? 'Edit' : 'Write it') : null,
+      !off && can && can.on && parts.length ? el('button', { class: 'mark', onclick: () => {
+        if (confirm(`Throw away ${c.name}'s ordinary day and day off, and have them worked out again from the card?\n\nThey are written afresh at ${c.name}'s next wake-ups. Anything you changed in them by hand is lost.`)) saveDay(c, { again: true });
       } }, 'Write it again') : null),
-    rows(c.rhythm.map((p) => el('div', { class: 'row' }, el('b', {}, hour(p.from_hour)), ` ${p.doing}`,
-      c.usual && p.from_hour === c.usual.from_hour ? el('small', {}, 'around now') : null)),
-      can && !can.on ? 'None. "An ordinary day" is switched off on the Settings page, so one you write here is kept but not used.'
-        : `Not worked out yet. It is written from the card at ${c.name}'s next wake-up, or you can write it yourself.`),
-    can && !can.on && c.rhythm.length ? el('p', { class: 'hint' }, '"An ordinary day" is switched off on the Settings page, so this is kept but not used.') : null,
+    off && can ? el('div', { class: 'tools daysoff', role: 'group', 'aria-label': `${c.name}'s days off` },
+      WEEKDAYS.map((name, d) => el('button', { class: `chip${days.includes(d) ? ' on' : ''}`, 'aria-pressed': String(days.includes(d)),
+        onclick: () => tick(d) }, name)),
+      el('span', { class: 'hint' }, !parts.length ? 'The days this routine is for, once it is written.'
+        : days.length ? `${c.name} follows this on the days picked out, and the ordinary day on the rest.`
+          : 'No day is picked out, so this is kept but not used.')) : null,
+    rows(parts.map((p) => el('div', { class: 'row' }, el('b', {}, hour(p.from_hour)), ` ${p.doing}`,
+      today && c.usual && p.from_hour === c.usual.from_hour ? el('small', {}, 'around now') : null)),
+      can && !can.on ? `None. "An ordinary day" is switched off on the Settings page, so one you write here is kept but not used.`
+        : off ? (c.days_off && !c.days_off.length && c.rhythm.length ? `None: every day of ${c.name}'s week goes like the ordinary day. Write one here if some days should differ.`
+          : `Not worked out yet. It is written from the card at one of ${c.name}'s next wake-ups, once the ordinary day is known, or you can write it yourself.`)
+          : `Not worked out yet. It is written from the card at ${c.name}'s next wake-up, or you can write it yourself.`),
+    can && !can.on && parts.length ? el('p', { class: 'hint' }, '"An ordinary day" is switched off on the Settings page, so this is kept but not used.') : null,
   ];
+}
+
+/** Their ordinary day, and the day off that takes its place on some days of the week. */
+function drawDay(c, hour) {
+  return [...drawRoutine(c, hour, false), ...drawRoutine(c, hour, true)];
 }
 
 function drawMind(c) {

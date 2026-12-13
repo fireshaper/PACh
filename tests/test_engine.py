@@ -182,6 +182,116 @@ class RhythmTests(Base):
         self.engine.tick(cid, "timer")
         self.assertEqual([c[0] for c in self.model.calls].count("rhythm"), 2)
 
+    OFF = json.dumps({"days_off": ["Saturday", "sun", "Caturday", 4], "day": [
+        {"from": 8, "doing": "a slow breakfast"}, {"from": 10, "doing": "walking the shore."},
+        {"from": 14, "doing": "letters and the garden"}, {"from": 2, "doing": "not a waking hour"}]})
+
+    def to_weekday(self, day):
+        """Move the clock on to ten in the morning of the next such weekday (0 for Monday)."""
+        local = self.clock.now().astimezone()
+        self.clock.advance(timedelta(days=(day - local.weekday()) % 7 or 7))
+
+    def test_her_days_off_are_asked_about_later_and_have_a_routine_of_their_own(self):
+        cid = self.make()
+        self.script(self.DAY, purpose="rhythm")
+        self.script(self.OFF, purpose="dayoff")
+        self.engine.tick(cid, "timer")
+        self.assertEqual([c[0] for c in self.model.calls], ["rhythm", "decide"])      # not both on one wake-up
+        self.assertIsNone(self.store.days_off(cid))
+        self.engine.tick(cid, "timer")
+        asked = next(c for c in self.model.calls if c[0] == "dayoff")
+        self.assertIn("09:00 mending nets on the slip", asked[1])                     # told the day it is not like
+        self.assertEqual(self.store.days_off(cid), [5, 6])
+        self.assertEqual([(p["from_hour"], p["doing"]) for p in self.store.rhythm(cid, "off")],
+                         [(8, "a slow breakfast"), (10, "walking the shore"), (14, "letters and the garden")])
+        self.assertEqual(len(self.store.rhythm(cid)), 4)                               # her ordinary day is as it was
+        self.assertIn("A day off (Saturday and Sunday): 08:00 a slow breakfast; 10:00 walking the shore; "
+                      "14:00 letters and the garden", [e["text"] for e in self.store.feed(cid)])
+        self.engine.tick(cid, "timer")
+        self.assertEqual([c[0] for c in self.model.calls].count("dayoff"), 1)         # asked once
+        # A working day goes by the one, a day off by the other, and she is told which it is.
+        self.to_weekday(2)
+        self.assertEqual((self.engine.day_kind(cid), self.engine.usual(cid)), ("day", "mending nets on the slip"))
+        self.engine.tick(cid, "timer")
+        self.assertIn("\nYour usual routine at this hour: mending nets on the slip.\n", self.model.calls[-1][2])
+        self.to_weekday(5)
+        self.assertEqual((self.engine.day_kind(cid), self.engine.usual(cid)), ("off", "walking the shore"))
+        self.engine.tick(cid, "timer")
+        self.assertIn("\nToday is one of your days off. Your usual routine at this hour: walking the shore.\n",
+                      self.model.calls[-1][2])
+        self.engine.chat(cid, "Busy?")
+        self.assertIn("Today is one of your days off. Your usual routine at this hour: walking the shore. It is what",
+                      self.model.calls[-1][1])
+        shown = self.store.overview(cid)
+        self.assertEqual((len(shown["rhythm_off"]), shown["days_off"]), (3, [5, 6]))
+
+    def test_a_week_of_days_all_alike_keeps_the_one_routine(self):
+        cid = self.make()
+        self.script(self.DAY, purpose="rhythm")
+        self.engine.tick(cid, "timer")
+        self.engine.tick(cid, "timer")          # the stock answer: no days off
+        self.assertEqual((self.store.days_off(cid), self.store.rhythm(cid, "off")), ([], []))
+        self.to_weekday(6)
+        self.assertEqual((self.engine.day_kind(cid), self.engine.usual(cid)), ("day", "mending nets on the slip"))
+        self.engine.tick(cid, "timer")
+        self.assertEqual([c[0] for c in self.model.calls].count("dayoff"), 1)         # settled: not asked again
+
+    def test_days_off_with_no_usable_day_are_asked_about_again_the_next_day(self):
+        cid = self.make()
+        self.script(self.DAY, purpose="rhythm")
+        self.script('{"days_off": ["Sunday"], "day": [{"from": 9, "doing": "rest"}]}', "not json at all", purpose="dayoff")
+        self.engine.tick(cid, "timer")
+        self.engine.tick(cid, "timer")
+        self.engine.tick(cid, "timer")
+        self.assertEqual([c[0] for c in self.model.calls].count("dayoff"), 1)
+        self.assertIsNone(self.store.days_off(cid))
+        self.clock.advance(timedelta(days=1))
+        self.engine.tick(cid, "timer")
+        self.assertEqual([c[0] for c in self.model.calls].count("dayoff"), 2)
+        self.assertIsNone(self.store.days_off(cid))
+
+    def test_the_user_can_write_the_day_off_and_pick_its_days(self):
+        cid = self.make()
+        self.engine.set_day(cid, "7 lighting the stove\n9 mending nets\n13 the logbooks")
+        day = self.engine.set_day(cid, "10 a walk along the shore\n8 a slow breakfast", "off")
+        self.assertEqual(day, [(8, "a slow breakfast"), (10, "a walk along the shore")])
+        self.assertEqual(self.store.days_off(cid), [5, 6])             # the weekend, until told otherwise
+        self.assertEqual(len(self.store.rhythm(cid)), 3)
+        self.assertIn("A day off, as set on the dashboard: 08:00 a slow breakfast; 10:00 a walk along the shore",
+                      [e["text"] for e in self.store.feed(cid)])
+        for bad in ("Sunday", [7], [1, 1], [True], list(range(7))):
+            with self.assertRaises(ValueError):
+                self.engine.set_days_off(cid, bad)
+        self.assertEqual(self.engine.set_days_off(cid, [2, 0]), [0, 2])
+        self.assertIn("Days off, as set on the dashboard: Monday and Wednesday", [e["text"] for e in self.store.feed(cid)])
+        self.to_weekday(2)
+        self.assertEqual(self.engine.usual(cid), "a walk along the shore")
+        self.to_weekday(5)
+        self.assertEqual(self.engine.usual(cid), "mending nets")
+        self.engine.tick(cid, "timer")
+        self.assertNotIn("dayoff", [c[0] for c in self.model.calls])    # the user's: the model is not asked
+        self.engine.set_days_off(cid, [])
+        self.to_weekday(2)
+        self.assertEqual(self.engine.day_kind(cid), "day")
+        # Thrown away, both are worked out again.
+        self.engine.forget_day(cid)
+        self.assertEqual((self.store.rhythm(cid), self.store.rhythm(cid, "off"), self.store.days_off(cid)), ([], [], None))
+
+    def test_an_older_record_gains_the_day_off(self):
+        import sqlite3
+        from pach.store import RecordStore
+        path = self.root / "old.db"
+        db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE rhythm (id INTEGER PRIMARY KEY, character_id INTEGER NOT NULL, "
+                         "from_hour INTEGER NOT NULL, doing TEXT NOT NULL); "
+                         "INSERT INTO rhythm(character_id, from_hour, doing) VALUES (1, 9, 'mending nets');")
+        db.commit()
+        db.close()
+        old = RecordStore(path, self.clock)
+        self.addCleanup(old.close)
+        self.assertEqual(old.rhythm(1), [{"from_hour": 9, "doing": "mending nets"}])
+        self.assertEqual((old.rhythm(1, "off"), old.days_off(1)), ([], None))
+
     def test_the_day_follows_the_hours_she_sleeps(self):
         cid = self.make()
         self.engine.sleep_hours = (23, 6)

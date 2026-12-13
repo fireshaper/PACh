@@ -69,7 +69,7 @@ def extract_json(text: str) -> dict | None:
 class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
-    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500, "presence": 60,
+    MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500, "dayoff": 500, "presence": 60,
                   "picture": 220, "looks": 160, "meetnote": 160, "paper": 700}
 
     # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
@@ -95,6 +95,11 @@ class OpenAICompatBackend:
                        "type": "object", "properties": {"from": {"type": "integer"}, "doing": _TEXT},
                        "required": ["from", "doing"]}}},
                    "required": ["day"]},
+        "dayoff": {"type": "object",
+                   "properties": {"days_off": _LIST, "day": {"type": "array", "items": {
+                       "type": "object", "properties": {"from": {"type": "integer"}, "doing": _TEXT},
+                       "required": ["from", "doing"]}}},
+                   "required": ["days_off", "day"]},
         "picture": {"type": "object", "properties": {"in_picture": {"type": "boolean"}, "prompt": _TEXT},
                     "required": ["in_picture", "prompt"]},
         "presence": {"type": "object",
@@ -185,6 +190,7 @@ class ScriptedModel:
         "arcs": '{"threads": []}',
         "mood": '{"mood": ""}',
         "rhythm": '{"day": []}',
+        "dayoff": '{"days_off": [], "day": []}',
         "presence": '{"where": "same", "minutes": null}',
         "picture": '{"in_picture": true, "prompt": "standing in a doorway, morning light"}',
         "looks": "woman in her thirties, dark hair tied back, grey eyes, a worn wool jumper",
@@ -305,6 +311,14 @@ class DemoModel:
                                    {"from": 13, "doing": "a midday meal"},
                                    {"from": 14, "doing": "the day's work"},
                                    {"from": 19, "doing": "supper and time to myself"}]})
+
+    def _dayoff(self, user: str) -> str:
+        return json.dumps({"days_off": ["Saturday", "Sunday"],
+                           "day": [{"from": 8, "doing": "a slow breakfast"},
+                                   {"from": 10, "doing": "errands and a walk"},
+                                   {"from": 13, "doing": "a midday meal"},
+                                   {"from": 15, "doing": "time to myself"},
+                                   {"from": 19, "doing": "supper and an early night"}]})
 
     def _reflect(self, user: str) -> str:
         ids = [int(i) for i in re.findall(r"\[e(\d+)\]", user)][:2]

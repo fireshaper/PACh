@@ -144,7 +144,12 @@ CREATE TABLE IF NOT EXISTS rhythm (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
     from_hour INTEGER NOT NULL,         -- local hour this part of her ordinary day begins
-    doing TEXT NOT NULL
+    doing TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'day'    -- 'day' for an ordinary day, 'off' for a day off
+);
+CREATE TABLE IF NOT EXISTS days_off (
+    character_id INTEGER PRIMARY KEY REFERENCES characters(id),
+    days TEXT NOT NULL                  -- JSON list of weekdays, 0 for Monday; no row = not worked out yet
 );
 CREATE TABLE IF NOT EXISTS presence (
     id INTEGER PRIMARY KEY,
@@ -274,6 +279,10 @@ class RecordStore:
         if "delivered_at" not in {r[1] for r in self._db.execute("PRAGMA table_info(messages)")}:
             self._db.execute("ALTER TABLE messages ADD COLUMN delivered_at TEXT")
             self._db.execute("UPDATE messages SET delivered_at=ts")
+            self._db.commit()
+        # Added later: a second routine, for days off.
+        if "kind" not in {r[1] for r in self._db.execute("PRAGMA table_info(rhythm)")}:
+            self._db.execute("ALTER TABLE rhythm ADD COLUMN kind TEXT NOT NULL DEFAULT 'day'")
             self._db.commit()
         # Added later: the user's mark on one of her notes or lines.
         if "mark" not in {r[1] for r in self._db.execute("PRAGMA table_info(events)")}:
@@ -1016,13 +1025,24 @@ class RecordStore:
         return row if row and row["text"] and self.clock.now() - parse(row["ts"]) < lasts else None
 
     # -- rhythm: the parts of her ordinary day, in order -----------------
-    def set_rhythm(self, cid: int, parts: list[tuple[int, str]]) -> None:
-        self._exec("DELETE FROM rhythm WHERE character_id=?", (cid,))
+    def set_rhythm(self, cid: int, parts: list[tuple[int, str]], kind: str = "day") -> None:
+        self._exec("DELETE FROM rhythm WHERE character_id=? AND kind=?", (cid, kind))
         for hour, doing in parts:
-            self._exec("INSERT INTO rhythm(character_id, from_hour, doing) VALUES (?,?,?)", (cid, hour, doing))
+            self._exec("INSERT INTO rhythm(character_id, from_hour, doing, kind) VALUES (?,?,?,?)",
+                       (cid, hour, doing, kind))
 
-    def rhythm(self, cid: int) -> list[dict]:
-        return self._all("SELECT from_hour, doing FROM rhythm WHERE character_id=? ORDER BY id", (cid,))
+    def rhythm(self, cid: int, kind: str = "day") -> list[dict]:
+        return self._all("SELECT from_hour, doing FROM rhythm WHERE character_id=? AND kind=? ORDER BY id", (cid, kind))
+
+    def days_off(self, cid: int) -> list[int] | None:
+        """The weekdays (0 for Monday) that are days off for her. None while that is not worked out."""
+        row = self._one("SELECT days FROM days_off WHERE character_id=?", (cid,))
+        return json.loads(row["days"]) if row else None
+
+    def set_days_off(self, cid: int, days: list[int] | None) -> None:
+        self._exec("DELETE FROM days_off WHERE character_id=?", (cid,))
+        if days is not None:
+            self._exec("INSERT INTO days_off(character_id, days) VALUES (?,?)", (cid, json.dumps(sorted(set(days)))))
 
     # -- presence: whether the user is with her in person ----------------
     def set_presence(self, cid: int, state: str, due_at: datetime | None = None) -> None:
@@ -1069,6 +1089,8 @@ class RecordStore:
             "mood": self.mood(cid),
             "meetings": self._meetings_shown(cid),
             "rhythm": self.rhythm(cid),
+            "rhythm_off": self.rhythm(cid, "off"),
+            "days_off": self.days_off(cid),
             "presence": self.presence(cid),
             "events": rows[::-1],
             "marked": self.marked(cid, limit=200),

@@ -162,6 +162,19 @@ Reply with ONE JSON object and nothing else:
 Five to eight parts, in order, the first beginning at {up_hour}. Work, meals, chores and time to yourself, as
 they fit who you are and where you live as written below. Only the routine: nothing that happens just once."""
 
+# And the days that do not go like that: a model told only of one routine has her at work every day.
+DAYOFF_SYSTEM = """You are {name}. This is an ordinary working day of yours:
+{day}
+Not every day of the week need go like that. Reply with ONE JSON object and nothing else:
+{{"days_off": [<the days of the week you do not work, like "Saturday", "Sunday">], "day": [{{"from": <the hour this part begins, 0 to 23>, "doing": "<what you are usually doing then, in a few words>"}}]}}
+"days_off": the days that are different for you, as fits who you are and where you live as written below.
+An empty list if every day of your week is alike.
+"day": one of those days laid out, from getting up at {up} to going to bed at {bed}. Five to eight parts, in
+order, the first beginning at {up_hour}. Rest, errands, people and time to yourself: no work. Only the
+routine: nothing that happens just once. An empty list if "days_off" is empty."""
+
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
 # Sentences of a reply that say something about her own life: these are kept, so that she says the same
 # thing next month. Not questions, and not what she only might do.
 PRESENCE_SYSTEM = """Work out where {user} is, from what {user} has just said to {name}.
@@ -521,6 +534,7 @@ class TickEngine:
         self._paper_tries: dict = {}       # (day, world) -> times the model has been asked
         self.rhythm = True                 # ask once for her ordinary day, and tell her what part of it this is
         self._rhythm_asked: dict[int, object] = {}
+        self._dayoff_asked: dict[int, object] = {}   # and for the days of her week that are not like it
         # Visits: whether the user is away, on the way or with her in person, worked out from what they say.
         self.visits = True
         self.visit_lapse = timedelta(hours=16)       # a visit nobody ended is over after this long without a word
@@ -541,7 +555,7 @@ class TickEngine:
             self.store.delete_character(cid)
             shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
             self._sleeping.discard(cid)
-            for kept in (self._night_event, self._arcs_asked, self._rhythm_asked):
+            for kept in (self._night_event, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
                 kept.pop(cid, None)
 
     def tick(self, character_id: int, trigger: str, payload: dict | None = None) -> TickResult:
@@ -1253,9 +1267,9 @@ class TickEngine:
                      else f" You were asleep; {user}'s message has woken you.")]
         usual = None if woken else self.usual(cid)
         if usual and here:
-            parts.append(f"Your usual routine at this hour: {usual}. With {user} here it may well be set aside.")
+            parts.append(f"{self._off_note(cid)}Your usual routine at this hour: {usual}. With {user} here it may well be set aside.")
         elif usual:
-            parts.append(f"Your usual routine at this hour: {usual}. It is what {user}'s message finds you in the "
+            parts.append(f"{self._off_note(cid)}Your usual routine at this hour: {usual}. It is what {user}'s message finds you in the "
                          "middle of; mention it only if it fits.")
         parts += self._where_block(char, chat=True)
         parts += self._mood_block(cid, user)
@@ -1624,7 +1638,9 @@ class TickEngine:
                         and parse(a["next_at"]) <= now), None)
 
         if self.rhythm and trigger not in ("night", "after_chat", "peer"):
-            tokens += self._ask_rhythm(char, tick_id, audit)
+            # Her days off are asked about at a later wake-up than her ordinary day, not on top of it.
+            tokens += (self._ask_day_off(char, tick_id, audit) if self.store.rhythm(cid)
+                       else self._ask_rhythm(char, tick_id, audit))
 
         # A quiet spell in a visit: this wake-up is about whether to say something to them.
         lull = (here and quiet is not None and quiet >= VISIT_QUIET and not arc
@@ -1977,7 +1993,18 @@ class TickEngine:
             self.main, "rhythm",
             RHYTHM_SYSTEM.format(name=char["name"], up=f"{up:02d}:00", bed=f"{bed:02d}:00", up_hour=up),
             "## Who you are\n" + source + "\n\nNow answer with the JSON object only.", cid, 1.0, tick_id, audit)
-        day = (extract_json(text) or {}).get("day")
+        ordered = self._read_day((extract_json(text) or {}).get("day"))
+        if not ordered:
+            return used
+        self.store.set_rhythm(cid, ordered)
+        self.store.add_event(cid, "observation", "An ordinary day: " + "; ".join(f"{h:02d}:00 {d}" for h, d in ordered),
+                             tick_id, importance=0.3, provenance="system")
+        return used
+
+    def _read_day(self, day) -> list[tuple[int, str]]:
+        """The parts of a day as the model gave them, tidied and in order. Empty if they make no day."""
+        up, bed = self._waking()
+        span = (bed - up) % 24
         parts: dict[int, str] = {}
         for p in day if isinstance(day, list) else []:
             hour = re.match(r"\s*(\d{1,2})", str(p.get("from", ""))) if isinstance(p, dict) else None
@@ -1986,16 +2013,72 @@ class TickEngine:
             if hour and 3 <= len(doing) <= 120 and (int(hour.group(1)) % 24 - up) % 24 < span:
                 parts.setdefault(int(hour.group(1)) % 24, doing)
         if len(parts) < 3:
+            return []
+        return sorted(parts.items(), key=lambda p: (p[0] - up) % 24)[:10]
+
+    def _ask_day_off(self, char: dict, tick_id: int, audit: list) -> int:
+        """Once her ordinary day is known, ask the model which days of the week are not like it, and
+        how one of those goes. Asked until it gives an answer that can be used. Returns tokens used."""
+        cid, card = char["id"], char["seed_card"]
+        today = _local(self.clock.now()).date()
+        if self.store.days_off(cid) is not None or self._dayoff_asked.get(cid) == today:
+            return 0
+        self._dayoff_asked[cid] = today        # an answer that cannot be used is asked for again tomorrow
+        up, bed = self._waking()
+        source = cards.card_block(card) + "\n" + "\n".join(e["content"] for e in card.get("lore", []))
+        text, used = self._call(
+            self.main, "dayoff",
+            DAYOFF_SYSTEM.format(name=char["name"], up=f"{up:02d}:00", bed=f"{bed:02d}:00", up_hour=up,
+                                 day="\n".join(f"{p['from_hour']:02d}:00 {p['doing']}" for p in self.store.rhythm(cid))),
+            "## Who you are\n" + source + "\n\nNow answer with the JSON object only.", cid, 1.0, tick_id, audit)
+        answer = extract_json(text) or {}
+        named = answer.get("days_off")
+        if not isinstance(named, list):
             return used
-        ordered = sorted(parts.items(), key=lambda p: (p[0] - up) % 24)[:10]
-        self.store.set_rhythm(cid, ordered)
-        self.store.add_event(cid, "observation", "An ordinary day: " + "; ".join(f"{h:02d}:00 {d}" for h, d in ordered),
+        days = sorted({i for n in named for i, day in enumerate(WEEKDAYS)
+                       if isinstance(n, str) and len(n.strip()) >= 3 and day.lower().startswith(n.strip().lower()[:3])})
+        if not days or len(days) == 7:         # every day alike: the one routine serves for all of them
+            self.store.set_days_off(cid, [])
+            return used
+        ordered = self._read_day(answer.get("day"))
+        if not ordered:
+            return used
+        self.store.set_rhythm(cid, ordered, "off")
+        self.store.set_days_off(cid, days)
+        self.store.add_event(cid, "observation", f"A day off ({_listed([WEEKDAYS[d] for d in days])}): "
+                             + "; ".join(f"{h:02d}:00 {d}" for h, d in ordered),
                              tick_id, importance=0.3, provenance="system")
         return used
 
-    def set_day(self, cid: int, text: str) -> list[tuple[int, str]]:
-        """Her ordinary day as the user has written it on the dashboard: a line for each part, the hour
-        it begins and then what she does. Raises ValueError, with what is wrong, and keeps nothing."""
+    def day_kind(self, cid: int) -> str:
+        """Which routine today follows: "off" on one of her days off, if she has a routine for those."""
+        if _local(self.clock.now()).weekday() in (self.store.days_off(cid) or []) and self.store.rhythm(cid, "off"):
+            return "off"
+        return "day"
+
+    def _off_note(self, cid: int) -> str:
+        return "Today is one of your days off. " if self.rhythm and self.day_kind(cid) == "off" else ""
+
+    def set_days_off(self, cid: int, days) -> list[int]:
+        """Which days of the week are days off, as ticked on the dashboard. 0 is Monday."""
+        if (not isinstance(days, list) or len(set(days)) != len(days)
+                or any(isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6 for d in days)):
+            raise ValueError("days off are numbers from 0 (Monday) to 6 (Sunday), each once")
+        if len(days) == 7:
+            raise ValueError("not all seven: with no working day left, write the ordinary day as you want every day to go")
+        if sorted(days) != self.store.days_off(cid):
+            self.store.set_days_off(cid, days)
+            self.store.add_event(cid, "observation", "Days off, as set on the dashboard: "
+                                 + (_listed([WEEKDAYS[d] for d in sorted(days)]) if days else "none"),
+                                 importance=0.3, provenance="system")
+        return sorted(days)
+
+    def set_day(self, cid: int, text: str, kind: str = "day") -> list[tuple[int, str]]:
+        """Her ordinary day, or with kind "off" a day off, as the user has written it on the dashboard:
+        a line for each part, the hour it begins and then what she does. Raises ValueError, with what
+        is wrong, and keeps nothing."""
+        if kind not in ("day", "off"):
+            raise ValueError('the kind of day is "day" or "off"')
         up, bed = self._waking()
         span = (bed - up) % 24
         parts: dict[int, str] = {}
@@ -2019,16 +2102,23 @@ class TickEngine:
         if len(parts) > 12:
             raise ValueError("no more than 12 parts")
         ordered = sorted(parts.items(), key=lambda p: (p[0] - up) % 24)
-        if [(p["from_hour"], p["doing"]) for p in self.store.rhythm(cid)] != ordered:
-            self.store.set_rhythm(cid, ordered)
-            self.store.add_event(cid, "observation", "An ordinary day, as set on the dashboard: "
+        if [(p["from_hour"], p["doing"]) for p in self.store.rhythm(cid, kind)] != ordered:
+            self.store.set_rhythm(cid, ordered, kind)
+            self.store.add_event(cid, "observation", ("A day off" if kind == "off" else "An ordinary day")
+                                 + ", as set on the dashboard: "
                                  + "; ".join(f"{h:02d}:00 {d}" for h, d in ordered), importance=0.3, provenance="system")
+        if kind == "off" and self.store.days_off(cid) is None:
+            self.store.set_days_off(cid, [5, 6])       # the weekend, until the user says otherwise
         return ordered
 
     def forget_day(self, cid: int) -> None:
-        """Throw her ordinary day away: it is worked out afresh from her card at her next wake-up."""
+        """Throw her ordinary day and her day off away: they are worked out afresh from her card at her
+        next wake-ups."""
         self.store.set_rhythm(cid, [])
+        self.store.set_rhythm(cid, [], "off")
+        self.store.set_days_off(cid, None)
         self._rhythm_asked.pop(cid, None)
+        self._dayoff_asked.pop(cid, None)
 
     def usual(self, cid: int) -> str | None:
         """What she is usually doing at this hour of an ordinary day."""
@@ -2036,7 +2126,7 @@ class TickEngine:
         return part["doing"] if part else None
 
     def usual_part(self, cid: int) -> dict | None:
-        parts = self.store.rhythm(cid) if self.rhythm else []
+        parts = self.store.rhythm(cid, self.day_kind(cid)) if self.rhythm else []
         up, bed = self._waking()
         at = (_local(self.clock.now()).hour - up) % 24
         if at >= (bed - up) % 24:
@@ -2171,7 +2261,8 @@ class TickEngine:
                "timer": "the wake-up you set"}.get(trigger, trigger)
         parts = [
             f"Now: {self.now_line(char)}; {self._since_last(cid)}"
-            + (f"\nYour usual routine at this hour: {self.usual(cid)}." if self.usual(cid) and trigger != "night" else ""),
+            + (f"\n{self._off_note(cid)}Your usual routine at this hour: {self.usual(cid)}."
+               if self.usual(cid) and trigger != "night" else ""),
             f"Trigger: {trigger} ({why}) {json.dumps(payload) if payload else ''}".rstrip(),
             "## Who you are",
             cards.card_block(card) or char["name"],

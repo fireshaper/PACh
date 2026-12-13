@@ -2838,9 +2838,20 @@ class DayPageTests(Base):
                 self.assertEqual(post(f"characters/{cid}/day", bad)[0], 400, bad)
             self.assertEqual(post(f"characters/{cid}/day", {"text": "8 the watch"}, "text/plain")[0], 415)
             self.assertEqual(post("characters/999/day", {"again": True})[0], 404)
+            # A day off has a routine of its own, and the days of the week it is for.
+            self.assertEqual(post(f"characters/{cid}/day", {"text": "9 a slow breakfast", "kind": "off"}),
+                             (200, {"day": [{"from_hour": 9, "doing": "a slow breakfast"}]}))
+            self.assertEqual(post(f"characters/{cid}/day", {"days_off": [6, 4]}), (200, {"days_off": [4, 6]}))
+            for bad in ({"text": "9 a slow breakfast", "kind": "holiday"}, {"days_off": [9]}, {"days_off": "Sunday"},
+                        {"days_off": [6], "text": "9 a slow breakfast"}):
+                self.assertEqual(post(f"characters/{cid}/day", bad)[0], 400, bad)
+            with urllib.request.urlopen(base + "state") as resp:
+                shown = next(c for c in json.load(resp)["characters"] if c["id"] == cid)
+            self.assertEqual(([p["doing"] for p in shown["rhythm_off"]], shown["days_off"], shown["day"]["today"] in ("day", "off")),
+                             (["a slow breakfast"], [4, 6], True))
             self.assertEqual(len(self.store.rhythm(cid)), 2)
             self.assertEqual(post(f"characters/{cid}/day", {"again": True}), (200, {"day": []}))
-            self.assertEqual(self.store.rhythm(cid), [])
+            self.assertEqual((self.store.rhythm(cid), self.store.rhythm(cid, "off"), self.store.days_off(cid)), ([], [], None))
         finally:
             server.shutdown()
             server.server_close()
