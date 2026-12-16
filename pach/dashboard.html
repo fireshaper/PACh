@@ -388,7 +388,8 @@ function face(c) { return el('span', { class: 'face' }, c.name.slice(0, 1).toUpp
 function drawSide() {
   const side = document.getElementById('side');
   const me = current();
-  side.replaceChildren(
+  // Filtered: replaceChildren writes a part that is left out as the word "null".
+  side.replaceChildren(...[
     el('div', { class: 'brand' }, 'PACh'),
     state.characters.length > 1 ? el('button', { class: `who${sel === EVERYONE ? ' on' : ''}`, style: '--hue:220',
       onclick: () => { location.hash = EVERYONE; } },
@@ -414,7 +415,7 @@ function drawSide() {
       onclick: () => { location.hash = GROUP_NEW; } }, '+ New group') : null,
     el('button', { class: `add${sel === SETTINGS ? ' on' : ''}`, onclick: () => { location.hash = SETTINGS; } }, 'Settings'),
     el('div', { class: `foot${failed ? ' bad' : ''}` },
-      failed ? 'PACh is not answering. Trying again…' : `Updated ${clock(new Date().toISOString())}`));
+      failed ? 'PACh is not answering. Trying again…' : `Updated ${clock(new Date().toISOString())}`)].filter(Boolean));
 }
 
 function stat(label, value, note, share) {
@@ -513,7 +514,10 @@ function drawAdd() {
       state.can_upload ? el('button', { class: 'chip', onclick: () => picker.click() }, 'Choose a .json or .png card…')
         : el('span', { class: 'hint' }, 'Not available on this server.'),
       picker, addNote ? el('span', { class: addNote.bad ? 'hint bad' : 'hint' }, addNote.text) : null),
-    el('p', { class: 'hint' }, 'The file is kept with PACh\'s record on the server, and then waits in the list above.'));
+    el('p', { class: 'hint' }, 'The file is kept with PACh\'s record on the server, and then waits in the list above.'),
+    el('h2', {}, 'Write one of your own'),
+    el('div', { class: 'tools' }, el('a', { class: 'chip', href: 'api/cards/template', download: '' }, 'Download a template')),
+    el('p', { class: 'hint' }, 'A blank card that says what goes in each part. Fill it in with a text editor, give the character a name, and send it above.'));
 }
 
 let sets = null;         // the Settings page: { failed }, or a group of settings by name, each

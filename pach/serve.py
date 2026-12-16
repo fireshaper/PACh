@@ -621,6 +621,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 self._send(200, found[0], found[1], cache="private, max-age=31536000, immutable")
             elif path == "/api/backup":
                 self._backup()
+            elif path == "/api/cards/template":
+                # A blank card to fill in. It is kept out of the cards folder, where it would wait to be added.
+                self._send(200, Path(__file__).with_name("template.json").read_bytes(), "application/json; charset=utf-8",
+                           attachment="character-template.json")
             elif re.fullmatch(r"/api/characters/\d+/card\.json", path):
                 cid = int(path.split("/")[3])
                 if cid not in {c["id"] for c in store.list_characters()}:

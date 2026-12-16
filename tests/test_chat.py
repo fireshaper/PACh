@@ -595,6 +595,25 @@ class AddCardTests(Base):
         self.assertEqual(self.post(f"/api/characters/{bo}/reimport", b"")[1]["changed"], ["description"])
         self.assertEqual(self.store.get_character(bo)["seed_card"]["description"], "Bo mends clocks and is 60.")
 
+    def test_the_template_can_be_downloaded_filled_in_and_sent(self):
+        with urllib.request.urlopen(self.base + "/api/cards/template") as resp:
+            self.assertIn('filename="character-template.json"', resp.headers["Content-Disposition"])
+            card = json.load(resp)
+        upload = lambda: self.post("/api/cards/upload", json.dumps(card).encode())
+        status, answer = upload()                                   # not filled in: nobody is made from it
+        self.assertEqual(status, 400)
+        self.assertIn("card has no name", answer["error"]["message"])
+        self.assertNotIn("character-template.json", [c["file"] for c in self.state()["cards"]])
+        card["data"]["name"] = "Dee"
+        self.assertEqual(upload()[0], 200)
+        status, answer = self.post("/api/cards/add", json.dumps({"file": "dee.json"}).encode())
+        self.assertEqual(status, 200)
+        seed = self.store.get_character(answer["id"])["seed_card"]
+        self.assertIn("How Dee and Rory know each other", seed["scenario"])
+        self.assertEqual(len(seed["lore"]), 1)
+        self.assertEqual([seed[k] for k in ("world", "looks", "picture_tags", "calendar")], [""] * 4)   # optional, so left empty
+        self.assertNotIn("HOW TO USE", json.dumps(seed))            # the instructions never reach a character
+
 
 class StartUpTests(Base):
     def test_one_card_setting_can_name_several_files(self):

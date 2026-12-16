@@ -1,0 +1,31 @@
+{
+  "spec": "chara_card_v2",
+  "spec_version": "2.0",
+  "data": {
+    "creator_notes": "HOW TO USE THIS FILE. Open it in a text editor, fill in the name, and replace everything in [square brackets] with your own words. Empty any field you do not want by leaving just the two quote marks. Where a line break is wanted inside a field, write \\n; for a quotation mark, write \\\". {{char}} stands for the character's name and {{user}} for yours. Then send the file on PACh's Add a character page.\n\nLOREBOOK. Each entry is told to the character only when one of its keys comes up. Copy the whole { } block for more entries, with a comma between them. Set constant to true for something they should always have in mind.\n\nUNDER EXTENSIONS, PACH. All of these can stay empty. world: characters whose cards name the same world can message and meet each other. looks: how they look, in words an image generator takes; empty has PACh work it out from the description. picture_tags: tags added to every picture of them. calendar: the date in their own world, like Day 41 of the voyage, which counts up daily, or none for no date; empty for the real date.\n\nPACh does not read this note, so it can stay or go.",
+    "name": "",
+    "description": "[Who they are: age, work, where they live, how they look, and what brought them there.]\n\n[Two or three things they are in the middle of, each unfinished: something they are making, a question they cannot answer, a person they have not called back. This is what gives them news of their own to tell you.]\n\n[The shape of their days: routines, people they see, places they go.]",
+    "personality": "[How they come across: a few traits, what they like and dislike, how they show they care, what they avoid talking about.]",
+    "scenario": "[How {{char}} and {{user}} know each other, how long for, and how they keep in touch.]",
+    "first_mes": "[The first thing {{char}} says to {{user}}, in their own voice.]",
+    "mes_example": "<START>\n{{user}}: [Something you might say.]\n{{char}}: [How they would answer. Examples teach their voice better than any description.]\n<START>\n{{user}}: [Something else.]\n{{char}}: [Their answer, in a different mood.]",
+    "character_book": {
+      "entries": [
+        {
+          "keys": ["[a word that brings this up]", "[another]"],
+          "content": "[A person, place or thing in their life, and what they know about it.]",
+          "enabled": true,
+          "constant": false
+        }
+      ]
+    },
+    "extensions": {
+      "pach": {
+        "world": "",
+        "looks": "",
+        "picture_tags": "",
+        "calendar": ""
+      }
+    }
+  }
+}
