@@ -4,6 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACh</title>
+<script>
+// Light or dark, before anything is drawn: what was chosen on this browser, else what the device asks for.
+(() => {
+  const asks = matchMedia('(prefers-color-scheme: dark)');
+  const set = () => {
+    let kept = null;
+    try { kept = localStorage.getItem('pach.theme'); } catch {}
+    document.documentElement.dataset.theme = kept === 'dark' || kept === 'light' ? kept : asks.matches ? 'dark' : 'light';
+  };
+  set();
+  asks.addEventListener('change', set);
+})();
+</script>
 <style>
 :root {
   --bg: #f4f1ea; --panel: #fffdf8; --line: #e2dccf; --ink: #26231d; --soft: #6f695d; --faint: #a39c8e;
@@ -13,12 +26,13 @@
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #16171a; --panel: #1f2125; --line: #32353b; --ink: #e8e5de; --soft: #a19c92; --faint: #6f6b64;
-    --accent: hsl(var(--hue, 200) 55% 68%); --tint: hsl(var(--hue, 200) 30% 20%); --mine: #2b2e34;
-    --good: #6cc089; --warn: #dba850; --bad: #e07b6c;
-  }
+:root { color-scheme: light; }
+/* Dark is a mark on the page, set in the head from the choice kept on this browser or the device's own. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #16171a; --panel: #1f2125; --line: #32353b; --ink: #e8e5de; --soft: #a19c92; --faint: #6f6b64;
+  --accent: hsl(var(--hue, 200) 55% 68%); --tint: hsl(var(--hue, 200) 30% 20%); --mine: #2b2e34;
+  --good: #6cc089; --warn: #dba850; --bad: #e07b6c;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -264,17 +278,15 @@ h2.band { margin-top: 30px; }
 .paper .foot { display: block; padding: 10px 0 0; border-top: 1px solid var(--line); font: 12px var(--sans); color: var(--faint); text-align: center; }
 .widget.news { cursor: pointer; text-align: left; font: inherit; color: inherit; }
 .widget.news .lead { font: 700 19px/1.2 var(--serif); }
-@media (prefers-color-scheme: dark) {
-  .line.toned .said.hers { background: hsl(var(--hue) 30% 21%); }
-  .line.toned .by { color: hsl(var(--hue) 55% 70%); }
-  .ev.toned .said.hers { background: hsl(var(--hue) 30% 21%); }
-  .ev.toned .life { border-left-color: hsl(var(--hue) 55% 68%); }
-  .whose { color: hsl(var(--hue) 55% 70%); }
-  .widget.one { border-top-color: hsl(var(--hue) 55% 62%); }
-  .widget .top .face { background: hsl(var(--hue) 30% 21%); color: hsl(var(--hue) 55% 70%); }
-  .item .nm { color: hsl(var(--hue) 55% 70%); }
-  .whose .face { background: hsl(var(--hue) 30% 21%); }
-}
+[data-theme="dark"] .line.toned .said.hers { background: hsl(var(--hue) 30% 21%); }
+[data-theme="dark"] .line.toned .by { color: hsl(var(--hue) 55% 70%); }
+[data-theme="dark"] .ev.toned .said.hers { background: hsl(var(--hue) 30% 21%); }
+[data-theme="dark"] .ev.toned .life { border-left-color: hsl(var(--hue) 55% 68%); }
+[data-theme="dark"] .whose { color: hsl(var(--hue) 55% 70%); }
+[data-theme="dark"] .widget.one { border-top-color: hsl(var(--hue) 55% 62%); }
+[data-theme="dark"] .widget .top .face { background: hsl(var(--hue) 30% 21%); color: hsl(var(--hue) 55% 70%); }
+[data-theme="dark"] .item .nm { color: hsl(var(--hue) 55% 70%); }
+[data-theme="dark"] .whose .face { background: hsl(var(--hue) 30% 21%); }
 .pick { display: inline-flex; gap: 6px; align-items: center; margin-right: 16px; }
 .pick input { width: 18px; height: 18px; accent-color: var(--accent); }
 .ends { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 24px; }
@@ -385,6 +397,14 @@ const KINDS = [['all', 'Everything'], ['chat', 'Conversation'], ['peer', 'With o
 
 function face(c) { return el('span', { class: 'face' }, c.name.slice(0, 1).toUpperCase()); }
 
+/** Light to dark or back, kept on this browser from then on in place of what the device asks for. */
+function flipTheme() {
+  const to = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = to;
+  try { localStorage.setItem('pach.theme', to); } catch {}
+  drawSide();
+}
+
 function drawSide() {
   const side = document.getElementById('side');
   const me = current();
@@ -414,6 +434,8 @@ function drawSide() {
     state.characters.length > 1 ? el('button', { class: `add${sel === GROUP_NEW ? ' on' : ''}`,
       onclick: () => { location.hash = GROUP_NEW; } }, '+ New group') : null,
     el('button', { class: `add${sel === SETTINGS ? ' on' : ''}`, onclick: () => { location.hash = SETTINGS; } }, 'Settings'),
+    el('button', { class: 'add', onclick: flipTheme, title: 'Kept on this browser' },
+      document.documentElement.dataset.theme === 'dark' ? 'Light mode' : 'Dark mode'),
     el('div', { class: `foot${failed ? ' bad' : ''}` },
       failed ? 'PACh is not answering. Trying again…' : `Updated ${clock(new Date().toISOString())}`)].filter(Boolean));
 }

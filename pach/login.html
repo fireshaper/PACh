@@ -4,6 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in · PACh</title>
+<script>
+// Light or dark, before anything is drawn: what was chosen on this browser, else what the device asks for.
+(() => {
+  const asks = matchMedia('(prefers-color-scheme: dark)');
+  const set = () => {
+    let kept = null;
+    try { kept = localStorage.getItem('pach.theme'); } catch {}
+    document.documentElement.dataset.theme = kept === 'dark' || kept === 'light' ? kept : asks.matches ? 'dark' : 'light';
+  };
+  set();
+  asks.addEventListener('change', set);
+})();
+</script>
 <style>
 :root {
   --bg: #f4f1ea; --panel: #fffdf8; --line: #e2dccf; --ink: #26231d; --soft: #6f695d; --faint: #a39c8e;
@@ -11,10 +24,9 @@
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #16171a; --panel: #1f2125; --line: #32353b; --ink: #e8e5de; --soft: #a19c92; --faint: #6f6b64;
-    --accent: hsl(220 55% 68%); --bad: #e07b6c; }
-}
+:root { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; --bg: #16171a; --panel: #1f2125; --line: #32353b; --ink: #e8e5de;
+  --soft: #a19c92; --faint: #6f6b64; --accent: hsl(220 55% 68%); --bad: #e07b6c; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); display: grid; place-items: center; padding: 20px; }
