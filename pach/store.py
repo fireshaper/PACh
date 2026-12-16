@@ -246,8 +246,9 @@ CREATE TABLE IF NOT EXISTS ticks (
 @dataclass
 class CharacterConfig:
     user_name: str = "the user"
-    daily_tokens_auto: int = 200_000     # autonomous pool, weighted tokens per UTC day
-    daily_tokens_chat: int = 200_000     # separate pool so chatting can't starve autonomy
+    # The four daily limits may each be None: no limit.
+    daily_tokens_auto: int | None = 2_000_000   # autonomous pool, weighted tokens per UTC day
+    daily_tokens_chat: int | None = 2_000_000   # separate pool so chatting can't starve autonomy
     chat_max_tokens: int = 600
     after_chat_minutes: int = 10         # how long after the last message the character thinks it over
     topic_offers: int = 3                # a topic is retired after being offered in this many replies
@@ -258,8 +259,8 @@ class CharacterConfig:
     max_steps: int = 5                   # bounded action chain per tick
     tick_token_ceiling: int = 8_000
     min_wake_minutes: int = 5
-    daily_message_cap: int = 5
-    daily_picture_cap: int = 6           # pictures she sends in a day, asked for or her own idea
+    daily_message_cap: int | None = 10
+    daily_picture_cap: int | None = 6    # pictures she sends in a day, asked for or her own idea
     reflect_every: int = 12              # ticks
     loop_repeat_limit: int = 3           # an identical action is refused on this occurrence...
     loop_window: int = 6                 # ...within this many recent actions
@@ -371,11 +372,12 @@ class RecordStore:
         changed = [k for k, v in values.items() if k in self.LIMITS and getattr(cfg, k) != v]
         if changed:
             was = {k: getattr(cfg, k) for k in changed}
+            said = lambda v: "no limit" if v is None else f"{v:,}"
             for k in changed:
                 setattr(cfg, k, values[k])
             self._exec("UPDATE characters SET config=? WHERE id=?", (cfg.to_json(), cid))
             self.add_event(cid, "observation", "Daily limits changed on the dashboard: " + "; ".join(
-                f"{self.LIMITS[k]} {was[k]:,} to {values[k]:,}" for k in changed) + ".",
+                f"{self.LIMITS[k]} {said(was[k])} to {said(values[k])}" for k in changed) + ".",
                 importance=0.2, provenance="system", meta={"before": was})
         return changed
 

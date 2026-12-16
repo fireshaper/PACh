@@ -678,11 +678,11 @@ class CardEditTests(Base):
                              (200, {"changed": ["daily_tokens_chat", "daily_message_cap"]}))
             cfg = self.store.get_character(self.cid)["config"]
             self.assertEqual((cfg.daily_tokens_chat, cfg.daily_tokens_auto, cfg.daily_message_cap, cfg.user_name),
-                             (50_000, 200_000, 0, "Rory"))
+                             (50_000, 2_000_000, 0, "Rory"))
             self.assertEqual(self.store.overview(self.cid)["budget"]["chat"]["cap"], 50_000)
             self.assertEqual(self.store.events_of_types(self.cid, ("observation",), 1)[0]["text"],
-                             "Daily limits changed on the dashboard: chat tokens a day 200,000 to 50,000; "
-                             "messages started a day 5 to 0.")
+                             "Daily limits changed on the dashboard: chat tokens a day 2,000,000 to 50,000; "
+                             "messages started a day 10 to 0.")
             self.assertEqual(save({"daily_tokens_chat": 50_000})[1], {"changed": []})
             for bad in ({"daily_tokens_chat": 100}, {"daily_tokens_auto": "lots"}, {"daily_message_cap": 51},
                         {"daily_tokens_chat": True}, {"max_steps": 50}, {"user_name": "Eve"}, {}):
@@ -695,6 +695,27 @@ class CardEditTests(Base):
             save({"daily_tokens_chat": 90_000})
             self.script("Morning.", purpose="chat")
             self.assertEqual(self.engine.chat(self.cid, "Hello?").reply, "Morning.")
+            # Sent as null, a limit is lifted: nothing used counts against it.
+            self.assertEqual(save({"daily_tokens_chat": None, "daily_tokens_auto": None, "daily_message_cap": None}),
+                             (200, {"changed": ["daily_tokens_chat", "daily_tokens_auto", "daily_message_cap"]}))
+            self.assertEqual(self.store.events_of_types(self.cid, ("observation",), 1)[0]["text"],
+                             "Daily limits changed on the dashboard: chat tokens a day 90,000 to no limit; "
+                             "own-time tokens a day 2,000,000 to no limit; messages started a day 0 to no limit.")
+            self.assertIsNone(self.store.overview(self.cid)["budget"]["chat"]["cap"])
+            self.store.charge(self.cid, "chat", 5_000_000, "chat", None)
+            self.store.charge(self.cid, "auto", 5_000_000, "decide", None)
+            self.script("Still here.", purpose="chat")
+            self.assertEqual(self.engine.chat(self.cid, "Hello?").reply, "Still here.")
+            things = ("The bees swarmed at noon.", "A gull stole my lunch.", "Rain filled the water butt.",
+                      "The ladder needs a new rung.", "Honey jars arrived cracked.", "Fog hid the far hives.",
+                      "A fox dug under the fence.", "The smoker ran out of fuel.", "Clover is flowering early.",
+                      "Wax moths got into box four.", "The queen in hive two is laying.", "Frost split the old trough.")
+            for text in things:
+                self.script(act("message_user", text=text))
+                self.engine.tick(self.cid, "timer")
+                self.clock.advance(timedelta(minutes=5))
+            self.assertGreater(len(self.store.outbox(self.cid)), 10)
+            self.assertEqual(save({"daily_message_cap": 3})[1], {"changed": ["daily_message_cap"]})     # and set again
         finally:
             server.shutdown()
             server.server_close()
@@ -2277,7 +2298,7 @@ class TalkTests(Base):
         self.assertIn("Answer number 5", json.dumps(self.model.calls[-1][1:]))
 
     def test_the_budget_running_out_is_said_plainly(self):
-        self.store.charge(self.cid, "chat", 200_000, "chat", None)
+        self.store.charge(self.cid, "chat", 2_000_000, "chat", None)
         view = self.talk.send(self.cid, "Hello?")
         self.assertEqual(view["lines"][-1]["who"], "note")
         self.assertIn("used today's chat budget", view["lines"][-1]["text"])

@@ -33,6 +33,7 @@ from .tools import MEET_KEEP, Tool, ToolContext, ToolError, _contained, _same_su
 AHEAD_KEPT = 12                    # things the user has coming up that are kept at once
 AHEAD_ASK = timedelta(days=3)      # how long after the day it is still natural to ask how it went
 
+UNLIMITED = 10 ** 12                 # what is left of a daily pool that has no limit
 TRIAGED_TRIGGERS = {"heartbeat", "bus"}  # timers, due commitments and post-chat wakes always reach the main model
 
 TRIAGE_SYSTEM = (
@@ -897,7 +898,7 @@ class TickEngine:
 
     def remaining(self, cid: int, pool: str, cfg: CharacterConfig) -> int:
         cap = cfg.daily_tokens_chat if pool == "chat" else cfg.daily_tokens_auto
-        return cap - self.store.spent(cid, pool)
+        return UNLIMITED if cap is None else cap - self.store.spent(cid, pool)
 
     def _available(self, cid: int, cfg: CharacterConfig) -> int:
         """What autonomous actions may spend. A slice of the pool is held back for reflection."""

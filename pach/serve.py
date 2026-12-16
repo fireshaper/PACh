@@ -48,7 +48,8 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
 
 
 # What the dashboard may set a daily limit to. The token pools must leave room for a reply and
-# for the slice held back for reflection; 0 messages means she never writes first.
+# for the slice held back for reflection; 0 messages means she never writes first. Any of them
+# may also be null: no limit.
 LIMIT_BOUNDS = {"daily_tokens_chat": (5_000, 1_000_000_000), "daily_tokens_auto": (5_000, 1_000_000_000),
                 "daily_message_cap": (0, 50), "daily_picture_cap": (0, 200)}
 EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "looks",
@@ -1058,8 +1059,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._error(400, f"give one or more of: {', '.join(LIMIT_BOUNDS)}")
             for k, v in body.items():
                 low, high = LIMIT_BOUNDS[k]
-                if isinstance(v, bool) or not isinstance(v, int) or not low <= v <= high:
-                    return self._error(400, f"{store.LIMITS[k]} must be a whole number from {low:,} to {high:,}")
+                if v is not None and (isinstance(v, bool) or not isinstance(v, int) or not low <= v <= high):
+                    return self._error(400, f"{store.LIMITS[k]} must be a whole number from {low:,} to {high:,}, "
+                                            "or left empty for no limit")
             changed = store.set_limits(int(cid), body)
             name = store.get_character(int(cid))["name"]
             print(f"[{time.strftime('%H:%M')}] dashboard  {name}'s daily limits changed "

@@ -336,7 +336,8 @@ def message_user(ctx: ToolContext, args: dict) -> str:
         if named == name.lower() or (opens and not re.search(rf"(?i)\b{re.escape(user)}\b", text[:80])):
             raise ToolError(f"that is written to {name}, and this goes to {user}. Nothing sent. To reach {name}, "
                             f"use message_character")
-    if ctx.store.initiated_messages_today(ctx.character_id) >= ctx.config.daily_message_cap:
+    cap = ctx.config.daily_message_cap
+    if cap is not None and ctx.store.initiated_messages_today(ctx.character_id) >= cap:
         raise ToolError("daily message cap reached")
     sent = ctx.store.outbox(ctx.character_id)
     if any(_contained(text, m["text"]) for m in sent[-5:]):

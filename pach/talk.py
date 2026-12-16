@@ -196,8 +196,9 @@ class Talk:
                     self._drop(cid, line_id=hers["id"])        # the picture went with the reply that is gone
                 at = hers["id"] if hers else self.store.add_line(cid, "self", result.reply)
                 asked = ASKED.search((self.store.line(cid, mine["id"]) or {}).get("text") or "")
-                if self.painter and (asked or SENT.search(result.reply)) and not self._picture(cid, at) and asked:
-                    cap = self.store.get_character(cid)["config"].daily_picture_cap
+                cap = self.store.get_character(cid)["config"].daily_picture_cap
+                if (self.painter and (asked or SENT.search(result.reply)) and not self._picture(cid, at) and asked
+                        and cap is not None):
                     self.store.add_line(cid, "note", f"No picture: {name} has sent today's {cap}. The limit is under "
                                                      "Daily limits on the Card tab, and !picture always draws one.")
             if not failed and result.outcome == "replied":
@@ -290,7 +291,8 @@ class Talk:
         today's share and nobody insisted."""
         if not self.painter:
             return False
-        if not forced and self.store.pictures_today(cid) >= self.store.get_character(cid)["config"].daily_picture_cap:
+        cap = self.store.get_character(cid)["config"].daily_picture_cap
+        if not forced and cap is not None and self.store.pictures_today(cid) >= cap:
             return False
         pid = self.store.add_picture(cid, line_id, prompt or "")
         self._touch()

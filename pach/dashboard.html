@@ -771,6 +771,9 @@ function drawSettings() {
 function drawHead(c) {
   const b = c.budget, w = c.next_wakeup;
   const share = (x) => (x.cap ? x.spent / x.cap : 0);
+  // With no limit there is no share of it to show: no percentage and no bar.
+  const used = (x) => (x.cap === null ? 'No limit' : `${Math.round(share(x) * 100)}%`);
+  const bar = (x) => (x.cap === null ? undefined : share(x));
   const status = c.asleep_until && c.status === 'active' ? `Asleep until ${clock(c.asleep_until)}`
     : { active: 'Awake', paused: 'Paused', out_of_budget: 'Out of budget until the reset' }[c.status] || c.status;
   return [
@@ -787,9 +790,10 @@ function drawHead(c) {
         : c.asleep_until ? stat('Asleep', `until ${clock(c.asleep_until)}`, '')
         : stat('Next wake-up', w ? until(w.due_at) : 'none set', w ? `${clock(w.due_at)}, ${w.trigger}` : ''),
       stat('Last spoke with you', ago(c.about_user.last_contact)),
-      stat('Own time today', `${Math.round(share(b.auto) * 100)}%`, `${num(b.auto.spent)} tokens`, share(b.auto)),
-      stat('Chat today', `${Math.round(share(b.chat) * 100)}%`, `${num(b.chat.spent)} tokens`, share(b.chat)),
-      stat('Messages started', `${b.messages.spent} of ${b.messages.cap}`, 'today', share(b.messages))),
+      stat('Own time today', used(b.auto), `${num(b.auto.spent)} tokens`, bar(b.auto)),
+      stat('Chat today', used(b.chat), `${num(b.chat.spent)} tokens`, bar(b.chat)),
+      stat('Messages started', b.messages.cap === null ? String(b.messages.spent) : `${b.messages.spent} of ${b.messages.cap}`,
+        b.messages.cap === null ? 'today, no limit' : 'today', bar(b.messages))),
   ];
 }
 
@@ -1010,7 +1014,7 @@ function widgetFor(c) {
         : w ? until(w.due_at) : 'none set')),
     el('div', { class: 'pair' },
       fact('On their mind', mind ? `${mind} thing${mind === 1 ? '' : 's'}` : 'nothing noted'),
-      el('div', { class: 'fact' }, el('label', {}, 'Own time today'), el('div', {}, `${Math.round(share * 100)}%`),
+      el('div', { class: 'fact' }, el('label', {}, 'Own time today'), el('div', {}, b.auto.cap === null ? 'No limit' : `${Math.round(share * 100)}%`),
         el('div', { class: 'bar' }, el('i', { class: share > 0.85 ? 'hot' : '', style: `width:${Math.min(100, share * 100)}%` })))),
     el('div', { class: 'go' },
       el('button', { class: 'chip on', onclick: go(c, 'chat') }, 'Chat'),
@@ -1056,7 +1060,9 @@ function drawWall() {
   const asleep = all.filter((c) => c.asleep_until && c.status === 'active').length;
   const paused = all.filter((c) => c.status === 'paused').length;
   const spent = all.reduce((n, c) => n + c.budget.auto.spent + c.budget.chat.spent, 0);
-  const cap = all.reduce((n, c) => n + c.budget.auto.cap + c.budget.chat.cap, 0);
+  // One pool without a limit and there is no total to be a share of.
+  const cap = all.some((c) => c.budget.auto.cap === null || c.budget.chat.cap === null) ? 0
+    : all.reduce((n, c) => n + c.budget.auto.cap + c.budget.chat.cap, 0);
   const next = all.filter((c) => c.status !== 'paused' && c.next_wakeup).sort((a, b) => new Date(a.next_wakeup.due_at) - new Date(b.next_wakeup.due_at))[0];
   const started = all.reduce((n, c) => n + c.budget.messages.spent, 0);
   const paper = (state.papers || [])[0];
@@ -1304,8 +1310,9 @@ async function saveLimits(c) {
   const mine = editing, body = {};
   for (const [key, pool, title] of LIMITS) {
     const typed = String(mine.values[key]).replace(/[,\s]/g, '');
-    if (!/^\d+$/.test(typed)) { mine.note = `${title}: a whole number, please.`; return drawBody(); }
-    if (Number(typed) !== c.budget[pool].cap) body[key] = Number(typed);
+    if (typed && !/^\d+$/.test(typed)) { mine.note = `${title}: a whole number, or empty for no limit.`; return drawBody(); }
+    const wanted = typed ? Number(typed) : null;
+    if (wanted !== c.budget[pool].cap) body[key] = wanted;
   }
   if (Object.keys(body).length) {
     try {
@@ -1326,19 +1333,20 @@ function limits(c) {
       rows(LIMITS.map(([key, pool, title, what]) => el('div', { class: 'row cardfile' },
         el('div', {}, el('b', {}, title), el('small', {}, what)),
         el('input', { class: 'find calls', inputmode: 'numeric', 'aria-label': `${title}, ${what}`, value: editing.values[key],
+          placeholder: 'no limit',
           oninput: (ev) => { editing.values[key] = ev.target.value; } })))),
       el('div', { class: 'tools' },
         el('button', { class: 'chip on', onclick: () => saveLimits(c) }, 'Save'),
         el('button', { class: 'chip', onclick: () => { editing = null; refresh().then(drawBody); } }, 'Cancel'),
         el('span', { class: editing.note ? 'hint bad' : 'hint' },
-          editing.note || 'Takes effect at once. What has been used today still counts.'))];
+          editing.note || 'Takes effect at once. What has been used today still counts. Leave a box empty for no limit.'))];
   }
   const b = c.budget;
   return [el('h2', {}, 'Daily limits', el('button', { class: 'mark', onclick: () => {
-      editing = { id: c.id, key: 'limits', values: Object.fromEntries(LIMITS.map(([key, pool]) => [key, String(b[pool].cap)])) };
+      editing = { id: c.id, key: 'limits', values: Object.fromEntries(LIMITS.map(([key, pool]) => [key, b[pool].cap === null ? '' : String(b[pool].cap)])) };
       drawBody(); } }, 'Edit')),
     rows(LIMITS.map(([key, pool, title, what]) => el('div', { class: 'row' },
-      el('b', {}, `${title}: ${num(b[pool].cap)}`), ` ${what}`,
+      el('b', {}, `${title}: ${b[pool].cap === null ? 'no limit' : num(b[pool].cap)}`), ` ${what}`,
       el('small', {}, `${num(b[pool].spent)} used today`)))),
     el('p', { class: 'hint' }, `When a token limit is reached ${c.name} stops until the reset at midnight UTC: no replies once chat is used up, no wake-ups once own time is. The two are kept apart so a long conversation cannot use up their own life. With your own model server the limits cost nothing; they are a brake on a loop.`)];
 }
