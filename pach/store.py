@@ -958,6 +958,14 @@ class RecordStore:
     def replace_timer(self, cid: int, due_at: datetime, payload: dict | None = None) -> None:
         self.replace_pending(cid, "timer", due_at, payload)
 
+    def timers_since(self, cid: int, since: datetime) -> list[dict]:
+        """The wake-ups she set herself that have come and gone since then: when, and what for."""
+        rows = self._all(
+            "SELECT due_at, payload FROM wakeups WHERE character_id=? AND trigger='timer'"
+            " AND fired_at IS NOT NULL AND due_at>=? ORDER BY due_at", (cid, iso(since)))
+        return [{"due_at": r["due_at"], "note": (json.loads(r["payload"]) if r["payload"] else {}).get("note", "")}
+                for r in rows]
+
     def pending_timer(self, cid: int) -> str | None:
         row = self._one(
             "SELECT MIN(due_at) AS d FROM wakeups WHERE character_id=? AND trigger='timer' AND fired_at IS NULL",

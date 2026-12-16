@@ -97,6 +97,9 @@ PEER_ASK = ("\n\n{other} has been in touch and is waiting to hear back: see 'Bet
             "actually said, not repeating what either of you has said already. A short answer is still an "
             "answer. Then sleep. Nothing else this time.")
 # They answered something she said. Whether it goes on from there is up to her.
+TIMER_ASK = ("\n\nYou set this wake-up yourself{note}. Its time has come, so that is no longer ahead of you: it is "
+             "happening now or has happened. If you did it, record it with note_event in the past tense, one "
+             "small concrete thing about how it went. You cannot set another wake-up from this one. Then sleep.")
 PEER_MAY = ("\n\n{other} has answered you: see 'Between you and {other}' above. If there is more to say to "
             "them, say it with message_character: a sentence or three in your own voice, not repeating what "
             "either of you has said already. If it needs no answer, sleep. Nothing else this time.")
@@ -1689,6 +1692,8 @@ class TickEngine:
                         or now - parse(invited["asked_at"]) > MEET_KEEP):
             invited = None
         pressed = False
+        # A wake-up she set herself has come: it is not answered by setting another.
+        own = trigger == "timer" and isinstance(payload, dict) and "note" in payload
 
         if self._available(cid, cfg) <= 0:
             if char["status"] != "out_of_budget":
@@ -1766,6 +1771,9 @@ class TickEngine:
             else:
                 last = arc["beats"] + 1 >= arc["length"]
                 focus_ask = (ARC_END if last else ARC_STEP).format(title=arc["title"], stands=arc["stands"])
+        if own and not arc:
+            note = str(payload["note"]).strip()
+            focus, focus_ask = None, TIMER_ASK.format(note=f', for this: "{note}"' if note else "")
         if lull:
             focus = None
             topics = self.store.open_topics(cid)
@@ -1795,6 +1803,7 @@ class TickEngine:
                       # With a guest and a quiet spell, the choice is to speak or not; having spoken
                       # and not been answered, she leaves it there.
                       and not (lull and n in ("note_event", "workspace_write"))
+                      and not (own and n == "set_wakeup")
                       and not (here and quiet is None and n == "message_user")
                       # Someone in her world to reach, and not in the night or in place of speaking to a guest.
                       and not (n == "message_character" and (not others or lull or trigger == "night"))
@@ -1842,7 +1851,10 @@ class TickEngine:
             sig = json.dumps([action, args], sort_keys=True)
             once = (f"{action}:{tool.tick_limit_key(args)}"
                     if tool is not None and tool.tick_limit_key else None)
-            if tool is None:
+            if own and action == "set_wakeup":
+                outcome = ("error: this is the wake-up you set, and its time has come. Do not put it off again: "
+                           "if it happened, say so with note_event, in the past tense; otherwise sleep")
+            elif tool is None:
                 outcome = f"error: unknown action '{action}'"
             elif tainted and tool.blocked_after_taint:
                 outcome = "error: not available after reading untrusted content this wake-up"

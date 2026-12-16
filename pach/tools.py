@@ -9,7 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Callable
 
-from . import calendar
+from . import calendar, memory
 from .clock import Clock, iso, parse
 from .store import CharacterConfig, RecordStore
 
@@ -546,6 +546,9 @@ def _close(status: str):
 
 
 # -- wake-up --------------------------------------------------------------
+WAKE_AGAIN = timedelta(hours=12)     # how long before a wake-up may be set for the same thing again
+
+
 def set_wakeup(ctx: ToolContext, args: dict) -> str:
     when = _when(ctx, args, "at", "in_minutes")
     if when is None:
@@ -556,7 +559,16 @@ def set_wakeup(ctx: ToolContext, args: dict) -> str:
     routine = ctx.clock.now() + timedelta(minutes=ctx.config.heartbeat_minutes)
     if abs(when - routine) <= timedelta(minutes=10):
         raise ToolError(f"you are woken around {iso(routine)} anyway; only set a wake-up for a different time")
-    ctx.store.replace_timer(ctx.character_id, when, {"note": str(args.get("note", ""))[:200]})
+    note = str(args.get("note", ""))[:200]
+    # A wake-up for what an earlier one was already for only puts the same thing off again.
+    mine = memory.stems(note)
+    for old in ctx.store.timers_since(ctx.character_id, ctx.clock.now() - WAKE_AGAIN) if len(mine) >= 2 else []:
+        theirs = memory.stems(old["note"])
+        if theirs and len(mine & theirs) / min(len(mine), len(theirs)) >= 0.6:
+            raise ToolError(f"you already set a wake-up for that ({old['note'][:80]}) and its time has come and "
+                            "gone. Do not put it off again: if it happened, say so with note_event, in the past "
+                            "tense; otherwise sleep")
+    ctx.store.replace_timer(ctx.character_id, when, {"note": note})
     return f"wake-up set for {iso(when)} (replaces any earlier one)"
 
 

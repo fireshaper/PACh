@@ -868,3 +868,43 @@ class RaisedTests(Base):
         self.assertEqual(self.open(cid), [])
         self.engine.tick(cid, "timer")
         self.assertNotIn("Ask how it went", self.model.calls[-1][2])
+
+
+class WakeAgainTests(Base):
+    """A wake-up she set is for doing the thing, not for putting it off ten minutes at a time."""
+
+    def test_a_wake_up_she_set_cannot_be_answered_with_another(self):
+        cid = self.make(heartbeat_minutes=600)
+        note = "take a shower and get dressed for the visit"
+        self.script(act("set_wakeup", in_minutes=10, note=note))
+        self.engine.tick(cid, "timer")
+        self.clock.advance(timedelta(minutes=10))
+        self.script(act("set_wakeup", in_minutes=10, note=note), act("note_event", text="I showered and dressed."))
+        ran = self.sched.run_due()
+        prompt = self.model.calls[-1]
+        self.assertIn('for this: "take a shower and get dressed for the visit"', prompt[2])
+        self.assertNotIn("set_wakeup", prompt[1])                  # not among what she may do
+        self.assertIsNone(self.store.pending_timer(cid))
+        self.assertEqual([e["text"] for e in self.store.events_of_types(cid, ("life",), 4)],
+                         ["I showered and dressed."])
+        self.assertTrue(ran)
+
+    def test_a_later_wake_up_for_the_same_thing_is_refused_and_one_for_something_else_is_not(self):
+        cid = self.make(heartbeat_minutes=600)
+        self.script(act("set_wakeup", in_minutes=10, note="take a shower and get dressed for the visit"))
+        self.engine.tick(cid, "timer")
+        self.clock.advance(timedelta(minutes=10))
+        self.script(act("sleep"))
+        self.sched.run_due()
+        self.clock.advance(timedelta(hours=1))
+        self.script(act("set_wakeup", in_minutes=10, note="need to shower and get dressed before the visit"))
+        r = self.engine.tick(cid, "timer")
+        self.assertEqual(r.actions, [])
+        self.assertIn("already set a wake-up for that",
+                      " ".join(a.get("result", "") for a in self.store.get_tick(r.tick_id)["audit"]))
+        self.script(act("set_wakeup", in_minutes=20, note="check the bread in the oven"))
+        self.assertEqual(self.engine.tick(cid, "timer").actions, ["set_wakeup"])
+        # A day on, the same thing may come round again.
+        self.clock.advance(timedelta(hours=13))
+        self.script(act("set_wakeup", in_minutes=10, note="take a shower and get dressed for the visit"))
+        self.assertEqual(self.engine.tick(cid, "timer").actions, ["set_wakeup"])
