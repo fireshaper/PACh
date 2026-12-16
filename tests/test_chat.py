@@ -9,7 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from pach.cards import load_card
-from pach.clock import parse
+from pach.clock import iso, parse
 from pach.serve import import_cards, make_server
 from pach.store import CharacterConfig
 from tests.test_engine import Base, act
@@ -271,6 +271,40 @@ class SameWorldTests(Base):
         self.script(act("meet_character", to=to, place=place, text=text))
         self.engine.tick(who, trigger, payload)
         return self.model.calls[-1][2]
+
+    def note(self, who, text):
+        """Have one try to note this. Returns (whether it was kept, what they were told)."""
+        self.script(act("note_event", text=text))
+        r = self.engine.tick(who, "timer")
+        return r.actions == ["note_event"], self.model.calls[-1][2] if len(self.model.calls) else ""
+
+    def test_a_note_cannot_give_her_a_meeting_the_other_never_agreed_to(self):
+        refused = lambda text: self.store.get_tick(self.engine.tick(self.ada, "timer").tick_id)["audit"]
+        for text in ("I had fun meeting up with Bo today.", "Bo and I walked the harbour wall this afternoon.",
+                     "Bo came by with a tin of oil and stayed for tea.", "I spent the afternoon with Bo at his shop."):
+            self.script(act("note_event", text=text))
+            said = " ".join(a.get("result", "") for a in refused(text))
+            self.assertIn("you and Bo have not met", said, text)
+            self.assertIn("ask with meet_character", said)
+        self.script(act("note_event", text="Bo told me the mainspring finally held."))
+        self.assertIn("have not been in touch lately", " ".join(a.get("result", "") for a in refused("")))
+        self.assertEqual(self.store.events_of_types(self.ada, ("life",), 9), [])
+        # What she plans or hopes for, what only mentions him, and people outside PACh are hers to write.
+        for text in ("I hope to see Bo at the harbour next week.",
+                     "I oiled the lamp gears the way Bo taught me years ago.",
+                     "I had lunch with Tam from the mail boat on the quay."):
+            self.assertTrue(self.note(self.ada, text)[0], text)
+            self.clock.advance(timedelta(hours=5))
+
+    def test_once_they_have_written_or_met_a_note_may_say_so(self):
+        self.say(self.ada, "Bo", self.HELLO)
+        self.assertTrue(self.note(self.bo, "Ada wrote to say the clock oil has come in.")[0])
+        self.assertFalse(self.note(self.bo, "Ada and I shared a pot of tea at the shop.")[0])     # written, not met
+        mid = self.store.add_meeting(self.ada, self.bo, "the harbour wall")
+        self.store.set_meeting(mid, status="held", agreed_at=iso(self.clock.now()), held_at=iso(self.clock.now()))
+        self.assertTrue(self.note(self.bo, "Ada and I shared a pot of tea at the shop.")[0])
+        self.clock.advance(timedelta(days=3))
+        self.assertFalse(self.note(self.bo, "I walked the quay with Ada this morning.")[0])       # that was days ago
 
     ASK = "Come down to the harbour wall on Thursday? I have the oil for you."
 

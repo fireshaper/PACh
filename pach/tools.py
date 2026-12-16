@@ -197,6 +197,69 @@ def _unheard(text: str, user: str) -> bool:
         rf"|\b{name}(?:'s)? (?:messag\w*|repl\w*|wr[io]te\w*|sent|sends|called|calls|answer\w*)\b", text))
 
 
+_AHEAD = re.compile(r"(?i)\b(will|won't|going to|gonna|tomorrow|plan(?:s|ned|ning)? to|hop(?:e|es|ing)|want(?:s|ed)? to"
+                    r"|would like|should|might|maybe|looking forward|can't wait|cannot wait|wish|wonder(?:ed|ing)?"
+                    r"|next (?:week|time|month)|some ?day|one day|soon|ought to|need to|if only|thinking (?:of|about)"
+                    r"|thought (?:of|about)|miss(?:ed|ing)?|remember(?:ed|ing)?|used to|years? ago|last (?:year|month))\b")
+SEEN_KEPT = timedelta(days=2)        # how long after a meeting or an exchange a note may still speak of it
+
+
+def _company(text: str, name: str) -> str | None:
+    """Whether a note has her with this person: "met" in person, "talked" from a distance, or neither.
+
+    Read a sentence at a time, and only where it tells of something that happened: what she plans,
+    hopes for or remembers from long ago is hers to write.
+    """
+    n = re.escape(name)
+    met = (rf"\b(?:met|meet|meeting|saw|seeing|visit\w*|ran into|bumped into|called on|dropped in on)\b"
+           rf"(?: up)?(?: with)?[^.!?]{{0,15}}\b{n}\b"
+           rf"|\b(?:had|spent|shared|went|walk\w*|ate|dined|lunch\w*|sat|hung out|hanging out|caught up"
+           rf"|catching up|worked|fun|time|afternoon|morning|evening|day)\b[^.!?]{{0,50}}\bwith {n}\b"
+           rf"|\b{n} and I\b|\bI and {n}\b"
+           rf"|\b{n} (?:came|stopped by|dropped (?:by|in)|visited|joined me|showed up|turned up|met me)\b")
+    talked = (rf"\b(?:talk\w*|spoke|spoken|speaking|chatt\w*|called|phoned|rang|texted|messaged|wrote to|heard from"
+              rf"|heard back from)\b[^.!?]{{0,25}}\b{n}\b"
+              rf"|\b(?:messages?|repl(?:y|ies)|letters?|notes?|calls?|word|news) from {n}\b"
+              rf"|\b{n}(?:'s)? (?:messag\w*|repl\w*|wr[io]te\w*|sent|called|rang|phoned|texted|told|said|answer\w*)\b")
+    apart = r"(?i)\b(?:talk\w*|chat\w*|call\w*|phone\w*|conversation|word|letter|messag\w*)\b"
+    found = None
+    for s in re.split(r"(?<=[.!?])\s+", text):
+        if not re.search(rf"(?i)\b{n}\b", s) or _AHEAD.search(s):
+            continue
+        if re.search("(?i)" + talked, s) or (re.search("(?i)" + met, s) and re.search(apart, s)):
+            found = "talked"
+        elif re.search("(?i)" + met, s):
+            return "met"
+    return found
+
+
+def _unmet(ctx: "ToolContext", text: str) -> str | None:
+    """Why a note may not be written: it has her with someone in her world she has not been with."""
+    now, me = ctx.clock.now(), ctx.character_id
+    fresh = lambda ts: bool(ts) and now - parse(ts) <= SEEN_KEPT
+    for name, other in (ctx.others or {}).items():
+        if name.lower() in (ctx.config.user_name.lower(), ctx.name.lower()):
+            continue
+        kind = _company(text, name)
+        if not kind:
+            continue
+        together = any(fresh(m["held_at"]) for m in ctx.store.meetings_held(me, 20)
+                       if other in (m["character_id"], m["other_id"]))
+        together = together or any(
+            me in g["members"] and other in g["members"]
+            and any(fresh(l["ts"]) for l in ctx.store.group_lines(g["id"], 1)) for g in ctx.store.groups())
+        if together or (kind == "talked" and any(fresh(e["ts"]) for e in ctx.store.between(me, other, 2))):
+            continue
+        if kind == "met":
+            ask = (f" If you want to see {name}, ask with meet_character: it is for {name} to say yes or no."
+                   if ctx.meet_cap > 0 else "")
+            return (f"you and {name} have not met: nothing of the kind is on your record, and {name} knows nothing "
+                    f"of it.{ask} Note something from your own day, or sleep")
+        return (f"you and {name} have not been in touch lately, so there is nothing {name} said to note. To reach "
+                f"{name}, use message_character. Note something from your own day, or sleep")
+    return None
+
+
 _SEALED = re.compile(r"(?i)\b(spaceship|starship|space station|airlock|in orbit|settled systems|star systems?"
                      r"|interstellar|freight hauler|hull-crawler|micrometeor\w*|submarine)\b")
 _OUTDOORS = re.compile(r"(?i)\b(rain\w*|lightning|thunder\w*|snow\w*|hail(?:stones?|ing)?|howling winds?"
@@ -410,6 +473,10 @@ def note_event(ctx: ToolContext, args: dict) -> str:
     if ctx.visit != "here" and not ctx.heard and _unheard(text, user):
         raise ToolError(f"{user} has not written or spoken to you since your last conversation, so there is "
                         f"no message, reply or call from {user} to note. Note something from your own day, or sleep")
+    # Nor does she give herself an afternoon with someone else in her world: they have a say in that.
+    why = _unmet(ctx, text)
+    if why:
+        raise ToolError(why)
     if ctx.name and re.search(rf"\b{re.escape(ctx.name)}\b(?!')", text) and not re.search(r"\b(?:I|my|me)\b", text):
         raise ToolError(f"that is written about {ctx.name} from outside. You are {ctx.name}: write it as \"I\"")
     why = _wrong_hour(text, ctx.clock.now().astimezone().hour, ctx.waking)
