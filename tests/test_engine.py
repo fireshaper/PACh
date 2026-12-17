@@ -25,6 +25,7 @@ class Base(unittest.TestCase):
         self.model = ScriptedModel()
         self.tools = default_tools()
         self.engine = TickEngine(self.store, self.clock, self.model, self.model, self.root / "ws", self.tools)
+        self.engine.holidays = False      # the test clock starts on New Year's Day; TimeOfYearTests turns it on
         self.engine.sleep_hours = None     # the test clock's hour depends on the machine's zone; see NightTests
         self.engine.arc_days = None        # story arcs change what a wake-up is about; see ArcTests
         self.engine.moods = self.engine.rhythm = False    # each adds model calls; see MoodTests and RhythmTests
@@ -948,3 +949,84 @@ class NeverStrandedTests(Base):
         self.assertTrue(self.engine.lifted(cid))
         self.script(act("note_event", text="The supply boat left a crate of tinned peaches on the slip."))
         self.assertEqual([r.outcome for r in self.sched.run_due()], ["acted"])
+
+
+class TimeOfYearTests(Base):
+    """Characters are told the part of the month, the season and the holidays that are near."""
+
+    def setUp(self):
+        super().setUp()
+        self.engine.holidays = True
+
+    def at(self, year, month, day):
+        from datetime import timezone
+        self.clock.set(datetime(year, month, day, 15, 0, tzinfo=timezone.utc))
+
+    def test_the_holidays_fall_on_their_days(self):
+        from datetime import date
+        from pach import holidays
+        days = dict((name, d) for d, name in holidays.of_year(2026))
+        self.assertEqual((days["Easter Sunday"], days["Thanksgiving"], days["Memorial Day"], days["Mother's Day"],
+                          days["Father's Day"], days["Labor Day"]),
+                         (date(2026, 4, 5), date(2026, 11, 26), date(2026, 5, 25), date(2026, 5, 10), date(2026, 6, 21),
+                          date(2026, 9, 7)))
+        self.assertEqual((holidays.easter(2025), holidays.easter(2027)), (date(2025, 4, 20), date(2027, 3, 28)))
+        self.assertEqual(holidays.line(date(2026, 12, 16)),
+                         "It is the middle of December, winter. Coming up: Christmas Eve is in 8 days (Thursday 24 "
+                         "December); Christmas Day is in 9 days (Friday 25 December); New Year's Eve is in 15 days "
+                         "(Thursday 31 December).")
+        self.assertEqual(holidays.line(date(2026, 12, 31)), "It is the end of December, winter. Today is New Year's Eve. "
+                                                            "Coming up: New Year's Day is tomorrow (Friday 01 January).")
+        self.assertEqual(holidays.line(date(2026, 8, 5), south=True), "It is the start of August, winter.")
+        # The user's own days, written the ways people write them.
+        own = holidays.parse_own("2 May: Flynn's birthday; Nov 5, Bonfire Night\n12/26 - Boxing Day; 3rd of June: the fair")
+        self.assertEqual(own, [(5, 2, "Flynn's birthday"), (11, 5, "Bonfire Night"), (12, 26, "Boxing Day"), (6, 3, "the fair")])
+        self.assertIn("Flynn's birthday is tomorrow (Saturday 02 May)", holidays.line(date(2026, 5, 1), own))
+        for bad in ("my birthday", "31 June: nothing", "2 Maybe: nothing"):
+            with self.assertRaises(ValueError):
+                holidays.parse_own(bad)
+
+    def test_she_is_told_the_time_of_year_and_wishes_them_well_on_the_day(self):
+        from pach import holidays
+        cid = self.make(user_name="Rory")
+        self.at(2026, 12, 23)
+        self.script("Nearly there.", purpose="chat")
+        self.engine.chat(cid, "Hello.")
+        told = next(c for c in self.model.calls if c[0] == "chat")[1]
+        self.assertIn("It is the end of December, winter. Coming up: Christmas Eve is tomorrow", told)
+        self.assertEqual(self.store.open_topics(cid), [])
+        # On the day it is something to bring up, once, and gone the day after.
+        self.engine.own_days = holidays.parse_own("25 December: Rory's birthday")
+        self.at(2026, 12, 25)
+        self.script("Happy Christmas.", purpose="chat")
+        self.engine.chat(cid, "Morning.")
+        self.engine.chat(cid, "Still here.")
+        topics = [t["text"] for t in self.store.open_topics(cid)]
+        self.assertEqual(len(topics), 2)
+        self.assertTrue(topics[0].startswith("Today is Christmas Day. Wish Rory a good one"), topics)
+        self.assertTrue(topics[1].startswith("Today is Rory's birthday."), topics)
+        self.at(2026, 12, 26)
+        self.engine.chat(cid, "And today?")
+        self.assertEqual(self.store.open_topics(cid), [])
+        # Turned off, or with a calendar of her own world, she is told none of it.
+        self.engine.holidays = False
+        self.engine.chat(cid, "Hello again.")
+        self.assertNotIn("It is the end of December", self.model.calls[-1][1])
+        self.engine.holidays = True
+        self.store.change_card(cid, {"calendar": "Day 41 of the voyage"}, "test")
+        self.at(2026, 12, 31)
+        self.engine.chat(cid, "Hello again.")
+        self.assertNotIn("New Year", self.model.calls[-1][1])
+        self.assertEqual(self.store.open_topics(cid), [])
+
+    def test_the_settings_keep_days_of_the_users_own(self):
+        from pach.serve import BEHAVIOUR_BLANK, apply_behaviour, check_behaviour
+        self.assertEqual(check_behaviour({"own_days": " 2 May:  my birthday \n\n 5 November: Bonfire Night ; "}),
+                         {"own_days": "2 May: my birthday; 5 November: Bonfire Night"})
+        with self.assertRaises(ValueError):
+            check_behaviour({"own_days": "sometime in spring"})
+        with self.assertRaises(ValueError):
+            check_behaviour({"south": "yes"})
+        self.store.set_setting("behaviour", {"own_days": "2 May: my birthday", "south": True, "holidays": False})
+        apply_behaviour(self.store, self.engine, dict(BEHAVIOUR_BLANK))
+        self.assertEqual((self.engine.own_days, self.engine.south, self.engine.holidays), ([(5, 2, "my birthday")], True, False))

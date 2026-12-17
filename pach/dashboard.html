@@ -594,7 +594,10 @@ SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character l
     ['moods', 'Moods', 'Ask characters how they feel after something has happened, and let it colour what they say.', 'check'],
     ['rhythm', 'An ordinary day', 'Give each character a usual day, and a day off for the days they do not work, so they know what they would be doing at this hour.', 'check'],
     ['visits', 'Visits', 'Work out from what you say whether you are with a character in person, on your way, or gone.', 'check'],
-    ['paper', 'The morning paper', 'Each morning, write up what the characters of each world did the day before as a short newspaper, on the Everyone page. It costs one request to the model a day for each world.', 'check']] };
+    ['paper', 'The morning paper', 'Each morning, write up what the characters of each world did the day before as a short newspaper, on the Everyone page. It costs one request to the model a day for each world.', 'check'],
+    ['holidays', 'The time of year', 'Tell characters the part of the month, the season, and the holidays coming up in the next three weeks (those widely kept in the United States), and have them wish you well on the day. A character whose card has a calendar of its own is not told.', 'check'],
+    ['south', 'Southern hemisphere', 'The seasons the other way round: December is summer.', 'check'],
+    ['own_days', 'Days of your own', 'Birthdays, and holidays that are not on the list, kept every year: "2 May: my birthday; 5 November: Bonfire Night". A day and a month, a colon, its name; a ; between one and the next.', 'wide']] };
 
 SETTING_GROUPS.voice = { title: 'Voice', saved: 'Saved. The next voice note is spoken this way.', numbers: ['speed', 'chance'], needed: ['speed', 'chance'],
   lists: (t) => ({ voice: t.voices }), fields: [

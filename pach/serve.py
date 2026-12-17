@@ -32,6 +32,7 @@ from .engine import TickEngine, _local
 from .models import (ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, notify_from_start, publish
+from . import holidays
 from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
@@ -221,7 +222,8 @@ def keep_settings(store: RecordStore, group: str, started: dict, check, typed: d
 # How characters behave, as the dashboard's Settings page shows it.
 BEHAVIOUR_BLANK = {"user_name": "the user", "sleep": True, "sleep_from": 0, "sleep_until": 7, "night_events": 0.02,
                    "arcs": True, "arc_from": 2.0, "arc_to": 4.0, "peer_messages": 3, "meetings": 1,
-                   "moods": True, "rhythm": True, "visits": True, "paper": True}
+                   "moods": True, "rhythm": True, "visits": True, "paper": True,
+                   "holidays": True, "south": False, "own_days": ""}
 _BEHAVIOUR_NUMBERS = {"sleep_from": (int, 0, 23), "sleep_until": (int, 0, 23), "night_events": (float, 0, 1),
                       "arc_from": (float, 0.5, 60), "arc_to": (float, 0.5, 60), "peer_messages": (int, 0, 50),
                       "meetings": (int, 0, 5)}
@@ -250,7 +252,8 @@ def behaviour_of(engine: TickEngine, user_name: str = "the user") -> dict:
     out = dict(BEHAVIOUR_BLANK, sleep=bool(engine.sleep_hours), arcs=bool(engine.arc_days),
                night_events=engine.night_event_chance, peer_messages=engine.peer_cap, moods=engine.moods,
                meetings=engine.meet_cap,
-               rhythm=engine.rhythm, visits=engine.visits, user_name=user_name, paper=engine.paper)
+               rhythm=engine.rhythm, visits=engine.visits, user_name=user_name, paper=engine.paper,
+               holidays=engine.holidays, south=engine.south)
     if engine.sleep_hours:
         out["sleep_from"], out["sleep_until"] = engine.sleep_hours
     if engine.arc_days:
@@ -279,6 +282,11 @@ def check_behaviour(given: dict) -> dict:
             if not isinstance(value, str):
                 raise ValueError("what new characters call you: a name")
             out[key] = " ".join(value.split())[:60]
+        elif key == "own_days":
+            if not isinstance(value, str) or len(value) > 4000:
+                raise ValueError("days of your own: text, 4,000 characters at most")
+            out[key] = "; ".join(" ".join(p.split()) for p in re.split(r"[;\n]+", value) if p.strip())
+            holidays.parse_own(out[key])
         else:
             if not isinstance(value, bool):
                 raise ValueError(f"{key}: on or off")
@@ -300,6 +308,8 @@ def apply_behaviour(store: RecordStore, engine: TickEngine, started: dict) -> di
     engine.meet_cap = values["meetings"]
     engine.moods, engine.rhythm, engine.visits = values["moods"], values["rhythm"], values["visits"]
     engine.paper = values["paper"]
+    engine.holidays, engine.south = values["holidays"], values["south"]
+    engine.own_days = holidays.parse_own(values["own_days"])
     return values
 
 

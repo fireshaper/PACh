@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import ahead, calendar, cards, memory
+from . import ahead, calendar, cards, holidays, memory
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .pictures import ASKED as _PICTURE_ASKED
@@ -543,6 +543,11 @@ class TickEngine:
         self.rhythm = True                 # ask once for her ordinary day, and tell her what part of it this is
         # Asking after what the user said was coming up, and the days things come round again. No model is asked.
         self.recall = True
+        # The time of year: the part of the month, the season, and the holidays that are near. `own_days`
+        # are the user's own, as holidays.parse_own gives them; `south` for the southern half of the world.
+        self.holidays = True
+        self.own_days: list = []
+        self.south = False
         self._rhythm_asked: dict[int, object] = {}
         self._dayoff_asked: dict[int, object] = {}   # and for the days of her week that are not like it
         # Visits: whether the user is away, on the way or with her in person, worked out from what they say.
@@ -693,7 +698,7 @@ class TickEngine:
                                       else "You: " + e["text"].partition(": ")[2][:300]) for e in thread)
             if known.get(o["id"]) or said:
                 parts += [f"## What you know of {o['name']}"] + [p for p in (known.get(o["id"]), said) if p]
-        parts += ["## Now", self.now_line(char)]
+        parts += ["## Now", self.now_line(char)] + self._time_of_year(char)
         parts += self._mood_block(cid, user)
         life = self.store.events_of_types(cid, ("life",), 5)
         if life:
@@ -912,6 +917,13 @@ class TickEngine:
     def _stamp(self, char: dict, ts: str, fmt: str) -> str:
         """The day and time of something past, as this character is told it."""
         return calendar.when(char, ts, self.clock.now(), fmt)
+
+    def _time_of_year(self, char: dict) -> list[str]:
+        """The month, the season and the holidays near, for a character who is told the real date. One
+        with a calendar of their own world has that world's year, not this one's."""
+        if not self.holidays or calendar.story_date(char, self.clock.now()) is not None:
+            return []
+        return [holidays.line(_local(self.clock.now()).date(), self.own_days, self.south)]
 
     def remaining(self, cid: int, pool: str, cfg: CharacterConfig) -> int:
         cap = cfg.daily_tokens_chat if pool == "chat" else cfg.daily_tokens_auto
@@ -1296,7 +1308,7 @@ class TickEngine:
         parts += ["## Now", self.now_line(char)
                   + (f". You last spoke with {user} {_ago(gap)} ago." if gap and gap > 1800 else "")
                   + ("" if not woken else f" You were asleep; {user} has woken you." if here
-                     else f" You were asleep; {user}'s message has woken you.")]
+                     else f" You were asleep; {user}'s message has woken you.")] + self._time_of_year(char)
         usual = None if woken else self.usual(cid)
         if usual and here:
             parts.append(f"{self._off_note(cid)}Your usual routine at this hour: {usual}. With {user} here it may well be set aside.")
@@ -1395,6 +1407,11 @@ class TickEngine:
         if self.store.setting(f"recalled:{cid}") == today.isoformat():
             return
         self.store.set_setting(f"recalled:{cid}", today.isoformat())
+        # A holiday is something to wish them: once, on the day, and gone from her list the day after.
+        if self.holidays and calendar.story_date(char, now) is None:
+            for name in holidays.today_is(today, self.own_days):
+                self.store.add_topic(cid, f"Today is {name}. Wish {user} a good one, or ask how they are spending "
+                                          "it, if you have not already.", "it comes round today")
         first = self.store.first_chat(cid)
         span = ahead.since(_local(first).date(), today) if first else None
         if span:
