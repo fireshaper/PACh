@@ -982,11 +982,16 @@ class RecordStore:
         """
         for row in self._all("SELECT id FROM ticks WHERE ended_at IS NULL"):
             self.end_tick(row["id"], "error", 0, {"error": "interrupted"})
+        return self.rescue()
+
+    def rescue(self, after: timedelta = timedelta(0)) -> list[int]:
+        """Give a heartbeat, this long from now, to every character who is not paused and has none
+        waiting. Returns who they were. Whatever a wake-up ran into, nobody stays without a next one."""
         stranded = self._all(
             "SELECT id FROM characters WHERE status != 'paused' AND id NOT IN"
             " (SELECT character_id FROM wakeups WHERE trigger='heartbeat' AND fired_at IS NULL)")
         for row in stranded:
-            self.add_wakeup(row["id"], self.clock.now(), "heartbeat")
+            self.add_wakeup(row["id"], self.clock.now() + after, "heartbeat")
         return [r["id"] for r in stranded]
 
     def due_wakeups(self, now: datetime) -> list[dict]:

@@ -10,6 +10,7 @@ from .engine import TickEngine, TickResult
 from .store import RecordStore
 
 BROKEN_AFTER = timedelta(hours=24)  # an open commitment this far past due is marked broken
+RESCUE_AFTER = timedelta(minutes=30)  # a character found with no heartbeat waiting is woken this long after
 
 
 class Scheduler:
@@ -26,6 +27,9 @@ class Scheduler:
     def run_due(self) -> list[TickResult]:
         results = []
         self._break_overdue()
+        # Not at once: a heartbeat that came while she was talking is used up on purpose, and one due
+        # now would only be used up again.
+        self.store.rescue(RESCUE_AFTER)
         while True:
             due = self.store.due_wakeups(self.clock.now())
             if not due or (self.hold and self.hold()):

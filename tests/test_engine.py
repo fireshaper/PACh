@@ -908,3 +908,43 @@ class WakeAgainTests(Base):
         self.clock.advance(timedelta(hours=13))
         self.script(act("set_wakeup", in_minutes=10, note="take a shower and get dressed for the visit"))
         self.assertEqual(self.engine.tick(cid, "timer").actions, ["set_wakeup"])
+
+
+class NeverStrandedTests(Base):
+    """Whatever a wake-up runs into, she has a next one."""
+
+    def test_a_wake_up_that_breaks_still_leaves_her_a_heartbeat(self):
+        cid = self.make()
+        def broken(ctx, args):
+            raise TypeError("something nobody foresaw")
+        self.engine.tools["note_event"].fn = broken
+        self.script(act("note_event", text="I fed the cat."))
+        self.clock.advance(timedelta(hours=2))
+        ran = self.sched.run_due()
+        self.assertEqual([r.outcome for r in ran], ["error"])
+        self.assertIn("TypeError: something nobody foresaw", ran[0].error)
+        self.assertIn("something nobody foresaw", json.dumps(self.store.get_tick(ran[0].tick_id)["audit"]))
+        self.assertEqual(self.sched.next_due(), self.clock.now() + timedelta(minutes=60))
+
+    def test_a_character_left_with_no_heartbeat_is_given_one(self):
+        cid = self.make()
+        self.store._exec("DELETE FROM wakeups WHERE character_id=?", (cid,))
+        self.assertIsNone(self.sched.next_due())
+        self.assertEqual(self.sched.run_due(), [])           # not woken on the spot
+        self.assertEqual(self.sched.next_due(), self.clock.now() + timedelta(minutes=30))
+        self.engine.set_paused(cid, True)
+        self.store._exec("DELETE FROM wakeups WHERE character_id=?", (cid,))
+        self.sched.run_due()
+        self.assertIsNone(self.sched.next_due())             # a paused character is left alone
+
+    def test_lifting_a_limit_wakes_a_character_who_had_run_out(self):
+        cid = self.make(daily_tokens_auto=50_000)
+        self.store.charge(cid, "auto", 50_000, "decide", None)
+        self.clock.advance(timedelta(hours=2))
+        self.assertEqual([r.outcome for r in self.sched.run_due()], ["out_of_budget"])
+        self.assertGreater(self.sched.next_due(), self.clock.now() + timedelta(hours=5))   # the daily reset
+        self.assertFalse(self.engine.lifted(cid))            # nothing has changed yet
+        self.store.set_limits(cid, {"daily_tokens_auto": None})
+        self.assertTrue(self.engine.lifted(cid))
+        self.script(act("note_event", text="The supply boat left a crate of tinned peaches on the slip."))
+        self.assertEqual([r.outcome for r in self.sched.run_due()], ["acted"])

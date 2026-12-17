@@ -1063,6 +1063,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     return self._error(400, f"{store.LIMITS[k]} must be a whole number from {low:,} to {high:,}, "
                                             "or left empty for no limit")
             changed = store.set_limits(int(cid), body)
+            engine.lifted(int(cid))
             name = store.get_character(int(cid))["name"]
             print(f"[{time.strftime('%H:%M')}] dashboard  {name}'s daily limits changed "
                   f"({', '.join(f'{k}={body[k]}' for k in changed) or 'nothing'})", flush=True)

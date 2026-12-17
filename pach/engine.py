@@ -573,13 +573,18 @@ class TickEngine:
         with self._locks[character_id]:
             try:
                 return self._tick(character_id, trigger, payload or {})
-            except ModelError as e:
-                # The model server is down or slow. Close the tick and try again at the next heartbeat.
-                cfg = self.store.get_character(character_id)["config"]
-                tick_id = self.store.close_open_tick(character_id, "error", {"error": str(e)})
+            except Exception as e:
+                # The model server is down or slow, or something here went wrong. Close the tick and try
+                # again at the next heartbeat: a wake-up that ends without one leaves her silent for good.
+                said = str(e) if isinstance(e, ModelError) else f"{type(e).__name__}: {e}"
+                try:
+                    cfg = self.store.get_character(character_id)["config"]
+                except KeyError:
+                    return TickResult(None, "idle")      # removed meanwhile
+                tick_id = self.store.close_open_tick(character_id, "error", {"error": said})
                 self.store.replace_heartbeat(
                     character_id, self.clock.now() + timedelta(minutes=cfg.heartbeat_minutes))
-                return TickResult(tick_id, "error", error=str(e))
+                return TickResult(tick_id, "error", error=said)
 
     def chat(self, character_id: int, messages: str | list[dict], replace: bool | None = None) -> TickResult:
         """Reply to the user. `messages` is the conversation so far, ending with their message.
@@ -855,6 +860,16 @@ class TickEngine:
                              provenance="system")
         if not paused:
             self.store.replace_heartbeat(cid, self.clock.now())     # the wake-ups she had were used up
+        return True
+
+    def lifted(self, cid: int) -> bool:
+        """Her daily limits were changed. If she had run out and now has room again, she is woken now
+        and not at the daily reset she was waiting for. True if so."""
+        char = self.store.get_character(cid)
+        if char["status"] != "out_of_budget" or self._available(cid, char["config"]) <= 0:
+            return False
+        self.store.set_status(cid, "active")
+        self.store.replace_heartbeat(cid, self.clock.now())
         return True
 
     # -- night -----------------------------------------------------------
