@@ -32,7 +32,7 @@ from .engine import TickEngine, _local
 from .models import (ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, notify_from_start, publish
-from . import habits, holidays
+from . import habits, holidays, things
 from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
@@ -1135,6 +1135,58 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             print(f"[{time.strftime('%H:%M')}] dashboard  {char['name']}'s lorebook, {what}", flush=True)
             self._json(200, {"changed": changed, "entries": len(lore)})
 
+        def _edit_things(self, cid: str) -> None:
+            """The dashboard's Add, Save and Remove on one of a character's belongings. JSON only.
+            {"name", "note", "source"} adds one; with "id" it changes that one; {"id", "remove": true}
+            takes it off the record; {"id", "gone": "how"} marks it as no longer hers."""
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 10_000:
+                self._discard(length)
+                return self._error(413, "too long")
+            raw = self.rfile.read(length)
+            if not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                return self._error(400, "body must be JSON")
+            if not isinstance(body, dict) or set(body) - {"id", "name", "note", "source", "remove", "gone"}:
+                return self._error(400, 'give "name", with "note" and "source" if you like; "id" changes one')
+            c, at = int(cid), body.get("id")
+            had = None
+            if at is not None:
+                had = store.belonging(c, at) if isinstance(at, int) and not isinstance(at, bool) else None
+                if not had:
+                    return self._error(404, "no such belonging")
+            who = store.get_character(c)["name"]
+            if had and body.get("remove") is True:
+                store.drop_belonging(c, at)
+                what = f"removed: {had['name']}"
+            elif had and isinstance(body.get("gone"), str):
+                store.lose_belonging(c, at, " ".join(body["gone"].split())[:300])
+                what = f"no longer has: {had['name']}"
+            else:
+                if not isinstance(body.get("name"), str) or not isinstance(body.get("note", ""), str):
+                    return self._error(400, "give the thing a name")
+                source = body.get("source", had["source"] if had else "self")
+                if source not in things.SOURCES:
+                    return self._error(400, f"where it came from is one of: {', '.join(things.SOURCES)}")
+                try:
+                    name, note = things.check(body["name"], body.get("note", ""))
+                except ValueError as e:
+                    return self._error(400, str(e))
+                if not had and len(store.belongings(c)) >= things.MOST:
+                    return self._error(400, f"{who} has {things.MOST} things already, which is the most kept")
+                if had:
+                    store.change_belonging(c, at, name, note, source)
+                else:
+                    store.add_belonging(c, name, note, source)
+                what = f"{'changed' if had else 'added'}: {name}"
+            print(f"[{time.strftime('%H:%M')}] dashboard  {who}'s belongings, {what}", flush=True)
+            self._json(200, {"belongings": len(store.belongings(c))})
+
         def _day(self, cid: str) -> None:
             """The dashboard's Save on a character's ordinary day or day off, its ticks for which days
             are days off, or its "Write it again". JSON only."""
@@ -1501,6 +1553,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._reimport(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "lore":
                 return self._edit_lore(parts[3])
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "belongings":
+                return self._edit_things(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "card":
                 return self._edit_card(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "day":

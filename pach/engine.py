@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import ahead, calendar, cards, habits, holidays, memory
+from . import ahead, calendar, cards, habits, holidays, memory, things
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .pictures import ASKED as _PICTURE_ASKED
@@ -268,6 +268,9 @@ Reply with ONE JSON object and nothing else:
   "changed": [<at most one thing in your own life that these events changed for good: something you finished,
               opened, broke, received, decided or found out, with what it was. One or two sentences. Not
               routine, not weather, not a plan, a hope or something you wonder about. Usually none: []>],
+  "things": [<objects you came to have, or stopped having, in these events: things you can hold or keep, not
+             food or drink, not feelings or plans. One each, written "got: a brass compass, a present from {user}"
+             or "gone: the red umbrella, left on the ferry". Usually none: []>],
   "cites": [<ids of the events that support what you wrote>]}}
 Only state what the listed events support, and only what {user} actually said, not what you guess about them.
 Where two events disagree, the later one is how things stand now. Do not copy sentences from the events."""
@@ -1321,6 +1324,7 @@ class TickEngine:
                       "\n".join(f"- ({self._stamp(char, t['ts'], '%d %b')}) {t['text']}" for t in told),
                       "You said these, so they are how things are. Do not contradict them, and do not say them "
                       "again word for word."]
+        parts += self._things_block(char, " ".join(m["content"] for m in history[-4:]))
         if ident["notes"]:
             parts += ["## Your own notes", ident["notes"]]
         # Always present and explicitly complete, so a gap reads as "not told" and not as "fill this in".
@@ -1416,6 +1420,15 @@ class TickEngine:
         midnight = iso(datetime.combine(today, datetime.min.time()).astimezone())
         # "That is today" and "a month ago today" are only true for the day.
         self.store.drop_stale_topics(cid, ("the day itself", "it comes round today"), midnight)
+        # A present that has been hers a few days is something to come back to, once.
+        for h in self.store.belongings(cid):
+            had = now - parse(h["got_at"])
+            if h["source"] == "user" and not h["raised_at"] and timedelta(days=3) <= had <= timedelta(days=30):
+                self.store.add_topic(cid, f"You still have the {h['name']} that {user} gave you {had.days} days ago. "
+                                          "Say what has become of it or how you have used it, if it fits.",
+                                     "a present you were given")
+                self.store.raise_belonging(h["id"])
+                break
         for a in self.store.ahead(cid):
             day, said_on = date.fromisoformat(a["day"]), _local(a["said_at"]).date()
             told = f'{user} told you {ahead.days_ago(said_on, today)}: "{a["text"]}"'
@@ -2469,6 +2482,7 @@ class TickEngine:
         parts.append("## Open commitments\n" + ("\n".join(
             f"[c{c['id']}] {c['text']} (to {c['to_party']}, due {c['due_at'] or 'whenever'})"
             for c in commitments) or "(none)"))
+        parts += self._things_block(char, " ".join(e["text"] for e in chats[-4:] + life[-3:]), recent=True)
         timer = self.store.pending_timer(cid)
         parts.append(f"## Next wake-up you have set\n{timer or '(none; you will still be woken about hourly)'}")
         inbox = self.store.take_unread_inbox(cid)
@@ -2483,6 +2497,65 @@ class TickEngine:
         lines = [f"- {t.name}: {t.description} args: {json.dumps(t.schema)}" for t in tools.values()]
         return DECIDE_SYSTEM.format(name=char["name"], user=cfg.user_name, actions="\n".join(lines),
                                     max_steps=cfg.max_steps)
+
+    # -- belongings ------------------------------------------------------
+    def _keep_things(self, char: dict, offered, window: list[dict], tick_id: int | None) -> None:
+        """Put on her list what she says she has come to have, and take off what has gone. Only a
+        thing, named in what was actually said or noted, and not there already; two at a time."""
+        if not isinstance(offered, list):
+            return
+        cid, user = char["id"], char["config"].user_name
+        skip = memory.names(char["name"], user)
+        said = [("user" if e["provenance"] == "user" else "self", e["text"]) for e in window if e["type"] == "chat"]
+        text = " ".join(e["text"] for e in window if e["type"] in ("chat", "life"))
+        have, added = self.store.belongings(cid), 0
+        for line in offered[:6]:
+            got = things.read(str(line))
+            if not got:
+                continue
+            kind, name, note = got
+            match = next((h for h in have if things.same(h["name"], name)), None)
+            if kind == "gone":
+                # Something already hers need only be spoken of: "the compass" is the brass compass.
+                if match and memory.stems(match["name"], skip) & memory.stems(text, skip):
+                    self.store.lose_belonging(cid, match["id"], note)
+                    have.remove(match)
+                    self.store.add_event(cid, "observation", f"No longer has: {match['name']}" + (f" ({note})" if note else ""),
+                                         tick_id, importance=0.4, provenance="system")
+                continue
+            if (match or added >= 2 or len(have) >= things.MOST or not things.is_thing(name)
+                    or not things.named_in(name, text, skip)):
+                continue
+            source = "user" if things.from_user(name, said, skip) else "self"
+            item = self.store.add_belonging(cid, name, note, source)
+            have.append(self.store.belonging(cid, item))
+            added += 1
+            self.store.add_event(cid, "observation", f"Now has: {name}" + (f", from {user}" if source == "user" else ""),
+                                 tick_id, importance=0.4, provenance="system")
+
+    def _things_block(self, char: dict, text: str, recent: bool = False) -> list[str]:
+        """The things of hers that what is being said touches on. The whole list in every prompt
+        would have her talk of nothing else, so only those, or the last dozen when she is asked
+        what she has. `recent` adds what the user gave her in the last fortnight."""
+        cid, user = char["id"], char["config"].user_name
+        have = self.store.belongings(cid)
+        skip = memory.names(char["name"], user)
+        now = self.clock.now()
+        picked = have[-12:] if things.ASKED.search(text) else things.bearing_on(have, text, skip)
+        if recent:
+            picked += [h for h in have if h["source"] == "user" and h not in picked
+                       and now - parse(h["got_at"]) <= timedelta(days=14)][-2:]
+        gone = things.bearing_on([g for g in self.store.belongings(cid, gone=True)
+                                  if now - parse(g["gone_at"]) <= timedelta(days=60)], text, skip, most=2)
+        if not picked and not gone:
+            return []
+        when = lambda ts: self._stamp(char, ts, "%d %b")
+        where = lambda h: (f"{user} gave it to you, {when(h['got_at'])}" if h["source"] == "user"
+                           else "yours for a long time" if h["source"] == "card" else f"yours since {when(h['got_at'])}")
+        lines = [f"- {h['name']} ({where(h)})" + (f": {h['note']}" if h["note"] else "") for h in picked]
+        lines += [f"- {g['name']}: no longer yours" + (f" ({g['gone_how']})" if g["gone_how"] else "") for g in gone]
+        return ["## Things of yours", "\n".join(lines),
+                "They are as described here. Speak of one only if it fits what is being said."]
 
     # -- reflection ------------------------------------------------------
     def reflect(self, cid: int, tick_id: int | None = None) -> bool:
@@ -2603,6 +2676,7 @@ class TickEngine:
                 if memory.save(self.store, cid, fact, skip) in ("saved", "replaced"):
                     self.store.add_event(cid, "observation", f"Will remember: {' '.join(fact.split())}", tick_id,
                                          importance=0.5, provenance="system")
+        self._keep_things(char, data.get("things"), window, tick_id)
         self.store.add_event(cid, "reflection", f"Updated self-notes (v{version}): {notes}", tick_id,
                              importance=0.6, meta={"cites": cites, "audit": audit})
         return True

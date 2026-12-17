@@ -82,8 +82,8 @@ class OpenAICompatBackend:
                    "required": ["reason", "action", "args"]},
         "reflect": {"type": "object",
                     "properties": {"notes": _TEXT, "about_user": _LIST, "developments": _LIST,
-                                   "memories": _LIST, "changed": _LIST, "cites": _LIST},
-                    "required": ["notes", "about_user", "developments", "memories", "changed", "cites"]},
+                                   "memories": _LIST, "changed": _LIST, "things": _LIST, "cites": _LIST},
+                    "required": ["notes", "about_user", "developments", "memories", "changed", "things", "cites"]},
         "arcs": {"type": "object",
                  "properties": {"threads": {"type": "array", "items": {
                      "type": "object", "properties": {"title": _TEXT, "stands": _TEXT},

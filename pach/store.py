@@ -122,6 +122,17 @@ CREATE TABLE IF NOT EXISTS told (
     text TEXT NOT NULL,                 -- one sentence she said about her own life, in her words
     ts TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS belongings (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    name TEXT NOT NULL,                 -- the thing, in a few words: "brass compass"
+    note TEXT NOT NULL DEFAULT '',      -- what is worth knowing about it
+    source TEXT NOT NULL DEFAULT 'self',    -- user (given by them) | self (got, made, found) | card (hers from the start)
+    got_at TEXT NOT NULL,
+    gone_at TEXT,                       -- set once she no longer has it
+    gone_how TEXT,
+    raised_at TEXT                      -- when a present was put on her list of things to bring up
+);
 CREATE TABLE IF NOT EXISTS arcs (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
@@ -1117,6 +1128,33 @@ class RecordStore:
     def delete_told(self, cid: int, told_id: int | None = None, event_id: int | None = None) -> None:
         self._exec("DELETE FROM told WHERE character_id=? AND (id=? OR event_id=?)", (cid, told_id, event_id))
 
+    # -- belongings: the things she has ------------------------------------
+    def belongings(self, cid: int, gone: bool = False) -> list[dict]:
+        """What she has, oldest first; or, with `gone`, what she has had and no longer does."""
+        return self._all(f"SELECT * FROM belongings WHERE character_id=? AND gone_at IS {'NOT ' if gone else ''}NULL"
+                         " ORDER BY id", (cid,))
+
+    def belonging(self, cid: int, item: int) -> dict | None:
+        return self._one("SELECT * FROM belongings WHERE character_id=? AND id=?", (cid, item))
+
+    def add_belonging(self, cid: int, name: str, note: str = "", source: str = "self") -> int:
+        return self._exec("INSERT INTO belongings(character_id, name, note, source, got_at) VALUES (?,?,?,?,?)",
+                          (cid, name, note, source, self._now()))
+
+    def change_belonging(self, cid: int, item: int, name: str, note: str, source: str) -> None:
+        self._exec("UPDATE belongings SET name=?, note=?, source=? WHERE character_id=? AND id=?",
+                   (name, note, source, cid, item))
+
+    def lose_belonging(self, cid: int, item: int, how: str = "") -> None:
+        self._exec("UPDATE belongings SET gone_at=?, gone_how=? WHERE character_id=? AND id=?",
+                   (self._now(), how, cid, item))
+
+    def drop_belonging(self, cid: int, item: int) -> None:
+        self._exec("DELETE FROM belongings WHERE character_id=? AND id=?", (cid, item))
+
+    def raise_belonging(self, item: int) -> None:
+        self._exec("UPDATE belongings SET raised_at=? WHERE id=?", (self._now(), item))
+
     # -- story arcs: the unfinished things in her life, and how far along each is --
     def add_arc(self, cid: int, title: str, stands: str, length: int, next_at: datetime,
                 status: str = "open") -> int:
@@ -1204,6 +1242,8 @@ class RecordStore:
                             for c in self.open_commitments(cid)],
             "memories": [pick(m, ("id", "text", "pinned", "source", "created_at")) for m in self.memories(cid)],
             "told": [pick(t, ("id", "text", "ts")) for t in self.told(cid, 40)],
+            "belongings": [pick(b, ("id", "name", "note", "source", "got_at")) for b in self.belongings(cid)],
+            "gone": [pick(b, ("id", "name", "source", "gone_at", "gone_how")) for b in self.belongings(cid, gone=True)][-10:],
             "arcs": [pick(a, ("id", "title", "stands", "beats", "status", "next_at", "created_at", "closed_at"))
                      for a in self.arcs(cid) if a["status"] != "seed"],
             "mood": self.mood(cid),

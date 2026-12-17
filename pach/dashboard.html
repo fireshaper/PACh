@@ -1281,6 +1281,66 @@ function drawDay(c, hour) {
   return [...drawRoutine(c, hour, false), ...drawRoutine(c, hour, true)];
 }
 
+/** Add, change, remove or mark as gone one of a character's belongings. */
+async function saveThing(c, body) {
+  const mine = editing && editing.key === 'thing' ? editing : null;
+  try {
+    const response = await fetch(`api/characters/${c.id}/belongings`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!response.ok) {
+      const said = (await response.json()).error.message;
+      if (mine) { mine.note2 = said[0].toUpperCase() + said.slice(1) + '.'; return drawBody(); }
+    }
+  } catch { if (mine) { mine.note2 = 'PACh did not answer. Nothing was saved.'; return drawBody(); } }
+  if (mine && editing === mine) editing = null;
+  await refresh();
+  drawBody();
+}
+
+/** The boxes one of her belongings is typed into: `editing` holds { key: 'thing', item (null for a new one), name, note, source }. */
+function thingBox(c) {
+  const e = editing, fresh = e.item === null;
+  const from = [['user', `${c.user} gave it`], ['self', `${c.name} got it`], ['card', 'Had it all along']];
+  return el('div', { class: 'row lorebox' },
+    el('input', { class: 'find wide', id: 'edit', 'aria-label': 'The thing', maxlength: '60', value: e.name,
+      placeholder: 'The thing, in a few words: brass compass', oninput: (ev) => { e.name = ev.target.value; } }),
+    el('input', { class: 'find wide', 'aria-label': 'What is worth knowing about it', maxlength: '300', value: e.note,
+      placeholder: 'What is worth knowing about it (optional): the needle sticks; kept on the windowsill',
+      oninput: (ev) => { e.note = ev.target.value; } }),
+    el('div', { class: 'tools' }, from.map(([id, label]) => el('button', { class: `chip${e.source === id ? ' on' : ''}`,
+      'aria-pressed': String(e.source === id), onclick: () => { e.source = id; drawBody(); } }, label))),
+    el('div', { class: 'tools' },
+      el('button', { class: 'chip on', onclick: () => saveThing(c, { ...(fresh ? {} : { id: e.item }), name: e.name, note: e.note, source: e.source }) }, fresh ? 'Add' : 'Save'),
+      el('button', { class: 'chip', onclick: () => { editing = null; drawBody(); } }, 'Cancel'),
+      fresh ? null : el('button', { class: 'chip', title: `${c.name} had it and no longer does: it is kept as gone, so they do not speak of still having it`,
+        onclick: () => saveThing(c, { id: e.item, gone: '' }) }, 'No longer has it'),
+      fresh ? null : el('button', { class: 'chip danger', title: 'Take it off the record, as if it never was',
+        onclick: () => { if (confirm(`Remove "${e.name}" from ${c.name}'s belongings, as if they never had it?`)) saveThing(c, { id: e.item, remove: true }); } }, 'Remove'),
+      el('span', { class: e.note2 ? 'hint bad' : 'hint' }, e.note2 || '')));
+}
+
+function drawThings(c) {
+  const on = editing && editing.id === c.id && editing.key === 'thing' ? editing : null;
+  const from = (b) => b.source === 'user' ? `${c.user} gave it` : b.source === 'card' ? 'had it all along' : `${c.name} got it`;
+  const has = c.belongings || [], gone = c.gone || [];
+  return [
+    el('h2', {}, `Belongings (${has.length})`),
+    rows(has.slice().reverse().map((b) => on && on.item === b.id ? thingBox(c) : el('div', { class: 'row' },
+      el('button', { class: 'mark', 'aria-label': `Edit ${b.name}`, onclick: () => {
+        editing = { id: c.id, key: 'thing', item: b.id, name: b.name, note: b.note, source: b.source };
+        drawBody(); document.getElementById('edit').focus(); } }, 'Edit'),
+      el('b', {}, b.name), b.note ? el('div', {}, b.note) : null,
+      el('small', {}, `${from(b)} · ${ago(b.got_at)}`))),
+      `Nothing yet. When ${c.name} is given something, or gets, makes or finds something, it is kept here.`),
+    on && on.item === null ? rows([thingBox(c)]) : el('div', { class: 'tools' },
+      el('button', { class: 'chip', onclick: () => {
+        editing = { id: c.id, key: 'thing', item: null, name: '', note: '', source: 'user' };
+        drawBody(); document.getElementById('edit').focus(); } }, '+ Add a thing')),
+    gone.length ? el('p', { class: 'hint' }, `No longer has: ${gone.slice().reverse().map((g) => g.name + (g.gone_how ? ` (${g.gone_how})` : '')).join('; ')}.`) : null,
+    el('p', { class: 'hint' }, `${c.name} is reminded of a thing when the conversation touches on it, and of everything here when asked what they have. The list is filled in when ${c.name} looks back over a conversation or their day, so a new thing can take a little while to appear. A present from you is brought up again once, a few days on.`),
+  ];
+}
+
 function drawMind(c) {
   const known = sentences(c.about_user.summary);
   const going = c.arcs.filter((a) => a.status === 'open');
@@ -1299,6 +1359,7 @@ function drawMind(c) {
     settled.length ? el('h2', {}, 'Settled') : null,
     settled.length ? rows(settled.map((a) => el('div', { class: 'row' }, el('b', {}, a.title), el('div', {}, a.stands),
       el('small', {}, `settled ${ago(a.closed_at)}`))), '') : null,
+    ...drawThings(c),
     el('h2', {}, `Wants to bring up with ${c.user}`),
     rows(c.topics.map((t) => el('div', { class: 'row' }, t.text,
       el('small', {}, [t.why ? `Because ${t.why}` : null, `added ${ago(t.created_at)}`,

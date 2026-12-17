@@ -2269,6 +2269,44 @@ class TalkTests(Base):
         self.assertEqual(habits.suggest(lines, ["tugging on her shirt"]), [])        # already on the list
         self.assertEqual(habits.suggest(lines[:2]), [])                              # too few to call a habit
 
+    def test_what_she_is_given_is_kept_and_comes_back(self):
+        from pach import things
+        self.assertEqual(things.read("got: a brass compass, a present from Rory"),
+                         ("got", "brass compass", "a present from Rory"))
+        self.assertEqual(things.read("gone: the red umbrella, left on the ferry")[:2], ("gone", "red umbrella"))
+        self.assertFalse(things.is_thing("good idea") or things.is_thing("cup of tea"))
+        self.script("Oh, a brass compass! Thank you, I will keep it by the hives.", purpose="chat")
+        self.talk.send(self.cid, "I brought you a present: a brass compass that was my grandfather's.")
+        self.script(json.dumps({"notes": "I was given a compass and I am glad of it.", "about_user": [], "developments": [],
+                                "memories": [], "changed": [], "cites": [],
+                                "things": ["got: a brass compass, it was Rory's grandfather's", "got: a silver flute",
+                                           "got: a warm feeling", "got: the brass compass"]}), purpose="reflect")
+        self.assertTrue(self.engine.reflect(self.cid))
+        have = self.store.belongings(self.cid)
+        self.assertEqual([(h["name"], h["source"]) for h in have], [("brass compass", "user")])   # said, a thing, once
+        self.clock.advance(timedelta(hours=6))
+        self.script("It is on the shelf.", purpose="chat")
+        self.talk.send(self.cid, "Do you still have that compass?")
+        system = self.model.calls[-1][1]
+        self.assertIn("## Things of yours", system)
+        self.assertIn("brass compass (Rory gave it to you", system)
+        self.script("Fine, thank you.", purpose="chat")
+        self.talk.send(self.cid, "How was the weather today?")
+        self.script("Six hives, all busy.", purpose="chat")
+        self.talk.send(self.cid, "And how many hives are there now?")
+        self.assertNotIn("## Things of yours", self.model.calls[-1][1])                  # nothing touches on it
+        self.clock.advance(timedelta(days=4))
+        self.engine._ripen(self.store.get_character(self.cid))
+        self.assertTrue([t for t in self.store.open_topics(self.cid) if "brass compass" in t["text"]])
+        self.script("I am sorry, it went over the side.", purpose="chat")
+        self.talk.send(self.cid, "Shall we take the compass out on the boat?")
+        self.script(json.dumps({"notes": "I lost the compass and I am sorry for it.", "about_user": [], "developments": [],
+                                "memories": [], "changed": [], "cites": [],
+                                "things": ["gone: the brass compass, lost over the side"]}), purpose="reflect")
+        self.engine.reflect(self.cid)
+        self.assertEqual(self.store.belongings(self.cid), [])
+        self.assertEqual(self.store.belongings(self.cid, gone=True)[0]["gone_how"], "lost over the side")
+
     def test_a_reply_that_never_came_can_be_asked_for_again(self):
         from pach.models import ModelError
         working = self.model.chat
