@@ -345,7 +345,7 @@ def message_user(ctx: ToolContext, args: dict) -> str:
     # Her own earlier messages are held to a stricter test, and looked for further back: replies in
     # a conversation push them out of the last few, and a small model left alone sends the same
     # thought again in slightly different words for days.
-    for m in [m for m in sent if m["kind"] == "initiated"][-10:]:
+    for m in [m for m in sent if m["kind"] in ("initiated", "removed")][-10:]:
         if _said_before(text, m["text"]):
             raise ToolError(f"you already sent this {_on(ctx, m['ts'])}, in nearly the same "
                             f"words: \"{m['text'][:120]}\". Nothing sent. Say something that has happened "

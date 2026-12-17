@@ -1960,6 +1960,22 @@ async function saveReword(c) {
   refresh();
 }
 
+/** A message she started is deleted: gone from here, and from what she is shown and remembers sending. */
+async function removeLine(c, l) {
+  if (!confirm(`Delete this message from ${c.name}?\n\n${l.text.slice(0, 300)}\n\nIt goes from the conversation and from ${c.name}'s record of sending it. This cannot be undone.`)) return;
+  const mine = talk;
+  try {
+    const response = await fetch(`api/characters/${c.id}/chat/lines/${l.id}/remove`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const answer = await response.json();
+    if (talk !== mine) return;
+    if (!response.ok) talk.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.';
+    else { talk.note = null; takeTalk(answer); }
+  } catch { if (talk === mine) talk.note = 'PACh did not answer. Nothing was deleted.'; }
+  if (talk === mine) drawLines();
+  refresh();
+}
+
 /** One of her lines being rewritten by the user. The box is kept between redraws, with what is typed in it. */
 function rewordBox(c, l) {
   const r = talk.reword;
@@ -2000,7 +2016,10 @@ function drawLines(toEnd) {
           onclick: () => { talk.reword = { id: l.id, text: l.text }; drawLines(); talk.reword.box.focus(); } }, 'Edit'),
           ...(talk.can && talk.can.voice && !l.voice ? [' · ', el('button', { class: 'mark',
             title: `Hear ${c.name} say this line, as a voice note. What they do (*like this*) is left out.`,
-            onclick: () => sayAloud(c, l) }, 'Say it aloud')] : [])] : null)));
+            onclick: () => sayAloud(c, l) }, 'Say it aloud')] : []),
+          ...(l.started ? [' · ', el('button', { class: 'mark',
+            title: `Delete this message. ${c.name} will not be shown it again or remember sending it.`,
+            onclick: () => removeLine(c, l) }, 'Delete')] : [])] : null)));
   }
   if (!talk.lines.length && talk.rev) out.push(el('p', { class: 'none' }, `Nothing said here yet. Write to ${c.name} below.`));
   if (talk.writing) out.push(el('div', { class: 'line hers' }, el('div', { class: 'said hers writing' }, `${c.name} is writing…`)));

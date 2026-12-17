@@ -2217,6 +2217,29 @@ class TalkTests(Base):
         self.assertFalse([e for e in self.store.feed(self.cid) if "over the wall at noon" in e["text"]
                           and e["provenance"] == "self" and e["type"] != "action"])
 
+    def test_a_message_she_started_can_be_deleted(self):
+        self.script("Quiet today.", purpose="chat")
+        self.talk.send(self.cid, "How are the bees?")
+        self.clock.advance(timedelta(hours=5))
+        text = "The first swarm of the year went over the wall at noon."
+        self.script(act("message_user", text=text))
+        self.engine.tick(self.cid, "timer")
+        line = self.talk.view(self.cid)["lines"][-1]
+        self.assertTrue(line["started"])
+        with self.assertRaises(ValueError):                    # a reply is not one she started
+            self.talk.remove(self.cid, self.talk.view(self.cid)["lines"][1]["id"])
+        view = self.talk.remove(self.cid, line["id"])
+        self.assertEqual(self.shown(view), [("user", "How are the bees?"), ("self", "Quiet today.")])
+        self.assertEqual(len(self.talk.view(self.cid)["lines"]), 2)                       # and it does not come back
+        self.assertEqual(self.store.initiated_messages_today(self.cid), 0)
+        self.assertFalse([e for e in self.store.feed(self.cid) if "over the wall" in e["text"]])
+        self.script("Bring the skep.", purpose="chat")
+        self.talk.send(self.cid, "Anything new?")
+        self.assertNotIn("over the wall", json.dumps(self.model.calls[-1][1:]))           # she is not shown it
+        self.clock.advance(timedelta(hours=5))
+        self.script(act("message_user", text=text))
+        self.assertNotIn("message_user", self.engine.tick(self.cid, "timer").actions)     # nor sends it again
+
     def test_a_reply_that_never_came_can_be_asked_for_again(self):
         from pach.models import ModelError
         working = self.model.chat

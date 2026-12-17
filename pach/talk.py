@@ -325,6 +325,22 @@ class Talk:
             self._touch()
         return self.view(cid)
 
+    def remove(self, cid: int, line_id: int) -> dict:
+        """The user deletes a message she started on her own. It goes from the conversation, from
+        what she is shown of it afterwards, and from her record of having sent it."""
+        line = self.store.line(cid, line_id)
+        if not line or line["who"] != "self" or line["message_id"] is None:
+            raise ValueError(f"only a message {self.store.get_character(cid)['name']} started can be deleted")
+        with self._lock:
+            if cid in self._writing:
+                raise Busy()
+        self._drop(cid, line_id=line_id)
+        self._hush(cid, line_id)
+        self.store.withdraw_message(cid, line["message_id"])
+        self.store.drop_line(cid, line_id)
+        self._touch()
+        return self.view(cid)
+
     # -- pictures --------------------------------------------------------
     def _picture(self, cid: int, line_id: int, asked: str | None = None, forced: bool = False,
                  prompt: str | None = None) -> bool:

@@ -1207,15 +1207,16 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 body = json.loads(raw or b"{}")
             except ValueError:
                 body = None
-            if not isinstance(body, dict) or (what != "again" and not isinstance(body.get("text"), str)):
+            if not isinstance(body, dict) or (what not in ("again", "remove") and not isinstance(body.get("text"), str)):
                 return self._error(400, 'send JSON: {"text": "..."}')
             try:
                 if what == "again":
                     answer = talk.again(int(cid))
-                elif what == "reword":
+                elif what in ("reword", "remove"):
                     if not line.isdigit():
                         return self._error(404, "no such line")
-                    answer = talk.reword(int(cid), int(line), body["text"])
+                    answer = (talk.remove(int(cid), int(line)) if what == "remove"
+                              else talk.reword(int(cid), int(line), body["text"]))
                 else:
                     answer = (talk.send if what == "send" else talk.edit)(int(cid), body["text"])
             except Busy:
@@ -1504,6 +1505,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._talk(parts[3], parts[5])
             if len(parts) == 7 and parts[:3] == ["", "api", "characters"] and parts[4:6] == ["chat", "lines"]:
                 return self._talk(parts[3], "reword", parts[6])
+            if (len(parts) == 8 and parts[:3] == ["", "api", "characters"] and parts[4:6] == ["chat", "lines"]
+                    and parts[7] == "remove"):
+                return self._talk(parts[3], "remove", parts[6])
             if (len(parts) == 8 and parts[:3] == ["", "api", "characters"] and parts[4:6] == ["chat", "pictures"]
                     and parts[7] == "again"):
                 return self._repaint(parts[3], parts[6])

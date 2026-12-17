@@ -877,6 +877,24 @@ class RecordStore:
         self.update_event_text(said["id"], f"{name}: {new}" if said["text"].startswith(f"{name}: ") else new)
         return said["id"]
 
+    def drop_line(self, cid: int, line_id: int) -> None:
+        self._exec("DELETE FROM lines WHERE character_id=? AND id=?", (cid, line_id))
+
+    def withdraw_message(self, cid: int, message_id: int) -> None:
+        """A message she started is taken back by the user. It stops being something she sent: it is
+        not shown again, not counted, and not on her record of what she has done. The words are kept
+        only so that she is refused if she goes to send the same thing again."""
+        sent = self._one("SELECT * FROM messages WHERE character_id=? AND id=? AND kind='initiated'", (cid, message_id))
+        if not sent:
+            return
+        self._exec("UPDATE messages SET kind='removed' WHERE id=?", (message_id,))
+        until = iso(parse(sent["ts"]) + timedelta(minutes=2))
+        for e in self._all("SELECT id, meta FROM events WHERE character_id=? AND type='action' AND ts>=? AND ts<=?"
+                           " ORDER BY id", (cid, sent["ts"], until)):
+            if (json.loads(e["meta"]) if e["meta"] else {}).get("tool") == "message_user":
+                self._exec("DELETE FROM events WHERE id=?", (e["id"],))
+                break
+
     def started_not_shown(self, cid: int, since: str) -> list[dict]:
         """Messages she started after `since` that are not in the chat page's transcript yet."""
         return self._all(
