@@ -194,6 +194,10 @@ h2 .mark + .mark { margin-left: 12px; }
 .pic a { display: block; width: fit-content; max-width: 100%; }
 .pic img { display: block; max-width: min(100%, 420px); max-height: 70vh; height: auto; border-radius: 12px;
   border: 1px solid var(--line); background: var(--panel); }
+.habits { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin: 6px 0 10px; }
+.habit { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 11px; border: 1px solid var(--line); border-radius: 999px; font-size: 13.5px; max-width: 100%; }
+.habit.idea { border-style: dashed; }
+.habit small { color: var(--soft); }
 .mixbar { display: flex; height: 30px; border-radius: 999px; overflow: hidden; margin: 8px 0 12px; max-width: 560px; }
 .mixbar span { min-width: 0; display: flex; align-items: center; justify-content: center; color: #14161a; font: 600 12.5px var(--sans);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
@@ -1329,7 +1333,20 @@ function drawMind(c) {
 let loreNote = null;     // { id, text, bad }: what the last press of the refresh button did
 let editing = null;      // { id, key, text, note }: the part of a card being rewritten. Nothing redraws under it.
 const FIELDS = [['description', 'Description'], ['personality', 'Personality'], ['scenario', 'Scenario'],
-  ['mes_example', 'How they talk (example lines)'], ['world', 'World'], ['calendar', 'Calendar'], ['looks', 'How they look in pictures'], ['picture_tags', 'Picture tags'], ['voice', 'Voice']];
+  ['mes_example', 'How they talk (example lines)'], ['world', 'World'], ['calendar', 'Calendar'], ['looks', 'How they look in pictures'], ['picture_tags', 'Picture tags'], ['voice', 'Voice'], ['habits', 'Habits to drop']];
+
+/** Put a phrase on the list of habits to drop, or take one off. */
+async function setHabits(c, list) {
+  habitNote = null;
+  try {
+    const response = await fetch(`api/characters/${c.id}/card`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ habits: list.join('\n') }) });
+    if (!response.ok) { const said = (await response.json()).error.message; habitNote = { id: c.id, text: said[0].toUpperCase() + said.slice(1) + '.' }; }
+  } catch { habitNote = { id: c.id, text: 'PACh did not answer. Nothing was changed.' }; }
+  await refresh();
+  drawBody();
+}
+let habitNote = null;    // { id, text }: why the last change to a list of habits was refused
 
 async function reimport(c) {
   if (!confirm(`Replace ${c.name}'s whole card with ${c.card_file} on the server?\n\nThe description, personality, scenario, example lines and lorebook are all read again from the file. Anything you changed here and did not put in the file is overwritten. Memories and history are kept.`)) return;
@@ -1551,7 +1568,8 @@ function field(c, key, title) {
         el('button', { class: 'chip on', onclick: () => saveCard(c) }, 'Save'),
         el('button', { class: 'chip', onclick: () => { editing = null; refresh().then(drawBody); } }, 'Cancel'),
         el('span', { class: editing.note ? 'hint bad' : 'hint' },
-          editing.note || `Takes effect at ${c.name}'s next reply or wake-up. {{user}} and {{char}} are filled in.`))];
+          editing.note || (key === 'habits' ? 'A phrase to a line, a few words each. Takes effect at the next reply.'
+            : `Takes effect at ${c.name}'s next reply or wake-up. {{user}} and {{char}} are filled in.`)))];
   }
   const text = c.card[key];
   if (key === 'world') {
@@ -1589,6 +1607,20 @@ function field(c, key, title) {
         : el('p', { class: 'none' }, 'The voice set for everyone.'),
       el('p', { class: 'hint' }, !state.voice ? `Used once a voice server is linked on the Settings page: ${c.name} can then send voice notes on the Chat tab.`
         : `The voice ${c.name}'s voice notes are spoken in${text ? ` (${text})` : ''}. Choose picks one or blends several, and lets you hear it first.`)];
+  }
+  if (key === 'habits') {
+    const list = text ? text.split('\n') : [], ideas = c.habit_ideas || [];
+    return [el('h2', {}, title, el('button', { class: 'mark', title: 'Type the list yourself, a phrase to a line',
+        onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
+      list.length ? el('div', { class: 'habits' }, list.map((h) => el('span', { class: 'habit' }, h,
+          el('button', { class: 'mark', title: `Take "${h}" off the list`, 'aria-label': `Take "${h}" off the list`,
+            onclick: () => setHabits(c, list.filter((x) => x !== h)) }, '\u00d7'))))
+        : el('p', { class: 'none' }, 'None.'),
+      habitNote && habitNote.id === c.id ? el('p', { class: 'hint bad' }, habitNote.text) : null,
+      el('p', { class: 'hint' }, `Things ${c.name} has fallen into doing or saying in message after message, such as "tugs at her shirt". Each is cut from ${c.name}'s earlier lines as ${c.name} is shown them, which is what stops the copying, and from any new reply. The Chat tab still shows what was written. Matching is loose: "tugs at her shirt" also finds "tugging on the hem of her shirt".`),
+      ideas.length ? el('div', { class: 'habits ideas' }, el('span', { class: 'hint' }, 'Keeps coming back lately:'),
+        ideas.map((i) => el('span', { class: 'habit idea' }, `${i.phrase} `, el('small', {}, `${i.count} of the last ${i.of}`),
+          el('button', { class: 'mark', title: `Stop ${c.name} doing this`, onclick: () => setHabits(c, [...list, i.phrase]) }, 'Drop it')))) : null];
   }
   if (key === 'picture_tags') {
     return [el('h2', {}, title, el('button', { class: 'mark',

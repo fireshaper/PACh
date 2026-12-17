@@ -32,7 +32,7 @@ from .engine import TickEngine, _local
 from .models import (ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, notify_from_start, publish
-from . import holidays
+from . import habits, holidays
 from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
@@ -55,7 +55,7 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
 LIMIT_BOUNDS = {"daily_tokens_chat": (5_000, 1_000_000_000), "daily_tokens_auto": (5_000, 1_000_000_000),
                 "daily_message_cap": (0, 50), "daily_picture_cap": (0, 200), "daily_voice_cap": (0, 200)}
 EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "looks",
-            "picture_tags", "calendar", "voice")                        # what the dashboard may rewrite
+            "picture_tags", "calendar", "voice", "habits")              # what the dashboard may rewrite
 
 
 def _scrypt(password: str, salt: bytes) -> bytes:
@@ -362,7 +362,7 @@ def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
     if card["name"].lower() != char["name"].lower():
         raise ValueError(f"it is now a card for {card['name']}, not {char['name']}")
     fields = {k: card[k] for k in (*EDITABLE, "first_mes", "lore")}
-    for ours in ("world", "looks", "picture_tags", "calendar", "voice"):
+    for ours in ("world", "looks", "picture_tags", "calendar", "voice", "habits"):
         if not card[ours]:
             del fields[ours]    # a file that does not say leaves what was set on the dashboard alone
     return store.change_card(cid, fields, f"read again from {Path(path).name}")
@@ -605,6 +605,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 waiting = waiting_cards(store, card_folders, card_files)      # also finds files for characters with none
                 people = [store.overview(c["id"]) for c in store.list_characters()]
                 for person in people:
+                    # What keeps coming back in her latest lines, to offer for the list of habits to drop.
+                    hers = [l["text"] for l in store.lines(person["id"], 60) if l["who"] == "self"]
+                    person["habit_ideas"] = habits.suggest(
+                        hers, habits.parse(person["card"].get("habits")), (person["name"], calls_you()))
                     wake = engine.asleep_until(person["id"]) if engine else None
                     person["asleep_until"] = wake.isoformat() if wake else None
                     person["usual"] = engine.usual_part(person["id"]) if engine and not wake else None
@@ -1060,6 +1064,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if "voice" in fields:
                 try:
                     fields["voice"] = voices.check_voice(fields["voice"])
+                except ValueError as e:
+                    return self._error(400, str(e))
+            if "habits" in fields:
+                try:
+                    fields["habits"] = habits.check(fields["habits"])
                 except ValueError as e:
                     return self._error(400, str(e))
             changed = store.change_card(int(cid), fields, "edited on the dashboard")

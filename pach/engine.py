@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import ahead, calendar, cards, holidays, memory
+from . import ahead, calendar, cards, habits, holidays, memory
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .pictures import ASKED as _PICTURE_ASKED
@@ -453,6 +453,20 @@ def _tidy(history: list[dict]) -> list[dict]:
             out[-1] = {"role": "user", "content": out[-1]["content"] + "\n" + m["content"]}
         else:
             out.append(dict(m))
+    return out
+
+
+def _unworn(turns: list[dict], worn: list[str]) -> list[dict]:
+    """The conversation with her worn-out habits cut from her own turns, as the model is to see it.
+    A turn that was nothing else goes altogether."""
+    out = []
+    for m in turns:
+        if m["role"] == "assistant":
+            text = habits.strip(m["content"], worn)
+            if not text:
+                continue
+            m = {**m, "content": text}
+        out.append(m)
     return out
 
 
@@ -1004,6 +1018,11 @@ class TickEngine:
         before = _tidy(history[:start])[-12:]
         while before and sum(len(m["content"]) for m in before) > 5000:
             before.pop(0)
+        # Things she has fallen into doing in every message. Her earlier lines are the model's
+        # strongest example of how she writes, so they are shown to it with those taken out.
+        worn = habits.parse(char["seed_card"].get("habits"))
+        if worn:
+            before = _tidy(_unworn(before, worn))
         system = self._chat_system(char, history, topics, unseen, gap, (before, since) if before else None, woken,
                                    shown=len(before) + len(history) - start)
         window, size = [], 0
@@ -1012,7 +1031,10 @@ class TickEngine:
             if window and size > 12_000:
                 break
             window.insert(0, m)
-        window = _tidy(window)
+        window = _tidy(_unworn(window[:-1], worn) + window[-1:]) if worn else _tidy(window)
+        if worn:
+            system += ("\n## Worn out\nYou have done or said these too often lately. Leave every one of them out "
+                       "and do something else instead: " + "; ".join(worn[:20]) + ".")
         # Chat templates expect the user to speak first. A greeting sent as a leading assistant turn
         # gets parroted back by small models, so it goes into the system prompt as something already said.
         opening = []
@@ -1067,6 +1089,12 @@ class TickEngine:
             tokens += reply.tokens
             attempts.append(reply.text)
             raw = without_repeat(clean(reply.text))
+            if worn:
+                cut = habits.strip(raw, worn)
+                if len(cut) < 20 <= len(raw) and attempt < 2:      # little else in it: written again
+                    text = cut or raw
+                    continue
+                raw = cut or raw
             if is_echo(raw):
                 text = raw
                 continue

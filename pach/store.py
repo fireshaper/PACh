@@ -1186,7 +1186,8 @@ class RecordStore:
             "created_at": char["created_at"],
             "neighbours": [n["name"] for n in self.neighbours(cid)],
             "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example",
-                                                       "world", "looks", "picture_tags", "calendar", "voice")},
+                                                       "world", "looks", "picture_tags", "calendar", "voice",
+                                                       "habits")},
                      "lore": [{"keys": e.get("keys") or [], "content": e.get("content") or "",
                                "constant": bool(e.get("constant"))}
                               for e in card.get("lore", [])]},

@@ -1,0 +1,197 @@
+"""Habits to drop: things a character has fallen into doing or saying in every message.
+
+A model writes each reply by carrying on from the conversation it is shown, and nothing in that
+conversation is a stronger example than the character's own earlier lines. Tug at a sleeve twice
+and the transcript says "she tugs at her sleeve in every message"; the model obliges, and each
+repeat makes the next one surer. Telling a small model to stop does little. What works is taking
+the examples away, which is what this does: the phrases on a character's list are cut from her
+earlier lines as the model is shown them, and from whatever she writes next.
+
+A phrase is matched loosely: "tugs at her shirt" also finds "tugging on the hem of her shirt".
+"""
+from __future__ import annotations
+
+import re
+
+MOST = 40                 # phrases on one character's list
+LOOK_BACK = 12            # of her latest lines read for habits to suggest
+_SMALL = set("a an and at by for from her his in into its my of on onto over the their to up with your".split())
+_COMMON = set("""about after again also and another are back been before being but can could did does down for from
+get gets going had has have her here him his how into its just know like little more much not now one only our out
+over really she some still than that the their them then there these they thing think this those through time too
+was way well were what when where which while will with would you your""".split())
+
+
+def parse(text: str | None) -> list[str]:
+    """The phrases on a list, as typed: one to a line."""
+    seen, out = set(), []
+    for line in re.split(r"[\n;]+", str(text or "")):
+        phrase = " ".join(line.strip(" \t-*•\"'").split())
+        if phrase and phrase.lower() not in seen:
+            seen.add(phrase.lower())
+            out.append(phrase)
+    return out
+
+
+def check(text: str) -> str:
+    """A list as it is kept, or ValueError saying what is wrong with it."""
+    phrases = parse(text)
+    if len(phrases) > MOST:
+        raise ValueError(f"that is {len(phrases)} habits, and {MOST} is the most one character can have")
+    for p in phrases:
+        if len(p) > 80:
+            raise ValueError(f'"{p[:40]}..." is too long: a few words each, 80 characters at most')
+        if not re.search(r"[a-zA-Z]{3}", p):
+            raise ValueError(f'"{p}" has no word in it to look for')
+    return "\n".join(phrases)
+
+
+def _stem(word: str) -> str:
+    """A word with its ending off, so that tug, tugs, tugged and tugging are one word."""
+    w = word.lower()
+    for end in ("ing", "ed", "es", "s"):
+        if len(w) - len(end) >= 3 and w.endswith(end) and not w.endswith("ss"):
+            w = w[:-len(end)]
+            if len(w) > 3 and w[-1] == w[-2] and w[-1] not in "aeiouls":
+                w = w[:-1]              # tugg -> tug
+            break
+    if len(w) > 3 and w.endswith("e"):
+        w = w[:-1]                      # glance -> glanc, which glancing also starts with
+    return w
+
+
+def pattern(phrase: str) -> re.Pattern | None:
+    """What finds a phrase in a line: its words in order, whatever their endings, with a few others
+    allowed between them."""
+    words = re.findall(r"[A-Za-z0-9']+", phrase)
+    kept = [w for w in words if w.lower() not in _SMALL]
+    if len(kept) < min(2, len(words)):
+        kept = words                    # "looks at her": nothing would be left to tell it by
+    if not kept:
+        return None
+    parts = [re.escape(_stem(w)) + r"[a-z']*" if len(w) > 3 else re.escape(w.lower()) for w in kept]
+    return re.compile(r"\b" + r"\b(?:[ \t]+[\w']+){0,5}?[ \t]+".join(parts) + r"\b", re.I)
+
+
+def _patterns(phrases: list[str]) -> list[re.Pattern]:
+    return [p for p in map(pattern, phrases) if p]
+
+
+_SENTENCE = re.compile(r'(?<=[.!?…])["”]?\s+')
+_QUOTED = re.compile(r'("[^"\n]*"|“[^”\n]*”)')
+
+
+def _narration(text: str, found) -> str:
+    """Take a habit out of a stretch with nothing spoken in it: the clause it is in, when there are
+    others around it, else the sentence."""
+    out = []
+    for sentence in re.split(r"(?<=[.!?…])\s+", text):
+        if not found(sentence):
+            out.append(sentence)
+            continue
+        end = re.search(r"[.!?…]+$", sentence.rstrip())
+        clauses = re.split(r"\s*(?:,|;|—|–| - )\s*", sentence.rstrip(".!?… "))
+        left = [c for c in clauses if c.strip() and not found(c)]
+        # What is left has to stand up by itself: "she says" does, "and then" does not.
+        if left and len(left) < len(clauses) and len(" ".join(left).split()) >= 2:
+            first = left[0][0].upper() + left[0][1:]
+            joined = first + "".join((" " if re.match(r"(?:and|but|then)\b", c) else ", ") + c for c in left[1:])
+            out.append(joined + (end.group(0) if end else ""))
+    return " ".join(out)
+
+
+def strip(text: str, phrases: list[str]) -> str:
+    """A line with the habits on the list taken out of it. Speech around them is kept."""
+    patterns = _patterns(phrases)
+    if not patterns or not text:
+        return text
+    found = lambda s: any(p.search(s) for p in patterns)
+    if not found(text):
+        return text
+
+    def action(m: re.Match) -> str:
+        inner = _narration(m.group(1), found).strip()
+        return f"*{inner}*" if inner else ""
+
+    paragraphs = []
+    for para in text.split("\n"):
+        if not found(para):
+            paragraphs.append(para)
+            continue
+        para = re.sub(r"\*([^*\n]+)\*", action, para)
+        pieces = re.split(r"(\*[^*\n]+\*)", para)
+        for i, piece in enumerate(pieces):
+            if piece.startswith("*") or not found(piece):
+                continue
+            bits = _QUOTED.split(piece)
+            if len(bits) == 1:
+                pieces[i] = _narration(piece, found)
+                continue
+            for j, bit in enumerate(bits):
+                if not found(bit):
+                    continue
+                if j % 2:               # said aloud: the sentence goes, the rest of the speech stays
+                    said = " ".join(s for s in _SENTENCE.split(bit[1:-1]) if not found(s)).strip()
+                    bits[j] = f"{bit[0]}{said}{bit[-1]}" if said else ""
+                else:
+                    kept = _narration(bit, found).strip()
+                    lead = " " if bit[:1].isspace() and kept else ""
+                    bits[j] = lead + kept + (" " if bit[-1:].isspace() and kept else "")
+            pieces[i] = "".join(bits)
+        para = "".join(pieces)
+        para = re.sub(r"\s+([,.!?;])", r"\1", para)
+        para = re.sub(r"^[\s,;]+|[\s,;]+$", "", re.sub(r"[ \t]{2,}", " ", para))
+        if para.strip(' ,;.*"'):
+            paragraphs.append(para)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(paragraphs)).strip()
+
+
+def _acts(text: str) -> str:
+    """What a line has her doing, as far as it can be told from what she says: what is between
+    asterisks and what is outside the quotation marks. A line with neither is read whole."""
+    if "*" not in text and not _QUOTED.search(text):
+        return text
+    return " . ".join(re.findall(r"\*([^*\n]+)\*", text) + [_QUOTED.sub(" . ", re.sub(r"\*[^*\n]+\*", " . ", text))])
+
+
+def suggest(lines: list[str], phrases: list[str] = (), names: tuple[str, ...] = (), most: int = 8) -> list[dict]:
+    """Phrases that keep coming back in her latest lines and are not on the list yet, the commonest
+    first: {"phrase", "count", "of"}. Three lines out of the last dozen is the least that counts."""
+    lines = [l for l in lines if l and l.strip()][-LOOK_BACK:]
+    need = max(3, -(-len(lines) // 3))
+    if len(lines) < need:
+        return []
+    known = _patterns(list(phrases))
+    skip = {_stem(w) for n in names for w in re.findall(r"[A-Za-z']+", n)}
+    seen: dict[tuple, set[int]] = {}
+    shown: dict[tuple, str] = {}
+    for at, line in enumerate(lines):
+        for run in re.split(r"[.!?…,;:—–\n]+| - ", _acts(line)):
+            words = re.findall(r"[A-Za-z']+", run)
+            stems = [_stem(w) for w in words]
+            for n in range(2, 6):
+                for i in range(len(words) - n + 1):
+                    gram = tuple(stems[i:i + n])
+                    low = [w.lower() for w in words[i:i + n]]
+                    solid = [w for w, s in zip(low, gram) if len(w) >= 4 and w not in _COMMON and s not in skip]
+                    if len(solid) < 2 or low[0] in _SMALL or low[-1] in _SMALL or low[0] in ("and", "but", "then"):
+                        continue
+                    seen.setdefault(gram, set()).add(at)
+                    shown.setdefault(gram, " ".join(words[i:i + n]))
+    often = sorted(((len(v), len(k), k) for k, v in seen.items() if len(v) >= need), reverse=True)
+    out: list[dict] = []
+    taken: list[tuple] = []
+    for count, _, gram in often:
+        phrase = shown[gram]
+        pairs = lambda g: {g[i:i + 2] for i in range(len(g) - 1)}
+        mine = pattern(phrase)
+        # One habit is offered once: not again as a longer or shorter run of the same words, and
+        # not when it is on the list already in other words.
+        if (any(pairs(gram) & pairs(t) for t in taken) or any(p.search(phrase) for p in known)
+                or (mine and any(mine.search(p) for p in phrases))):
+            continue
+        taken.append(gram)
+        out.append({"phrase": phrase.lower() if not phrase.isupper() else phrase, "count": count, "of": len(lines)})
+        if len(out) >= most:
+            break
+    return out

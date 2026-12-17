@@ -2240,6 +2240,35 @@ class TalkTests(Base):
         self.script(act("message_user", text=text))
         self.assertNotIn("message_user", self.engine.tick(self.cid, "timer").actions)     # nor sends it again
 
+    def test_habits_on_the_list_are_kept_out(self):
+        from pach import habits
+        self.assertEqual(habits.strip('"I don\'t know," she says, tugging at the hem of her shirt. "Maybe."',
+                                      ["tugs at her shirt"]), '"I don\'t know," she says. "Maybe."')
+        self.assertEqual(habits.strip("She gave the rope a tug. The shirt on the line was dry.", ["tugs at her shirt"]),
+                         "She gave the rope a tug. The shirt on the line was dry.")
+        with self.assertRaises(ValueError):
+            habits.check("!!")
+        self.script('*She tugs at her shirt.* "Quiet today, the hive is settled."', purpose="chat")
+        first = self.talk.send(self.cid, "How are the bees?")
+        self.assertIn("tugs at her shirt", self.shown(first)[-1][1])                 # nothing on the list yet
+        self.store.change_card(self.cid, {"habits": "tugs at her shirt"}, "test")
+        self.script('*Ada tugged her shirt again.* "The swarm went over the wall at noon."', purpose="chat")
+        view = self.talk.send(self.cid, "And the swarm?")
+        self.assertEqual(self.shown(view)[-1], ("self", '"The swarm went over the wall at noon."'))
+        shown_to_her = json.dumps(self.model.calls[-1][2])
+        self.assertIn("hive is settled", shown_to_her)                               # her earlier line, without it
+        self.assertNotIn("tugs at her shirt", shown_to_her)
+        self.assertIn("tugs at her shirt", self.shown(view)[1][1])                   # the page keeps what she wrote
+
+    def test_habits_that_keep_coming_back_are_suggested(self):
+        from pach import habits
+        lines = ['*She tugs at her shirt.* "Morning."', '"Hello," she says, tugging at her shirt.',
+                 '*Ada tugged at her shirt and smiled.* "Rain."', '"Fine." *She pours the tea.*']
+        ideas = habits.suggest(lines, names=("Ada", "Rory"))
+        self.assertEqual([(i["phrase"], i["count"], i["of"]) for i in ideas], [("tugs at her shirt", 3, 4)])
+        self.assertEqual(habits.suggest(lines, ["tugging on her shirt"]), [])        # already on the list
+        self.assertEqual(habits.suggest(lines[:2]), [])                              # too few to call a habit
+
     def test_a_reply_that_never_came_can_be_asked_for_again(self):
         from pach.models import ModelError
         working = self.model.chat

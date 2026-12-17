@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .cards import TEXT_FIELDS
 
-OURS = ("world", "looks", "picture_tags", "calendar", "voice")      # kept under extensions.pach in a card file
+OURS = ("world", "looks", "picture_tags", "calendar", "voice", "habits")      # kept under extensions.pach in a card file
 
 README = """PACh backup, made {when}.
 
