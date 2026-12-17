@@ -225,7 +225,7 @@ class Talk:
                 if (self.painter and (asked or SENT.search(result.reply)) and not self._picture(cid, at) and asked
                         and cap is not None):
                     self.store.add_line(cid, "note", f"No picture: {name} has sent today's {cap}. The limit is under "
-                                                     "Daily limits on the Card tab, and !picture always draws one.")
+                                                     "Daily limits on the Settings tab, and !picture always draws one.")
             if not failed and result.outcome == "replied":
                 self.log(f"chat       {name}: {result.reply[:90]!r}  ({result.tokens} tok)")
         finally:
