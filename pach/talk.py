@@ -512,6 +512,18 @@ class Talk:
             raise ValueError("there are no spoken words in that line to say aloud")
         return self.view(cid)
 
+    def sample(self, text: str, voice: str) -> tuple[bytes, str]:
+        """A few words in a voice or a mix of voices, to hear before choosing it: (the sound, its
+        content type). Nothing is kept."""
+        words = voices.spoken(text)[:400]
+        if not words:
+            raise ValueError("give a few words to say")
+        if not self.speaker:
+            raise Unlinked()
+        with self._mouth:
+            raw, _ = self.speaker.say(words, voices.check_voice(voice) or None)
+        return raw, voices.kind_of(raw)[1]
+
     def voice_file(self, cid: int, vid: int) -> tuple[bytes, str] | None:
         """A finished voice note: (its bytes, its content type)."""
         v = self.store.voice(cid, vid)

@@ -3944,6 +3944,15 @@ class VoiceTests(Base):
                              (200, "done", "af_heart(2)+bf_emma(1)"))
             self.assertEqual(post(f"characters/{self.cid}/chat/voice/{view['lines'][-2]['id']}", {})[0], 400)
             self.assertEqual(post(f"characters/{self.cid}/limits", {"daily_voice_cap": 3})[1]["changed"], ["daily_voice_cap"])
+            # A few words in a mix, to hear before choosing it: sound comes back and nothing is kept.
+            request = urllib.request.Request(base + "voice/sample", method="POST", headers={"Content-Type": "application/json"},
+                                             data=json.dumps({"voice": "af_heart(3)+bf_emma(7)", "text": "*waves* Hello there."}).encode())
+            with urllib.request.urlopen(request, timeout=20) as resp:
+                self.assertEqual((resp.headers["Content-Type"], resp.read()), ("audio/mpeg", MP3))
+            self.assertEqual((got[-1][1]["input"], got[-1][1]["voice"]), ("Hello there.", "af_heart(3)+bf_emma(7)"))
+            self.assertEqual(post("voice/sample", {"voice": "af_heart", "text": "*waves*"})[0], 400)
+            self.assertEqual(post("voice/sample", {"voice": "not a voice!", "text": "Hello."})[0], 400)
+            self.assertEqual(len(self.store.line_voices(self.cid)), 1)
             # It is in the record, so it is still so after a restart; forgotten, there are none.
             from pach.talk import Talk
             later = Talk(self.store, self.engine, folder=self.root / "pictures")

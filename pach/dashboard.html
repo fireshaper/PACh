@@ -194,6 +194,15 @@ h2 .mark + .mark { margin-left: 12px; }
 .pic a { display: block; width: fit-content; max-width: 100%; }
 .pic img { display: block; max-width: min(100%, 420px); max-height: 70vh; height: auto; border-radius: 12px;
   border: 1px solid var(--line); background: var(--panel); }
+.mixbar { display: flex; height: 30px; border-radius: 999px; overflow: hidden; margin: 8px 0 12px; max-width: 560px; }
+.mixbar span { min-width: 0; display: flex; align-items: center; justify-content: center; color: #14161a; font: 600 12.5px var(--sans);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
+.mixrow .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; }
+.mixrow .slide { flex: 2 1 160px; min-width: 120px; accent-color: var(--accent); }
+.mixrow .share { flex: none; width: 44px; text-align: right; font-variant-numeric: tabular-nums; color: var(--soft); }
+.mixgroup { margin: 14px 0 0; font: 600 12px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--soft); }
+.tools.voices { margin: 6px 0 0; }
+.chip:disabled { opacity: .45; cursor: default; }
 .pic.voice audio { display: block; width: min(100%, 340px); height: 40px; margin-bottom: 6px; }
 .pic .mark { padding-left: 0; margin-top: 2px; }
 .pic .hint { margin: 0 8px 0 0; }
@@ -1390,8 +1399,125 @@ function limits(c) {
     el('p', { class: 'hint' }, `When a token limit is reached ${c.name} stops until the reset at midnight UTC: no replies once chat is used up, no wake-ups once own time is. The two are kept apart so a long conversation cannot use up their own life. With your own model server the limits cost nothing; they are a brake on a loop.`)];
 }
 
+/* -- the voice mixer on the Card tab -------------------------------------- */
+const VOICE_PLACES = { a: 'American', b: 'British', e: 'Spanish', f: 'French', h: 'Hindi', i: 'Italian', j: 'Japanese', p: 'Portuguese', z: 'Chinese' };
+const MIX_MOST = 5;           // voices in one mix
+
+/** A Kokoro voice's name read apart: af_bella is Bella, American, female. */
+function voiceKind(id) {
+  const m = /^([a-z])([fm])_(.+)$/.exec(id);
+  if (!m) return { group: 'Other voices', name: id };
+  return { group: `${VOICE_PLACES[m[1]] || m[1].toUpperCase()}, ${m[2] === 'f' ? 'female' : 'male'}`,
+    name: m[3].replace(/_/g, ' ').replace(/^./, (a) => a.toUpperCase()) };
+}
+
+/** "af_bella(2)+af_sky(1)" as [{ name, weight }], weights as whole numbers from 1 to 10. */
+function readMix(text) {
+  const parts = (text || '').split('+').map((p) => /^([\w.-]+)(?:\((\d+(?:\.\d+)?)\))?$/.exec(p.trim())).filter(Boolean)
+    .map((m) => ({ name: m[1], weight: m[2] ? Number(m[2]) : 1 })).filter((v) => v.weight > 0);
+  const most = Math.max(1, ...parts.map((v) => v.weight));
+  const whole = parts.every((v) => Number.isInteger(v.weight)) && most <= 10;
+  return parts.slice(0, MIX_MOST).map((v) => ({ name: v.name, weight: whole ? v.weight : Math.max(1, Math.round(v.weight / most * 10)) }));
+}
+
+const writeMix = (mix) => (mix.length === 1 ? mix[0].name : mix.map((v) => `${v.name}(${v.weight})`).join('+'));
+const mixShare = (mix, v) => Math.round(v.weight / mix.reduce((n, x) => n + x.weight, 0) * 100);
+const mixColour = (i) => `hsl(${(200 + i * 67) % 360} 48% 56%)`;
+let voicePlayer = null;       // the sample that is playing
+
+/** Open the mixer on a character's voice. The voice server's list is asked for if PACh has none yet. */
+async function openMixer(c) {
+  editing = { id: c.id, key: 'voice', text: c.card.voice, mix: readMix(c.card.voice),
+    sample: `Hello, ${state.user_name || 'you'}. It's ${c.name}. I thought you might like to hear my voice.` };
+  drawBody();
+  if ((state.voices || []).length) return;
+  const mine = editing;
+  mine.asking = true; drawBody();
+  try {
+    const response = await fetch('api/settings/voice/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const answer = await response.json();
+    if (response.ok && answer.ok) state.voices = answer.voices;
+    else { mine.note = `The voice server did not give its list of voices: ${answer.ok === false ? answer.error : answer.error.message}`; mine.bad = true; }
+  } catch { mine.note = 'PACh did not answer.'; mine.bad = true; }
+  mine.asking = false;
+  if (editing === mine) drawBody();
+}
+
+/** Play the sample words in one voice, or in the mix as it stands. */
+async function hearVoice(voice) {
+  const mine = editing;
+  if (voicePlayer) voicePlayer.pause();
+  Object.assign(mine, { hearing: voice, note: null, bad: false });
+  drawBody();
+  try {
+    const response = await fetch('api/voice/sample', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice, text: mine.sample }) });
+    if (!response.ok) throw new Error((await response.json()).error.message);
+    const url = URL.createObjectURL(await response.blob());
+    voicePlayer = new Audio(url);
+    voicePlayer.onended = () => URL.revokeObjectURL(url);
+    await voicePlayer.play();
+  } catch (e) { Object.assign(mine, { note: `${e.message[0].toUpperCase()}${e.message.slice(1)}.`, bad: true }); }
+  mine.hearing = null;
+  if (editing === mine) drawBody();
+}
+
+/** The mixer: the voices to choose from, how much of each, and a way to hear it before it is saved. */
+function voiceMixer(c, title) {
+  const e = editing, mix = e.mix, all = state.voices || [];
+  const chosen = (name) => mix.find((v) => v.name === name);
+  const toggle = (name) => {
+    if (chosen(name)) e.mix = mix.filter((v) => v.name !== name);
+    else if (mix.length < MIX_MOST) e.mix = [...mix, { name, weight: mix.length ? Math.round(mix.reduce((n, v) => n + v.weight, 0) / mix.length) : 5 }];
+    Object.assign(e, { note: null, bad: false });
+    drawBody();
+  };
+  if (!e.box) {     // kept between redraws, with what is typed in it
+    e.box = el('input', { class: 'find wide', 'aria-label': 'Words to say as a sample', maxlength: '300', value: e.sample,
+      oninput: (ev) => { e.sample = ev.target.value; } });
+  }
+  const groups = {};
+  for (const id of [...new Set([...all, ...mix.map((v) => v.name)])]) (groups[voiceKind(id).group] ||= []).push(id);
+  const busy = Boolean(e.hearing) || e.asking;
+  const share = (v) => `${mixShare(mix, v)}%`;
+  return [el('h2', {}, title),
+    mix.length ? el('div', { class: 'mixbar', role: 'img', 'aria-label': `The mix: ${mix.map((v) => `${voiceKind(v.name).name} ${share(v)}`).join(', ')}` },
+      mix.map((v, i) => el('span', { style: `flex:${v.weight};background:${mixColour(i)}`, 'data-mix': v.name }, mix.length > 1 ? share(v) : voiceKind(v.name).name)))
+      : el('p', { class: 'none' }, `No voice chosen: ${c.name} speaks in the voice set for everyone. Pick one or more below.`),
+    mix.length ? rows(mix.map((v, i) => el('div', { class: 'row cardfile mixrow' },
+      el('div', {}, el('b', {}, el('i', { class: 'dot', style: `background:${mixColour(i)}` }), voiceKind(v.name).name),
+        el('small', {}, `${voiceKind(v.name).group} · ${v.name}`)),
+      mix.length > 1 ? el('input', { type: 'range', min: '1', max: '10', step: '1', value: String(v.weight), class: 'slide',
+        'aria-label': `How much of ${voiceKind(v.name).name} is in the mix`,
+        oninput: (ev) => {      // the bar and the figures follow the slider without a redraw, which would take it out of the hand
+          v.weight = Number(ev.target.value);
+          for (const x of mix) {
+            const part = document.querySelector(`.mixbar [data-mix="${x.name}"]`), figure = document.querySelector(`.mixrow [data-share="${x.name}"]`);
+            if (part) { part.style.flex = x.weight; part.textContent = share(x); }
+            if (figure) figure.textContent = share(x);
+          }
+        } }) : null,
+      mix.length > 1 ? el('span', { class: 'share', 'data-share': v.name }, share(v)) : null,
+      el('button', { class: 'chip', disabled: busy ? '' : null, title: `Hear ${voiceKind(v.name).name} alone`, onclick: () => hearVoice(v.name) },
+        e.hearing === v.name ? 'Saying it…' : 'Hear alone'),
+      el('button', { class: 'chip', 'aria-label': `Take ${voiceKind(v.name).name} out of the mix`, onclick: () => toggle(v.name) }, 'Remove')))) : null,
+    el('div', { class: 'row cardfile stack', style: 'margin-top:10px' }, el('div', {}, el('b', {}, 'Sample'), el('small', {}, 'The words said when you press Hear.')), e.box),
+    el('div', { class: 'tools' },
+      mix.length ? el('button', { class: 'chip on', disabled: busy ? '' : null, onclick: () => hearVoice(writeMix(e.mix)) },
+        e.hearing && e.hearing === writeMix(mix) && mix.length > 1 ? 'Saying it…' : mix.length > 1 ? 'Hear the mix' : 'Hear it') : null,
+      el('button', { class: 'chip on', onclick: () => { if (voicePlayer) voicePlayer.pause(); e.text = e.mix.length ? writeMix(e.mix) : ''; saveCard(c); } }, 'Save'),
+      el('button', { class: 'chip', onclick: () => { if (voicePlayer) voicePlayer.pause(); editing = null; refresh().then(drawBody); } }, 'Cancel'),
+      el('span', { class: e.bad ? 'hint bad' : 'hint' }, e.note || (e.asking ? 'Asking the voice server for its voices…'
+        : mix.length >= MIX_MOST ? `${MIX_MOST} voices is the most in one mix.` : 'Nothing is saved until you press Save.'))),
+    ...Object.keys(groups).sort().flatMap((g) => [el('h3', { class: 'mixgroup' }, g),
+      el('div', { class: 'tools voices' }, groups[g].sort().map((id) => el('button', { class: `chip${chosen(id) ? ' on' : ''}`, 'aria-pressed': String(Boolean(chosen(id))),
+        disabled: !chosen(id) && mix.length >= MIX_MOST ? '' : null, title: id, onclick: () => toggle(id) }, voiceKind(id).name)))]),
+    !all.length && !e.asking ? el('p', { class: 'hint' }, 'The voice server\'s list of voices is not known yet. Press Test under Voice on the Settings page, then come back.') : null];
+}
+
 /** One part of the card: its text and an Edit button, or the box it is being rewritten in. */
 function field(c, key, title) {
+  if (editing && editing.id === c.id && editing.key === 'voice' && key === 'voice' && editing.mix) return voiceMixer(c, title);
   if (editing && editing.id === c.id && editing.key === key) {
     return [el('h2', {}, title),
       el('textarea', { class: 'edit', id: 'edit', 'aria-label': title, oninput: (ev) => { editing.text = ev.target.value; } }, editing.text),
@@ -1428,11 +1554,15 @@ function field(c, key, title) {
       el('p', { class: 'hint' }, `${told} For a world with its own calendar, write the date as it is there today: "Day 41 of the voyage", or "the 3rd of Harvest, year 212". The first number in it counts up by one each real day; with no number it stays as written. Write "none" to leave the date out. The time of day is always the real one, and with a calendar of their own the days of their notes and memories are given as "yesterday" or "3 days ago".`)];
   }
   if (key === 'voice') {
-    return [el('h2', {}, title, el('button', { class: 'mark',
-        onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
-      el('p', { class: text ? 'prose' : 'none' }, text || 'The voice set for everyone.'),
+    const mix = readMix(text);
+    return [el('h2', {}, title, state.voice ? el('button', { class: 'mark', onclick: () => openMixer(c) }, 'Choose') : null,
+        el('button', { class: 'mark', title: 'Type the voice server\'s name for it yourself',
+          onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Type it')),
+      mix.length ? el('div', { class: 'mixbar', role: 'img', 'aria-label': `The mix: ${mix.map((v) => `${voiceKind(v.name).name} ${mixShare(mix, v)}%`).join(', ')}` },
+        mix.map((v, i) => el('span', { style: `flex:${v.weight};background:${mixColour(i)}` }, `${voiceKind(v.name).name}${mix.length > 1 ? ` ${mixShare(mix, v)}%` : ''}`)))
+        : el('p', { class: 'none' }, 'The voice set for everyone.'),
       el('p', { class: 'hint' }, !state.voice ? `Used once a voice server is linked on the Settings page: ${c.name} can then send voice notes on the Chat tab.`
-        : `The voice ${c.name}'s voice notes are spoken in, by the voice server's name for it. Two can be mixed: af_bella+af_sky.${(state.voices || []).length ? ` It has: ${state.voices.join(', ')}.` : ' Press Test under Voice on the Settings page to see its list here.'}`)];
+        : `The voice ${c.name}'s voice notes are spoken in${text ? ` (${text})` : ''}. Choose picks one or blends several, and lets you hear it first.`)];
   }
   if (key === 'picture_tags') {
     return [el('h2', {}, title, el('button', { class: 'mark',

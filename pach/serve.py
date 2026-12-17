@@ -824,6 +824,24 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             except voices.VoiceError as e:
                 self._json(200, {"ok": False, "url": url, "error": str(e)})
 
+        def _sample_voice(self) -> None:
+            """The Card tab's "Hear it": a few words in a voice or a mix, sent back as sound and not kept."""
+            body = self._object()
+            if body is None:
+                return
+            if (not talk or set(body) - {"voice", "text"} or not isinstance(body.get("voice", ""), str)
+                    or not isinstance(body.get("text"), str) or len(body["text"]) > 1000):
+                return self._error(400, 'send {"voice": "a voice or a mix", "text": "a few words to say"}')
+            try:
+                raw, kind = talk.sample(body["text"], body.get("voice", ""))
+            except Unlinked:
+                return self._error(409, "no voice server is linked now: give its address on the Settings page")
+            except ValueError as e:
+                return self._error(400, str(e))
+            except voices.VoiceError as e:
+                return self._error(502, f"the voice server did not say it: {e}")
+            self._send(200, raw, kind, cache="no-store")
+
         def _speak(self, cid: str, line: str) -> None:
             """The chat page's "Say it aloud" on one of her lines, and "Try again" on a voice note that failed."""
             self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 20_000))
@@ -1441,6 +1459,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._save_voice()
             if path == "/api/settings/voice/test":
                 return self._test_voice()
+            if path == "/api/voice/sample":
+                return self._sample_voice()
             if len(parts) == 7 and parts[:3] == ["", "api", "characters"] and parts[4:6] == ["chat", "voice"]:
                 return self._speak(parts[3], parts[6])
             if path == "/api/settings/pictures":
