@@ -194,6 +194,7 @@ h2 .mark + .mark { margin-left: 12px; }
 .pic a { display: block; width: fit-content; max-width: 100%; }
 .pic img { display: block; max-width: min(100%, 420px); max-height: 70vh; height: auto; border-radius: 12px;
   border: 1px solid var(--line); background: var(--panel); }
+.pic.voice audio { display: block; width: min(100%, 340px); height: 40px; margin-bottom: 6px; }
 .pic .mark { padding-left: 0; margin-top: 2px; }
 .pic .hint { margin: 0 8px 0 0; }
 .pic .mark + .mark { margin-left: 12px; }
@@ -586,6 +587,13 @@ SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character l
     ['visits', 'Visits', 'Work out from what you say whether you are with a character in person, on your way, or gone.', 'check'],
     ['paper', 'The morning paper', 'Each morning, write up what the characters of each world did the day before as a short newspaper, on the Everyone page. It costs one request to the model a day for each world.', 'check']] };
 
+SETTING_GROUPS.voice = { title: 'Voice', saved: 'Saved. The next voice note is spoken this way.', numbers: ['speed', 'chance'], needed: ['speed', 'chance'],
+  lists: (t) => ({ voice: t.voices }), fields: [
+    ['url', 'Voice server', 'A Kokoro text-to-speech server (Kokoro-FastAPI), like http://192.168.1.50:8880, or http://kokoro:8880 for the one PACh\'s own compose file can start. Empty for no voice notes.', 'wide'],
+    ['voice', 'Voice', 'The voice for any character whose Card tab names none, like af_heart. Two can be mixed: af_bella+af_sky. Press Test for the list.', 'wide'],
+    ['speed', 'Speed', 'from 0.5 to 2; 1 is the voice\'s own pace'],
+    ['chance', 'Unasked', 'the chance, from 0 to 1, that a message a character starts on their own comes as a voice note']] };
+
 SETTING_GROUPS.notify = { title: 'Notifications', saved: 'Saved. Press Test to see one arrive.', numbers: [], needed: [], lists: () => ({}), fields: [
     ['url', 'ntfy server', 'The ntfy server PACh sends through, like http://192.168.1.50:8090 for one of your own. What is sent is the character\'s name and their message, so use a server you trust with that. Empty for no notifications.', 'wide'],
     ['topic', 'Topic', 'The topic PACh publishes to. Subscribe to the same one in the ntfy app on your phone. Letters, numbers, - and _.', 'wide'],
@@ -678,6 +686,10 @@ function settingsStatus(g, p) {
       : `Notifications go to the topic ${p.values.topic} at ${p.values.url}.${!p.has_token ? '' : p.token_sent ? ' The access token PACh was started with is sent with them.'
         : ' The access token PACh was started with is not sent there: it goes only to the ntfy server PACh was started with.'}`;
   }
+  if (g === 'voice') {
+    return p.linked ? `Characters can send voice notes on the Chat tab, spoken by ${p.values.url}. Ask one for a voice note, press Say it aloud under a line, or write !voice.`
+      : 'No voice server is linked, so characters send no voice notes. Give its address to turn them on.';
+  }
   return !p.can_keep ? 'This server keeps no pictures.'
     : p.linked ? `Characters can send pictures on the Chat tab, drawn by ${p.values.url}.`
       : 'No image server is linked, so characters send no pictures. Give its address to turn them on.';
@@ -693,6 +705,10 @@ function settingsTested(g, t) {
   if (g === 'notify') {
     return t.ok ? el('p', { class: 'hint' }, `Sent to the topic ${t.topic} at ${t.url}. If your phone is subscribed to it, a notification should arrive within a few seconds. Nothing is saved until you press Save.`)
       : el('p', { class: 'hint bad' }, `The test did not go: ${t.error}.`);
+  }
+  if (g === 'voice') {
+    return t.ok ? el('p', { class: 'hint' }, `${t.url} answers: ${count(t.voices.length, 'voice')}. The Voice box here and on each Card tab now offers the list. Nothing is saved until you press Save.`)
+      : el('p', { class: 'hint bad' }, `${t.url || 'The voice server'} did not answer as a Kokoro server would: ${t.error}`);
   }
   return t.ok ? el('p', { class: 'hint' }, `${t.url} answers: ${count(t.checkpoints.length, 'model')}, ${count(t.samplers.length, 'sampler')}.`,
       t.current ? ` Loaded now: ${t.current}.` : '', ' The Model and Sampler boxes now offer its lists. Nothing is saved until you press Save.')
@@ -786,8 +802,8 @@ function drawSettings() {
     state.locked ? el('p', { class: 'hint' }, 'A sign-in lasts a month on each browser. SillyTavern is not signed out: it sends the password itself, as its Custom API Key.') : null,
     el('h2', {}, 'Backup'),
     el('div', { class: 'tools' }, el('a', { class: 'chip on', href: 'api/backup', download: '' }, 'Download a backup')),
-    el('p', { class: 'hint' }, 'One zip file with everything PACh keeps: the whole record (conversations, notes, memories, these settings), the pictures characters have sent, the files they keep, and each character\'s card as a JSON file. PACh goes on running while it is made. A README inside says how to put it back. The password and the API key are not in it, but your conversations are: keep it somewhere private.'),
-    el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. The port and the API key are not here: they stay in the .env file. Each character\'s own picture tags, looks and daily limits are on their Card tab.')));
+    el('p', { class: 'hint' }, 'One zip file with everything PACh keeps: the whole record (conversations, notes, memories, these settings), the pictures and voice notes characters have sent, the files they keep, and each character\'s card as a JSON file. PACh goes on running while it is made. A README inside says how to put it back. The password and the API key are not in it, but your conversations are: keep it somewhere private.'),
+    el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. The port and the API key are not here: they stay in the .env file. Each character\'s own voice, picture tags, looks and daily limits are on their Card tab.')));
 }
 
 function drawHead(c) {
@@ -1278,7 +1294,7 @@ function drawMind(c) {
 let loreNote = null;     // { id, text, bad }: what the last press of the refresh button did
 let editing = null;      // { id, key, text, note }: the part of a card being rewritten. Nothing redraws under it.
 const FIELDS = [['description', 'Description'], ['personality', 'Personality'], ['scenario', 'Scenario'],
-  ['mes_example', 'How they talk (example lines)'], ['world', 'World'], ['calendar', 'Calendar'], ['looks', 'How they look in pictures'], ['picture_tags', 'Picture tags']];
+  ['mes_example', 'How they talk (example lines)'], ['world', 'World'], ['calendar', 'Calendar'], ['looks', 'How they look in pictures'], ['picture_tags', 'Picture tags'], ['voice', 'Voice']];
 
 async function reimport(c) {
   if (!confirm(`Replace ${c.name}'s whole card with ${c.card_file} on the server?\n\nThe description, personality, scenario, example lines and lorebook are all read again from the file. Anything you changed here and did not put in the file is overwritten. Memories and history are kept.`)) return;
@@ -1326,7 +1342,8 @@ async function saveCard(c) {
 const LIMITS = [['daily_tokens_chat', 'chat', 'Chat', 'tokens a day for replies to you'],
   ['daily_tokens_auto', 'auto', 'Own time', 'tokens a day for wake-ups, notes and thinking things over'],
   ['daily_message_cap', 'messages', 'Messages started', 'a day, written to you without being asked'],
-  ['daily_picture_cap', 'pictures', 'Pictures', 'a day, sent on the Chat tab when an image server is linked']];
+  ['daily_picture_cap', 'pictures', 'Pictures', 'a day, sent on the Chat tab when an image server is linked'],
+  ['daily_voice_cap', 'voice', 'Voice notes', 'a day, sent on the Chat tab when a voice server is linked; one you ask for is always sent']];
 
 async function saveLimits(c) {
   const mine = editing, body = {};
@@ -1409,6 +1426,13 @@ function field(c, key, title) {
         onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
       el('p', { class: text ? 'prose' : 'none' }, text || 'The real date.'),
       el('p', { class: 'hint' }, `${told} For a world with its own calendar, write the date as it is there today: "Day 41 of the voyage", or "the 3rd of Harvest, year 212". The first number in it counts up by one each real day; with no number it stays as written. Write "none" to leave the date out. The time of day is always the real one, and with a calendar of their own the days of their notes and memories are given as "yesterday" or "3 days ago".`)];
+  }
+  if (key === 'voice') {
+    return [el('h2', {}, title, el('button', { class: 'mark',
+        onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
+      el('p', { class: text ? 'prose' : 'none' }, text || 'The voice set for everyone.'),
+      el('p', { class: 'hint' }, !state.voice ? `Used once a voice server is linked on the Settings page: ${c.name} can then send voice notes on the Chat tab.`
+        : `The voice ${c.name}'s voice notes are spoken in, by the voice server's name for it. Two can be mixed: af_bella+af_sky.${(state.voices || []).length ? ` It has: ${state.voices.join(', ')}.` : ' Press Test under Voice on the Settings page to see its list here.'}`)];
   }
   if (key === 'picture_tags') {
     return [el('h2', {}, title, el('button', { class: 'mark',
@@ -1693,6 +1717,35 @@ function promptBox(c, p) {
         || 'Drawn exactly as written here, in place of this picture. Nothing is added to it, so keep the style and tags you want.'))];
 }
 
+const shownVoices = {};       // voice note id -> its player, kept so a redraw of the lines does not stop it
+
+/** Have one of her lines said aloud, or a voice note that failed tried again. */
+async function sayAloud(c, l) {
+  try {
+    const response = await fetch(`api/characters/${c.id}/chat/voice/${l.id}`, { method: 'POST' });
+    const answer = await response.json();
+    if (!response.ok) talk.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.';
+    else { talk.note = null; takeTalk(answer); }
+  } catch { talk.note = 'PACh did not answer. Nothing was said aloud.'; }
+  drawLines();
+}
+
+/** The voice note that goes with a line: on its way, here, or why it never came. */
+function voiceNote(c, l) {
+  const v = l.voice;
+  if (!v) return null;
+  if (v.status === 'making') return el('div', { class: 'pic writing' }, `${c.name} is recording a voice note…`);
+  if (v.status === 'failed') {
+    return el('div', { class: 'pic' }, el('span', { class: 'hint bad' }, `The voice note did not come: ${v.error || 'no reason given'}`),
+      el('button', { class: 'mark', onclick: () => sayAloud(c, l) }, 'Try again'));
+  }
+  if (!shownVoices[v.id]) {
+    shownVoices[v.id] = el('audio', { controls: '', preload: 'metadata', src: `api/characters/${c.id}/voice/${v.id}`,
+      'aria-label': `A voice note from ${c.name}` });
+  }
+  return el('div', { class: 'pic voice' }, shownVoices[v.id]);
+}
+
 /** The picture that goes with a line: on its way, here, or why it never came. */
 function picture(c, l) {
   const p = l.picture;
@@ -1782,12 +1835,16 @@ function drawLines(toEnd) {
     const hers = l.who === 'self';
     if (hers && talk.reword && talk.reword.id === l.id) { out.push(rewordBox(c, l)); continue; }
     out.push(el('div', { class: `line ${hers ? 'hers' : 'yours'}${l.wait ? ' wait' : ''}` },
+      hers ? voiceNote(c, l) : null,
       el('div', { class: `said ${hers ? 'hers' : 'yours'}` }, rich(l.text)),
       picture(c, l),
       el('small', { title: new Date(l.ts).toLocaleString() }, clock(l.ts), l.started ? ` · ${c.name} wrote first` : '',
         hers && !talk.writing && !talk.posting && !talk.reword ? [' · ', el('button', { class: 'mark',
           title: `Rewrite this line yourself. ${c.name} will have said your words, and nothing new is written.`,
-          onclick: () => { talk.reword = { id: l.id, text: l.text }; drawLines(); talk.reword.box.focus(); } }, 'Edit')] : null)));
+          onclick: () => { talk.reword = { id: l.id, text: l.text }; drawLines(); talk.reword.box.focus(); } }, 'Edit'),
+          ...(talk.can && talk.can.voice && !l.voice ? [' · ', el('button', { class: 'mark',
+            title: `Hear ${c.name} say this line, as a voice note. What they do (*like this*) is left out.`,
+            onclick: () => sayAloud(c, l) }, 'Say it aloud')] : [])] : null)));
   }
   if (!talk.lines.length && talk.rev) out.push(el('p', { class: 'none' }, `Nothing said here yet. Write to ${c.name} below.`));
   if (talk.writing) out.push(el('div', { class: 'line hers' }, el('div', { class: 'said hers writing' }, `${c.name} is writing…`)));

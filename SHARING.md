@@ -9,6 +9,7 @@ connection. Several can run on one machine and share one model server.
 |---|---|---|
 | Container name (`PACH_NAME`) | `pach` | `pach-sam` |
 | Port (`PACH_PORT`) | `8000` | `8001` |
+| Voice server's port (`KOKORO_PORT`) | `8880` | `8881` |
 | Data folder (`PACH_DATA`) | your folder | a different folder |
 | Model server (`PACH_BASE_URL`) | the same for both | the same for both |
 
@@ -23,6 +24,7 @@ Two PACh must never share a data folder: each keeps its record, pictures and acc
    ```
    PACH_NAME=pach-sam
    PACH_PORT=8001
+   KOKORO_PORT=8881
    PACH_DATA=/srv/pach-sam/data
    PACH_BASE_URL=http://192.168.1.50:5001/v1
    PACH_MODEL_WAIT=600

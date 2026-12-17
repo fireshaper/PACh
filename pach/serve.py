@@ -32,6 +32,7 @@ from .engine import TickEngine, _local
 from .models import (ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, notify_from_start, publish
+from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
 from .store import CharacterConfig, RecordStore
@@ -51,9 +52,9 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
 # for the slice held back for reflection; 0 messages means she never writes first. Any of them
 # may also be null: no limit.
 LIMIT_BOUNDS = {"daily_tokens_chat": (5_000, 1_000_000_000), "daily_tokens_auto": (5_000, 1_000_000_000),
-                "daily_message_cap": (0, 50), "daily_picture_cap": (0, 200)}
+                "daily_message_cap": (0, 50), "daily_picture_cap": (0, 200), "daily_voice_cap": (0, 200)}
 EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "looks",
-            "picture_tags", "calendar")                        # what the dashboard may rewrite
+            "picture_tags", "calendar", "voice")                        # what the dashboard may rewrite
 
 
 def _scrypt(password: str, salt: bytes) -> bytes:
@@ -326,6 +327,23 @@ def apply_picture_settings(store: RecordStore, talk: Talk, started: dict) -> dic
     return values
 
 
+# The voice settings PACh was started with: only the server's address (--voice-url, PACH_VOICE_URL)
+# comes from there. The Settings page can change all of them.
+VOICE_STARTED = dict(voices.BLANK)
+
+
+def voice_settings(store: RecordStore) -> tuple[dict, list[str]]:
+    return settings_in_force(store, "voice", VOICE_STARTED, voices.check_settings)
+
+
+def apply_voice_settings(store: RecordStore, talk: Talk) -> dict:
+    """Have the chat page make voice notes the way the settings in force say."""
+    values, _ = voice_settings(store)
+    speaker = voices.Kokoro(values["url"], values["voice"], values["speed"]) if values["url"] else None
+    talk.configure_voice(speaker, values["chance"])
+    return values
+
+
 def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
     """Replace a character's whole card with what their card file holds now: description, personality,
     scenario, example lines and lore. Returns what changed. Memories, notes and history are kept."""
@@ -334,7 +352,7 @@ def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
     if card["name"].lower() != char["name"].lower():
         raise ValueError(f"it is now a card for {card['name']}, not {char['name']}")
     fields = {k: card[k] for k in (*EDITABLE, "first_mes", "lore")}
-    for ours in ("world", "looks", "picture_tags", "calendar"):
+    for ours in ("world", "looks", "picture_tags", "calendar", "voice"):
         if not card[ours]:
             del fields[ours]    # a file that does not say leaves what was set on the dashboard alone
     return store.change_card(cid, fields, f"read again from {Path(path).name}")
@@ -425,7 +443,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             with tempfile.TemporaryFile() as made:
                 try:
                     held = backup.write_backup(store, made, store.clock.now(), talk.folder if talk else None,
-                                               engine.workspace_root if engine else None)
+                                               engine.workspace_root if engine else None,
+                                               talk.voice_folder if talk else None)
                 except Exception as e:      # a full disk, a locked file: say so, and stay up
                     return self._error(500, f"the backup could not be made: {type(e).__name__}: {e}")
                 size = made.tell()
@@ -590,6 +609,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     person["card_file"] = Path(file).name if file else None
                 self._json(200, {"now": store._now(), "characters": people, "user_name": calls_you(),
                                  "can_upload": bool(uploads), "pictures": bool(talk and talk.painter),
+                                 "voice": bool(talk and talk.speaker), "voices": store.setting("voices_known") or [],
                                  "groups": groups.listing() if groups else [],
                                  "worlds": groups.worlds() if groups else [],
                                  # When the Everyone page was last opened, and the latest morning papers.
@@ -619,6 +639,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 if not found:
                     return self._error(404, "no such picture")
                 # A picture never changes once made (drawn again, it is a new one), so a browser may keep it.
+                self._send(200, found[0], found[1], cache="private, max-age=31536000, immutable")
+            elif re.fullmatch(r"/api/characters/\d+/voice/\d+", path):
+                found = talk.voice_file(int(path.split("/")[3]), int(path.split("/")[5])) if talk else None
+                if not found:
+                    return self._error(404, "no such voice note")
                 self._send(200, found[0], found[1], cache="private, max-age=31536000, immutable")
             elif path == "/api/backup":
                 self._backup()
@@ -662,6 +687,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                    "behaviour": None,
                    "pictures": {"values": values, "set_here": here, "started": pictures_started,
                                 "linked": bool(talk and talk.painter), "can_keep": bool(talk and talk.folder)}}
+            if talk and talk.voice_folder:
+                values, here = voice_settings(store)
+                out["voice"] = {"values": values, "set_here": here, "started": VOICE_STARTED,
+                                "linked": bool(talk.speaker), "voices": store.setting("voices_known") or []}
             if model_started is not None and engine:
                 values, here = model_settings(store, model_started)
                 out["model"] = {"values": values, "set_here": here, "started": model_started,
@@ -754,6 +783,61 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             print(f"[{time.strftime('%H:%M')}] dashboard  picture settings saved "
                   f"({'drawn by ' + talk.painter.url if talk.painter else 'no image server'})", flush=True)
             self._json(200, self._settings())
+
+        def _save_voice(self) -> None:
+            """The Settings page's Save on the voice settings, or its button back to what PACh was started with."""
+            body = self._object()
+            if body is None:
+                return
+            if not talk or not talk.voice_folder:
+                return self._error(404, "this server keeps no voice notes")
+            if body == {"reset": True}:
+                store.set_setting("voice", None)
+            else:
+                try:
+                    typed = voices.check_settings(body)
+                except ValueError as e:
+                    return self._error(400, str(e))
+                keep_settings(store, "voice", VOICE_STARTED, voices.check_settings, typed)
+            apply_voice_settings(store, talk)
+            print(f"[{time.strftime('%H:%M')}] dashboard  voice settings saved "
+                  f"({'spoken by ' + talk.speaker.url if talk.speaker else 'no voice server'})", flush=True)
+            self._json(200, self._settings())
+
+        def _test_voice(self) -> None:
+            """The Settings page's Test button: does the voice server at this address answer, and which
+            voices does it have? Nothing is spoken. The list is kept, for the Card tab to offer."""
+            body = self._object()
+            if body is None:
+                return
+            try:
+                url = voices.check_settings({"url": body.get("url", "")})["url"]
+            except ValueError as e:
+                return self._error(400, str(e))
+            url = url or voice_settings(store)[0]["url"]
+            if not url:
+                return self._error(400, "give the voice server's address first")
+            try:
+                found = voices.ask_server(url)
+                store.set_setting("voices_known", found["voices"][:500])
+                self._json(200, {"ok": True, "url": url, **found})
+            except voices.VoiceError as e:
+                self._json(200, {"ok": False, "url": url, "error": str(e)})
+
+        def _speak(self, cid: str, line: str) -> None:
+            """The chat page's "Say it aloud" on one of her lines, and "Try again" on a voice note that failed."""
+            self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 20_000))
+            if (not talk or not cid.isdigit() or not line.isdigit()
+                    or int(cid) not in {c["id"] for c in store.list_characters()}):
+                return self._error(404, "no such line")
+            try:
+                self._json(200, talk.speak(int(cid), int(line)))
+            except Busy:
+                self._error(409, "that is being said already")
+            except Unlinked:
+                self._error(409, "no voice server is linked now: give its address on the Settings page")
+            except ValueError as e:
+                self._error(400, str(e))
 
         def _setup(self) -> None:
             """The first-run page: the name the characters will know the user by, and the password
@@ -941,6 +1025,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._error(400, f"give text for one or more of: {', '.join(EDITABLE)} (20,000 characters at most)")
             char = store.get_character(int(cid))
             fields = {k: fill_macros(v, char["name"], char["config"].user_name) for k, v in body.items()}
+            if "voice" in fields:
+                try:
+                    fields["voice"] = voices.check_voice(fields["voice"])
+                except ValueError as e:
+                    return self._error(400, str(e))
             changed = store.change_card(int(cid), fields, "edited on the dashboard")
             print(f"[{time.strftime('%H:%M')}] dashboard  {char['name']}'s card edited "
                   f"(changed: {', '.join(changed) or 'nothing'})", flush=True)
@@ -1348,6 +1437,12 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._save_notify()
             if path == "/api/settings/notify/test":
                 return self._test_notify()
+            if path == "/api/settings/voice":
+                return self._save_voice()
+            if path == "/api/settings/voice/test":
+                return self._test_voice()
+            if len(parts) == 7 and parts[:3] == ["", "api", "characters"] and parts[4:6] == ["chat", "voice"]:
+                return self._speak(parts[3], parts[6])
             if path == "/api/settings/pictures":
                 return self._save_pictures()
             if path == "/api/settings/pictures/test":
@@ -1537,6 +1632,9 @@ def main() -> None:
                     help="do not work out from what you say whether you are with a character in person")
     ap.add_argument("--no-rhythm", action="store_true",
                     help="do not give characters an ordinary day (what they are usually doing at each hour)")
+    ap.add_argument("--voice-url", default=os.environ.get("PACH_VOICE_URL", "").strip(), metavar="URL",
+                    help="a Kokoro text-to-speech server (Kokoro-FastAPI), e.g. http://192.168.1.50:8880: characters "
+                         "can then send voice notes on the chat page; also PACH_VOICE_URL")
     ap.add_argument("--image-url", default=os.environ.get("PACH_IMAGE_URL", "").strip() or None, metavar="URL",
                     help="a Stable Diffusion server with the AUTOMATIC1111 API (A1111, Forge, SD.Next, or KoboldCpp "
                          "with an image model), e.g. http://192.168.1.50:7860: characters can then send pictures "
@@ -1646,6 +1744,11 @@ def main() -> None:
     talk = Talk(store, engine, lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True),
                 folder=root / "pictures")
     apply_picture_settings(store, talk, pictures_started)
+    try:
+        VOICE_STARTED["url"] = voices.check_settings({"url": args.voice_url})["url"]
+    except ValueError as e:
+        raise SystemExit(f"--voice-url (PACH_VOICE_URL): {e}")
+    apply_voice_settings(store, talk)
     painter = talk.painter
     server = make_server(store, engine, args.host, args.port, card_files, password or None,
                          card_folders, uploads, args.user_name, talk, pictures_started,
@@ -1655,6 +1758,8 @@ def main() -> None:
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")
     if painter:
         print(f"Pictures are drawn by {painter.url}")
+    if talk.speaker:
+        print(f"Voice notes are spoken by {talk.speaker.url}")
     if password:
         print("A password is required: the dashboard asks for it, and SillyTavern sends it as the API key.")
     elif args.host not in ("127.0.0.1", "localhost", "::1"):

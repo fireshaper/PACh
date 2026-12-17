@@ -19,6 +19,7 @@ from .cards import card_block
 from .clock import iso, parse
 from .engine import TickEngine
 from .models import ModelError
+from . import voice as voices
 from .pictures import ASKED, LOOKS_SYSTEM, NEGATIVE, PROMPT_SYSTEM, SENT, PictureError, kind_of, one_line, read_prompt
 from .store import RecordStore
 
@@ -27,6 +28,7 @@ MAX_PROMPT = 2_000        # characters in a picture's prompt written by the user
 HISTORY = 80              # spoken lines handed to the engine; it keeps what fits and is current
 CARRIED = 6               # lines of an earlier conversation, held elsewhere, that a new transcript opens with
 _COMMAND = re.compile(r"\s*![a-z]+\b", re.I)
+_VOICE = re.compile(r"\s*!(?:voice|say|speak)\b\s*$", re.I)                    # her last line, said aloud
 _PICTURE = re.compile(r"\s*!(?:picture|pic|photo)\b\s*(.*)", re.I | re.S)     # a picture, asked for outright
 
 
@@ -54,8 +56,14 @@ class Talk:
         self._easel = threading.Lock()             # one picture at a time: the image server has one GPU
         self._spawn = lambda work: threading.Thread(target=work, daemon=True).start()
         self.configure(painter, style, negative, chance)
+        # Voice notes: `speaker` is the voice server (anything with say(text, voice) -> (bytes, ext)).
+        # The files are kept beside the pictures folder, in one called voice.
+        self.voice_folder = self.folder.parent / "voice" if self.folder else None
+        self._mouth = threading.Lock()             # one voice note at a time
+        self.configure_voice()
         if self.folder:
             store.fail_unfinished_pictures("PACh was restarted while it was being made")
+            store.fail_unfinished_voices("PACh was restarted while it was being made")
 
     def configure(self, painter=None, style: str = "", negative: str | None = None, chance: float = 0.25) -> None:
         """Set how pictures are made. Also called while running, when the Settings page is saved:
@@ -65,6 +73,13 @@ class Talk:
         self.negative = NEGATIVE if negative is None else negative
         self.chance = chance                       # that a message she starts on her own comes with one
         self.engine.pictures = bool(self.painter)
+        self._touch()
+
+    def configure_voice(self, speaker=None, chance: float = 0.15) -> None:
+        """Set how voice notes are made. Also called while running, when the Settings page is saved."""
+        self.speaker = speaker if self.voice_folder else None
+        self.voice_chance = chance                 # that a message she starts on her own is a voice note
+        self.engine.voice = bool(self.speaker)
         self._touch()
 
     # -- reading ---------------------------------------------------------
@@ -118,6 +133,8 @@ class Talk:
         for line_id, text in fresh:
             if self.painter and (SENT.search(text) or self.rng.random() < self.chance):
                 self._picture(cid, line_id)
+            if self.speaker and (voices.SENT.search(text) or self.rng.random() < self.voice_chance):
+                self._voice(cid, line_id)
 
     def view(self, cid: int, rev: str | None = None, failed: str | None = None) -> dict:
         """What the page shows. Given the `rev` it already has, the answer is short when nothing changed."""
@@ -133,13 +150,17 @@ class Talk:
         spoken = [l for l in lines if l["who"] != "note"]
         last = spoken[-1] if spoken else None
         pictures = self.store.line_pictures(cid) if self.folder else {}     # those made stay, linked or not
+        said = self.store.line_voices(cid) if self.voice_folder else {}
         out["lines"] = [{"id": l["id"], "who": l["who"], "text": l["text"], "ts": l["ts"],
                          "started": l["message_id"] is not None,
                          **({"picture": {k: pictures[l["id"]][k] for k in ("id", "status", "error", "prompt")}}
-                            if l["id"] in pictures else {})} for l in lines]
+                            if l["id"] in pictures else {}),
+                         **({"voice": {k: said[l["id"]][k] for k in ("id", "status", "error")}}
+                            if l["id"] in said else {})} for l in lines]
         out["earlier"] = total - len(lines)
         # What can be done to the end of the conversation, so the page does not have to work it out.
         out["can"] = {
+            "voice": bool(self.speaker),
             "again": bool(last and not self._is_command(last)
                           and (last["who"] == "user" or (last["message_id"] is None and len(spoken) > 1
                                                          and spoken[-2]["who"] == "user"))),
@@ -194,8 +215,12 @@ class Talk:
                 if hers:
                     self.store.update_line(hers["id"], result.reply)
                     self._drop(cid, line_id=hers["id"])        # the picture went with the reply that is gone
+                    self._hush(cid, hers["id"])
                 at = hers["id"] if hers else self.store.add_line(cid, "self", result.reply)
-                asked = ASKED.search((self.store.line(cid, mine["id"]) or {}).get("text") or "")
+                heard = (self.store.line(cid, mine["id"]) or {}).get("text") or ""
+                if self.speaker and (voices.ASKED.search(heard) or voices.SENT.search(result.reply)):
+                    self._voice(cid, at, forced=bool(voices.ASKED.search(heard)))
+                asked = ASKED.search(heard)
                 cap = self.store.get_character(cid)["config"].daily_picture_cap
                 if (self.painter and (asked or SENT.search(result.reply)) and not self._picture(cid, at) and asked
                         and cap is not None):
@@ -227,6 +252,21 @@ class Talk:
             else:
                 at = self.store.add_line(cid, "note", f"A picture: {what}" if what else "A picture of this moment.")
                 self._picture(cid, at, what or None, forced=True)
+            self._touch()
+            return self.view(cid)
+        if _VOICE.match(text):
+            hers = [l for l in self.store.lines(cid) if l["who"] == "self"]
+            self.store.add_line(cid, "user", text)
+            try:
+                if not hers:
+                    raise ValueError("there is nothing of theirs to say aloud yet")
+                self.speak(cid, hers[-1]["id"])
+            except Unlinked:
+                self.store.add_line(cid, "note", "No voice server is linked. Give its address on the "
+                                                 "dashboard's Settings page, under Voice.")
+            except (ValueError, Busy) as e:
+                self.store.add_line(cid, "note", "That is being said already." if isinstance(e, Busy)
+                                    else str(e)[0].upper() + str(e)[1:] + ".")
             self._touch()
             return self.view(cid)
         if _COMMAND.match(text):
@@ -279,6 +319,7 @@ class Talk:
             if cid in self._writing:
                 raise Busy()
         if text != line["text"]:
+            self._hush(cid, line_id)                # it said the old words
             self.store.reword_line(line_id, text)
             self.engine.reword(cid, line["text"], text, line["message_id"])
             self._touch()
@@ -413,7 +454,77 @@ class Talk:
         except (OSError, PictureError):
             return None
 
+    # -- voice notes -----------------------------------------------------
+    def _voice(self, cid: int, line_id: int, forced: bool = False) -> bool:
+        """Start a voice note that says a line of hers aloud. False if there is no voice server, the
+        line has nothing in it to say, or she has sent today's share and nobody insisted."""
+        line = self.store.line(cid, line_id)
+        words = voices.spoken(line["text"]) if line and line["who"] == "self" else ""
+        if not self.speaker or not words:
+            return False
+        cap = self.store.get_character(cid)["config"].daily_voice_cap
+        if not forced and cap is not None and self.store.voices_today(cid) >= cap:
+            return False
+        self._hush(cid, line_id)
+        vid = self.store.add_voice(cid, line_id)
+        self._touch()
+        self._spawn(lambda: self._say(cid, vid, words))
+        return True
+
+    def _say(self, cid: int, vid: int, words: str) -> None:
+        """Have the voice server say the words, and keep the file. Runs on its own thread."""
+        try:
+            with self._mouth:
+                char = self.store.get_character(cid)
+                raw, ext = self.speaker.say(words, char["seed_card"].get("voice") or None)
+                folder = self.voice_folder / str(cid)
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / f"{vid}.{ext}").write_bytes(raw)
+                self.store.set_voice(vid, "done", file=f"{vid}.{ext}")
+                if not self.store.voice(cid, vid):            # the line it said was rewritten meanwhile
+                    (folder / f"{vid}.{ext}").unlink(missing_ok=True)
+                self.log(f"voice      {char['name']}: {words[:90]!r}")
+        except (voices.VoiceError, OSError) as e:
+            self.store.set_voice(vid, "failed", error=str(e)[:300])
+            self.log(f"voice      FAILED: {e}")
+        except KeyError:
+            pass                                              # the character was removed meanwhile
+        finally:
+            self._touch()
+
+    def _hush(self, cid: int, line_id: int) -> None:
+        """Take away a line's voice note: the line was written again, or is about to be said afresh."""
+        for v in self.store.drop_voices(cid, line_id):
+            if v["file"] and self.voice_folder:
+                (self.voice_folder / str(cid) / v["file"]).unlink(missing_ok=True)
+
+    def speak(self, cid: int, line_id: int) -> dict:
+        """The user asks to hear one of her lines: it is said aloud, whatever she has sent today.
+        Also how a voice note that failed is tried again."""
+        line = self.store.line(cid, line_id)
+        if not line or line["who"] != "self":
+            raise ValueError(f"only a line of {self.store.get_character(cid)['name']}'s can be said aloud")
+        if not self.speaker:
+            raise Unlinked()
+        if (self.store.line_voices(cid).get(line_id) or {}).get("status") == "making":
+            raise Busy()
+        if not self._voice(cid, line_id, forced=True):
+            raise ValueError("there are no spoken words in that line to say aloud")
+        return self.view(cid)
+
+    def voice_file(self, cid: int, vid: int) -> tuple[bytes, str] | None:
+        """A finished voice note: (its bytes, its content type)."""
+        v = self.store.voice(cid, vid)
+        if not v or v["status"] != "done" or not v["file"] or not self.voice_folder:
+            return None
+        try:
+            raw = (self.voice_folder / str(cid) / v["file"]).read_bytes()
+            return raw, voices.kind_of(raw)[1]
+        except (OSError, voices.VoiceError):
+            return None
+
     def forget(self, cid: int) -> None:
-        """A character was removed: their pictures go with them."""
+        """A character was removed: their pictures and voice notes go with them."""
         if self.folder:
             shutil.rmtree(self.folder / str(cid), ignore_errors=True)
+            shutil.rmtree(self.voice_folder / str(cid), ignore_errors=True)

@@ -25,6 +25,7 @@ from . import ahead, calendar, cards, memory
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .pictures import ASKED as _PICTURE_ASKED
+from .voice import ASKED as _VOICE_ASKED
 from .store import CharacterConfig, RecordStore
 from .tools import ENDED as _ENDED
 from .tools import sealed as _sealed
@@ -555,6 +556,7 @@ class TickEngine:
         self.meet_lines = 8
         # Set where pictures can be made and shown (the chat page, with an image server linked).
         self.pictures = False
+        self.voice = False                 # and voice notes, with a voice server linked
 
     # -- public ----------------------------------------------------------
     def remove(self, cid: int) -> None:
@@ -1339,6 +1341,10 @@ class TickEngine:
                       f"{user} is asking for a picture. You can send one, and it goes out with your reply by "
                       "itself: say in a few words what you are sending. Do not say you are unable to, and do "
                       "not describe it at length."]
+        if self.voice and history and _VOICE_ASKED.search(history[-1]["content"]):
+            parts += ["## A voice note",
+                      f"{user} is asking to hear you. Your reply goes out as a voice note by itself: write "
+                      "what you say to them, as you would say it aloud. Do not say you are unable to."]
         # Last, where it carries most weight with small models.
         parts += ["## Before you answer", CHAT_HONESTY.format(user=user)]
         if news:

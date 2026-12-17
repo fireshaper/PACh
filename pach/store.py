@@ -188,6 +188,16 @@ CREATE TABLE IF NOT EXISTS pictures (
     ts TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS pictures_line ON pictures(character_id, line_id);
+CREATE TABLE IF NOT EXISTS voice_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,   -- never given out twice: a browser keeps a voice note by its number
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    line_id INTEGER NOT NULL,           -- the line of the chat page's transcript it says aloud
+    status TEXT NOT NULL,               -- making | done | failed
+    file TEXT,                          -- its name in the record's voice folder, once made
+    error TEXT,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS voice_notes_line ON voice_notes(character_id, line_id);
 CREATE TABLE IF NOT EXISTS meetings (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL,      -- the one who asked
@@ -261,6 +271,7 @@ class CharacterConfig:
     min_wake_minutes: int = 5
     daily_message_cap: int | None = 10
     daily_picture_cap: int | None = 6    # pictures she sends in a day, asked for or her own idea
+    daily_voice_cap: int | None = 10     # voice notes she sends in a day, asked for or her own idea
     reflect_every: int = 12              # ticks
     loop_repeat_limit: int = 3           # an identical action is refused on this occurrence...
     loop_window: int = 6                 # ...within this many recent actions
@@ -364,7 +375,8 @@ class RecordStore:
         return before
 
     LIMITS = {"daily_tokens_chat": "chat tokens a day", "daily_tokens_auto": "own-time tokens a day",
-              "daily_message_cap": "messages started a day", "daily_picture_cap": "pictures a day"}
+              "daily_message_cap": "messages started a day", "daily_picture_cap": "pictures a day",
+              "daily_voice_cap": "voice notes a day"}
 
     def set_limits(self, cid: int, values: dict) -> list[str]:
         """Change a character's daily limits. Returns the names of those that changed; the feed says what to what."""
@@ -938,6 +950,35 @@ class RecordStore:
     def fail_unfinished_pictures(self, why: str) -> None:
         self._exec("UPDATE pictures SET status='failed', error=? WHERE status='making'", (why,))
 
+    # -- voice notes that say lines of the chat page aloud --------------------
+    def add_voice(self, cid: int, line_id: int) -> int:
+        return self._exec("INSERT INTO voice_notes(character_id, line_id, status, ts) VALUES (?,?,'making',?)",
+                          (cid, line_id, self._now()))
+
+    def set_voice(self, vid: int, status: str, file: str | None = None, error: str | None = None) -> None:
+        self._exec("UPDATE voice_notes SET status=?, file=COALESCE(?, file), error=? WHERE id=?",
+                   (status, file, error, vid))
+
+    def voice(self, cid: int, vid: int) -> dict | None:
+        return self._one("SELECT * FROM voice_notes WHERE character_id=? AND id=?", (cid, vid))
+
+    def line_voices(self, cid: int) -> dict[int, dict]:
+        """The voice note that goes with each line that has one: the newest, if it was said more than once."""
+        return {v["line_id"]: v for v in self._all("SELECT * FROM voice_notes WHERE character_id=? ORDER BY id", (cid,))}
+
+    def drop_voices(self, cid: int, line_id: int) -> list[dict]:
+        """Take a line's voice notes off the record. Returns them, so their files can go too."""
+        gone = self._all("SELECT * FROM voice_notes WHERE character_id=? AND line_id=?", (cid, line_id))
+        self._exec("DELETE FROM voice_notes WHERE character_id=? AND line_id=?", (cid, line_id))
+        return gone
+
+    def voices_today(self, cid: int) -> int:
+        return self._one("SELECT COUNT(*) AS n FROM voice_notes WHERE character_id=? AND status != 'failed'"
+                         " AND substr(ts,1,10)=?", (cid, self.today()))["n"]
+
+    def fail_unfinished_voices(self, why: str) -> None:
+        self._exec("UPDATE voice_notes SET status='failed', error=? WHERE status='making'", (why,))
+
     # -- wakeups ---------------------------------------------------------
     def add_wakeup(self, cid: int, due_at: datetime, trigger: str, payload: dict | None = None) -> int:
         return self._exec(
@@ -1127,7 +1168,7 @@ class RecordStore:
             "created_at": char["created_at"],
             "neighbours": [n["name"] for n in self.neighbours(cid)],
             "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example",
-                                                       "world", "looks", "picture_tags", "calendar")},
+                                                       "world", "looks", "picture_tags", "calendar", "voice")},
                      "lore": [{"keys": e.get("keys") or [], "content": e.get("content") or "",
                                "constant": bool(e.get("constant"))}
                               for e in card.get("lore", [])]},
@@ -1136,7 +1177,8 @@ class RecordStore:
             "budget": {"auto": {"spent": self.spent(cid, "auto"), "cap": cfg.daily_tokens_auto},
                        "chat": {"spent": self.spent(cid, "chat"), "cap": cfg.daily_tokens_chat},
                        "messages": {"spent": self.initiated_messages_today(cid), "cap": cfg.daily_message_cap},
-                       "pictures": {"spent": self.pictures_today(cid), "cap": cfg.daily_picture_cap}},
+                       "pictures": {"spent": self.pictures_today(cid), "cap": cfg.daily_picture_cap},
+                       "voice": {"spent": self.voices_today(cid), "cap": cfg.daily_voice_cap}},
             "next_wakeup": nxt,
             "topics": [pick(t, ("id", "text", "why", "offered", "created_at")) for t in self.open_topics(cid)],
             "commitments": [pick(c, ("id", "text", "to_party", "due_at", "created_at"))

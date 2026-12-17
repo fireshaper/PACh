@@ -34,6 +34,9 @@ services:
       PACH_IMAGE_STYLE: ${PACH_IMAGE_STYLE:-}
       PACH_IMAGE_NEGATIVE: ${PACH_IMAGE_NEGATIVE:-}
       PACH_PICTURE_CHANCE: ${PACH_PICTURE_CHANCE:-0.25}
+      # The Kokoro text-to-speech server characters' voice notes are spoken by: the one at the bottom
+      # of this file, unless another is named. The voice itself is chosen on the dashboard's Settings page.
+      PACH_VOICE_URL: ${PACH_VOICE_URL:-http://kokoro:8880}
       # An ntfy server and topic, to have your phone told when a character writes first. Empty = none.
       # The rest only matter with them set; see .env.example.
       PACH_NTFY_URL: ${PACH_NTFY_URL:-}
@@ -54,3 +57,14 @@ services:
       - ${PACH_USER_NAME:-the user}
       - --base-url
       - ${PACH_BASE_URL:?Set PACH_BASE_URL to your model server, e.g. http://192.168.1.50:5001/v1}
+
+  # Voices for voice notes: a Kokoro text-to-speech server, on the CPU, for this PACh alone. PACh
+  # reaches it inside the stack as http://kokoro:8880, so nothing here needs setting.
+  kokoro:
+    image: ghcr.io/remsky/kokoro-fastapi-cpu:latest
+    container_name: ${PACH_NAME:-pach}-kokoro
+    restart: unless-stopped
+    ports:
+      # Only for opening Kokoro yourself (its /web page, to try the voices). A second PACh on the
+      # same machine needs a different one, like PACH_PORT.
+      - "${KOKORO_PORT:-8880}:8880"

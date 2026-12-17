@@ -2127,7 +2127,7 @@ class TalkTests(Base):
         self.script("The hives are quiet today.", purpose="chat")
         view = self.talk.send(self.cid, "  How are the bees?  ")
         self.assertEqual(self.shown(view), [("user", "How are the bees?"), ("self", "The hives are quiet today.")])
-        self.assertEqual(view["can"], {"again": True, "edit": True})
+        self.assertEqual(view["can"], {"voice": False, "again": True, "edit": True})
         self.assertFalse(view["writing"])
         self.assertEqual(self.said(), ["Rory: How are the bees?", "Ada: The hives are quiet today."])
         # Asked again with what it already has, the page is told nothing changed.
@@ -2227,7 +2227,7 @@ class TalkTests(Base):
         view = self.talk.send(self.cid, "How are the bees?")
         self.assertIn("Errno 111", view["failed"])
         self.assertEqual(self.shown(view), [("user", "How are the bees?")])
-        self.assertEqual(view["can"], {"again": True, "edit": True})
+        self.assertEqual(view["can"], {"voice": False, "again": True, "edit": True})
         self.assertFalse(view["writing"])
         self.model.chat = working
         self.script("Quiet today.", purpose="chat")
@@ -2238,7 +2238,7 @@ class TalkTests(Base):
         view = self.talk.send(self.cid, "!remember Rory is allergic to bee stings")
         self.assertEqual(self.shown(view), [("user", "!remember Rory is allergic to bee stings"),
                                             ("note", "Ada will remember that.")])
-        self.assertEqual(view["can"], {"again": False, "edit": False})
+        self.assertEqual(view["can"], {"voice": False, "again": False, "edit": False})
         self.assertEqual(self.model.calls, [])
         self.script("Quiet today.", purpose="chat")
         self.talk.send(self.cid, "How are the bees?")
@@ -2253,7 +2253,7 @@ class TalkTests(Base):
         view = self.talk.view(self.cid)
         self.assertEqual(self.shown(view)[-1], ("self", "A swarm has settled in your pear tree. Come and look."))
         self.assertTrue(view["lines"][-1]["started"])
-        self.assertEqual(view["can"], {"again": False, "edit": False})      # nothing of the user's to write again
+        self.assertEqual(view["can"], {"voice": False, "again": False, "edit": False})      # nothing of the user's to write again
         self.assertEqual(len(self.talk.view(self.cid)["lines"]), 3)          # shown once
         self.script("Bring the skep.", purpose="chat")
         self.talk.send(self.cid, "On my way.")
@@ -3755,3 +3755,202 @@ class SharedModelTests(Base):
             with self.assertRaises(ModelError):
                 model.chat("You are Wren.", [{"role": "user", "content": "Hello"}])
         self.assertEqual(waits, [40, 80, 40])
+
+
+MP3 = b"ID3\x03\x00\x00" + b"\x00" * 40
+
+
+class Mouth:
+    """A stand-in voice server: remembers what it was asked to say and hands back a small file."""
+
+    def __init__(self):
+        self.asked, self.fail = [], None
+
+    def say(self, text, voice=None):
+        self.asked.append((text, voice))
+        if self.fail:
+            from pach.voice import VoiceError
+            raise VoiceError(self.fail)
+        return MP3 + bytes([len(self.asked)]), "mp3"
+
+
+class VoiceTests(Base):
+    """Voice notes on the chat page: asked for, or her own idea, spoken by a voice server PACh is linked to."""
+
+    def setUp(self):
+        super().setUp()
+        from pach.talk import Talk
+        self.cid = self.store.create_character(
+            "Ada", {"name": "Ada", "description": "Ada keeps bees."}, CharacterConfig(user_name="Rory"))
+        self.mouth = Mouth()
+        self.talk = Talk(self.store, self.engine, folder=self.root / "pictures")
+        self.talk._spawn = lambda work: work()        # spoken before the call returns, not on a thread
+        self.talk.configure_voice(self.mouth, chance=0)
+
+    def notes(self, view=None):
+        return [(l["who"], l["voice"]["status"]) for l in (view or self.talk.view(self.cid))["lines"] if "voice" in l]
+
+    def test_only_her_words_are_said_aloud(self):
+        from pach.voice import spoken
+        self.assertEqual(spoken("*wipes her hands* Come and see the hives. *smiles*"), "Come and see the hives.")
+        self.assertEqual(spoken('She looks up from the frame. "You are early," she says. "Tea?"'), "You are early, Tea?")
+        self.assertEqual(spoken('I would call that "fine" and no better, if you want the truth of it.'),
+                         "I would call that fine and no better, if you want the truth of it.")
+        self.assertEqual(spoken("*nods and goes back to the smoker*"), "")
+        self.assertEqual(spoken("**Well.** See https://example.com/x (quietly) _now_."), "Well. See now .")
+        self.assertLessEqual(len(spoken("A sentence of some length. " * 200)), 2000)
+        self.assertTrue(spoken("A sentence of some length. " * 200).endswith("length."))
+
+    def test_a_voice_note_asked_for_comes_with_her_reply(self):
+        self.script("*laughs* Fine. The bees are loud today, and so am I.", purpose="chat")
+        view = self.talk.send(self.cid, "Can you send me a voice note? I miss your voice.")
+        self.assertEqual(self.notes(view), [("self", "done")])
+        self.assertEqual(self.mouth.asked, [("Fine. The bees are loud today, and so am I.", None)])
+        self.assertIn("is asking to hear you", next(c for c in self.model.calls if c[0] == "chat")[1])
+        raw, kind = self.talk.voice_file(self.cid, view["lines"][-1]["voice"]["id"])
+        self.assertEqual((raw[:3], kind), (b"ID3", "audio/mpeg"))
+        self.assertTrue((self.root / "voice" / str(self.cid)).is_dir())
+        # Nothing asked and nothing said about one: an ordinary reply is only text.
+        self.script("The hives are quiet now.", purpose="chat")
+        self.assertEqual(self.notes(self.talk.send(self.cid, "How is the evening?")), [("self", "done")])
+        # She says she is sending one, in the voice her card names.
+        self.store.change_card(self.cid, {"voice": "bf_emma"}, "test")
+        self.script("*records a voice message* Goodnight, Rory.", purpose="chat")
+        self.talk.send(self.cid, "Goodnight.")
+        self.assertEqual(self.mouth.asked[-1], ("Goodnight, Rory.", "bf_emma"))
+
+    def test_any_line_of_hers_can_be_said_aloud_and_a_changed_line_loses_its_note(self):
+        from pach.talk import Unlinked
+        self.script("The first swarm of the year came today.", purpose="chat")
+        view = self.talk.send(self.cid, "Any news?")
+        hers = view["lines"][-1]["id"]
+        self.assertEqual((view["can"]["voice"], self.notes(view)), (True, []))
+        self.assertEqual(self.notes(self.talk.speak(self.cid, hers)), [("self", "done")])
+        with self.assertRaises(ValueError):
+            self.talk.speak(self.cid, view["lines"][-2]["id"])       # the user's own line
+        # !voice says her last line; a line with only an action in it has nothing to say.
+        self.assertEqual(self.notes(self.talk.send(self.cid, "!voice")), [("self", "done")])
+        self.assertEqual(len(self.mouth.asked), 2)
+        # Rewritten, the line no longer has the note that said the old words, nor its file.
+        folder = self.root / "voice" / str(self.cid)
+        self.assertEqual(len(list(folder.iterdir())), 1)
+        self.talk.reword(self.cid, hers, "The second swarm of the year came today.")
+        self.assertEqual((self.notes(), list(folder.iterdir())), ([], []))
+        # One that fails says why, and can be tried again.
+        self.mouth.fail = "the voice server is off"
+        failed = next(l for l in self.talk.speak(self.cid, hers)["lines"] if l["id"] == hers)
+        self.assertEqual((failed["voice"]["status"], failed["voice"]["error"]), ("failed", "the voice server is off"))
+        self.mouth.fail = None
+        self.assertEqual(self.notes(self.talk.speak(self.cid, hers)), [("self", "done")])
+        # With no voice server there is nothing to press, and asking says so.
+        self.talk.configure_voice(None)
+        self.assertFalse(self.engine.voice)
+        with self.assertRaises(Unlinked):
+            self.talk.speak(self.cid, hers)
+        self.assertIn("No voice server is linked", self.talk.send(self.cid, "!voice")["lines"][-1]["text"])
+
+    def test_the_daily_share_holds_back_her_own_voice_notes_but_not_one_asked_for(self):
+        self.store.set_limits(self.cid, {"daily_voice_cap": 1})
+        self.script("*sends a voice note* Morning.", "*sends a voice note* Still morning.",
+                    "Here I am again, then.", purpose="chat")
+        self.talk.send(self.cid, "Hello.")
+        self.talk.send(self.cid, "Hello again.")
+        self.assertEqual(len(self.mouth.asked), 1)
+        self.talk.send(self.cid, "Send me a voice message, please.")
+        self.assertEqual(len(self.mouth.asked), 2)
+        self.assertEqual(self.store.overview(self.cid)["budget"]["voice"], {"spent": 2, "cap": 1})
+
+    def test_the_settings_page_links_a_voice_server(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from pach.serve import apply_voice_settings
+        from pach.voice import Kokoro, VoiceError
+        got = []
+
+        class Fake(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def answer(self, body, kind):
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                got.append(self.path)
+                self.answer(json.dumps({"voices": [{"id": "bf_emma"}, {"id": "af_heart"}]}).encode(), "application/json")
+
+            def do_POST(self):
+                got.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.answer(MP3, "audio/mpeg")
+
+        fake = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        kokoro = f"http://127.0.0.1:{fake.server_address[1]}"
+        for url in (kokoro, kokoro + "/", kokoro + "/v1", kokoro + "/v1/audio/speech"):
+            self.assertEqual(Kokoro(url).url, kokoro + "/v1/audio/speech")
+        with self.assertRaises(VoiceError):
+            Kokoro("http://127.0.0.1:9", timeout=2).say("hello")
+        self.talk.configure_voice(None)
+        server = make_server(self.store, self.engine, port=0, talk=self.talk)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/"
+
+        def post(path, body):
+            request = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
+                                             headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=20) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.load(e)
+
+        def get(path):
+            with urllib.request.urlopen(base + path) as resp:
+                return resp.headers["Content-Type"], resp.read()
+
+        try:
+            shown = json.loads(get("settings")[1])["voice"]
+            self.assertEqual((shown["values"], shown["set_here"], shown["linked"]),
+                             ({"url": "", "voice": "af_heart", "speed": 1.0, "chance": 0.15}, [], False))
+            # The Test button lists the voices, and the list is kept for the Card tab.
+            self.assertEqual(post("settings/voice/test", {})[0], 400)
+            status, tested = post("settings/voice/test", {"url": kokoro})
+            self.assertEqual((status, tested["ok"], tested["voices"], got[-1]), (200, True, ["af_heart", "bf_emma"], "/v1/audio/voices"))
+            self.assertEqual(json.loads(get("state")[1])["voices"], ["af_heart", "bf_emma"])
+            self.assertEqual(post("settings/voice/test", {"url": "http://127.0.0.1:9"})[1]["ok"], False)
+            for bad in ({"url": "ftp://somewhere"}, {"speed": 9}, {"chance": 2}, {"voice": 3}, {"password": "x"}):
+                self.assertEqual(post("settings/voice", bad)[0], 400, bad)
+            self.assertIsNone(self.store.setting("voice"))
+            # Saved, it is in force at once.
+            status, saved = post("settings/voice", {"url": kokoro, "voice": "bf_emma", "speed": 1.2, "chance": 0.15})
+            self.assertEqual((status, saved["voice"]["set_here"], saved["voice"]["linked"], self.engine.voice),
+                             (200, ["speed", "url", "voice"], True, True))
+            self.assertTrue(json.loads(get("state")[1])["voice"])
+            self.script("The bees are in for the night.", purpose="chat")
+            view = self.talk.send(self.cid, "Leave me a voice message?")
+            self.assertEqual(got[-1], ("/v1/audio/speech", {
+                "model": "kokoro", "input": "The bees are in for the night.", "voice": "bf_emma",
+                "response_format": "mp3", "speed": 1.2, "stream": False}))
+            vid = view["lines"][-1]["voice"]["id"]
+            self.assertEqual(get(f"characters/{self.cid}/voice/{vid}"), ("audio/mpeg", MP3))
+            # The page's own button, and the voice a card names.
+            self.assertEqual(post(f"characters/{self.cid}/card", {"voice": "not a voice!"})[0], 400)
+            self.assertEqual(post(f"characters/{self.cid}/card", {"voice": " af_heart(2)+bf_emma(1) "})[1]["changed"], ["voice"])
+            status, again = post(f"characters/{self.cid}/chat/voice/{view['lines'][-1]['id']}", {})
+            self.assertEqual((status, again["lines"][-1]["voice"]["status"], got[-1][1]["voice"]),
+                             (200, "done", "af_heart(2)+bf_emma(1)"))
+            self.assertEqual(post(f"characters/{self.cid}/chat/voice/{view['lines'][-2]['id']}", {})[0], 400)
+            self.assertEqual(post(f"characters/{self.cid}/limits", {"daily_voice_cap": 3})[1]["changed"], ["daily_voice_cap"])
+            # It is in the record, so it is still so after a restart; forgotten, there are none.
+            from pach.talk import Talk
+            later = Talk(self.store, self.engine, folder=self.root / "pictures")
+            apply_voice_settings(self.store, later)
+            self.assertEqual((later.speaker.url, later.speaker.voice, later.speaker.speed), (kokoro + "/v1/audio/speech", "bf_emma", 1.2))
+            self.assertEqual(post("settings/voice", {"reset": True})[1]["voice"]["linked"], False)
+            self.assertEqual(post(f"characters/{self.cid}/chat/voice/{view['lines'][-1]['id']}", {})[0], 409)
+        finally:
+            server.shutdown()
+            fake.shutdown()

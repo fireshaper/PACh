@@ -4,7 +4,8 @@ The zip holds:
 
 - `pach.db`: the whole record (characters, conversations, notes, memories, settings), copied in one
   piece while PACh goes on running;
-- `pictures/` and `workspaces/`: the pictures characters have sent and the files they keep;
+- `pictures/`, `voice/` and `workspaces/`: the pictures and voice notes characters have sent and the files
+  they keep;
 - `cards/<name>.json`: each character's card as it stands now, edits made on the dashboard included,
   as a character card file (V2 JSON) that SillyTavern and PACh both read;
 - `README.txt`: how to put it back.
@@ -23,13 +24,13 @@ from pathlib import Path
 
 from .cards import TEXT_FIELDS
 
-OURS = ("world", "looks", "picture_tags", "calendar")      # kept under extensions.pach in a card file
+OURS = ("world", "looks", "picture_tags", "calendar", "voice")      # kept under extensions.pach in a card file
 
 README = """PACh backup, made {when}.
 
 To put it back:
 1. Stop PACh.
-2. Copy pach.db, and the pictures and workspaces folders if they are here, into PACh's data folder,
+2. Copy pach.db, and the pictures, voice and workspaces folders if they are here, into PACh's data folder,
    in place of what is there.
 3. Start PACh.
 
@@ -82,7 +83,8 @@ def _add_folder(z: zipfile.ZipFile, folder: Path | None, under: str) -> int:
     return count
 
 
-def write_backup(store, out, now: datetime, pictures: Path | None = None, workspaces: Path | None = None) -> dict:
+def write_backup(store, out, now: datetime, pictures: Path | None = None, workspaces: Path | None = None,
+                 voice: Path | None = None) -> dict:
     """Write the backup zip to the open binary file `out`. Returns what went into it."""
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         copy = Path(tmp) / "pach.db"
@@ -98,5 +100,6 @@ def write_backup(store, out, now: datetime, pictures: Path | None = None, worksp
             names.add(name.lower())
             z.writestr(f"cards/{name}.json", card_bytes(char))
         z.writestr("README.txt", README.format(when=f"{now.astimezone():%d %B %Y, %H:%M}"))
+        _add_folder(z, voice, "voice")
         return {"characters": len(people), "pictures": _add_folder(z, pictures, "pictures"),
                 "files": _add_folder(z, workspaces, "workspaces")}
