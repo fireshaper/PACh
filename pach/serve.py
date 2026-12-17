@@ -829,11 +829,15 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             body = self._object()
             if body is None:
                 return
-            if (not talk or set(body) - {"voice", "text"} or not isinstance(body.get("voice", ""), str)
+            if (not talk or set(body) - {"voice", "text", "url", "speed"} or not isinstance(body.get("voice", ""), str)
                     or not isinstance(body.get("text"), str) or len(body["text"]) > 1000):
                 return self._error(400, 'send {"voice": "a voice or a mix", "text": "a few words to say"}')
             try:
-                raw, kind = talk.sample(body["text"], body.get("voice", ""))
+                # The Settings page sends the address and speed as typed, to hear them before saving.
+                typed = voices.check_settings({k: body[k] for k in ("url", "speed") if k in body})
+                values = {**voice_settings(store)[0], **{k: v for k, v in typed.items() if v != ""}}
+                speaker = voices.Kokoro(values["url"], values["voice"], values["speed"]) if typed and values["url"] else None
+                raw, kind = talk.sample(body["text"], body.get("voice", ""), speaker)
             except Unlinked:
                 return self._error(409, "no voice server is linked now: give its address on the Settings page")
             except ValueError as e:

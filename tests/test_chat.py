@@ -3951,6 +3951,14 @@ class VoiceTests(Base):
                 self.assertEqual((resp.headers["Content-Type"], resp.read()), ("audio/mpeg", MP3))
             self.assertEqual((got[-1][1]["input"], got[-1][1]["voice"]), ("Hello there.", "af_heart(3)+bf_emma(7)"))
             self.assertEqual(post("voice/sample", {"voice": "af_heart", "text": "*waves*"})[0], 400)
+            # The Settings page hears a voice at an address and speed that are typed and not yet saved.
+            request = urllib.request.Request(base + "voice/sample", method="POST", headers={"Content-Type": "application/json"},
+                                             data=json.dumps({"voice": "bf_emma", "text": "Hello.", "url": kokoro + "/v1", "speed": 0.8}).encode())
+            with urllib.request.urlopen(request, timeout=20) as resp:
+                self.assertEqual(resp.read(), MP3)
+            self.assertEqual((got[-1][1]["voice"], got[-1][1]["speed"]), ("bf_emma", 0.8))
+            self.assertEqual(post("voice/sample", {"voice": "bf_emma", "text": "Hello.", "url": "http://127.0.0.1:9"})[0], 502)
+            self.assertEqual(self.talk.speaker.speed, 1.2)
             self.assertEqual(post("voice/sample", {"voice": "not a voice!", "text": "Hello."})[0], 400)
             self.assertEqual(len(self.store.line_voices(self.cid)), 1)
             # It is in the record, so it is still so after a restart; forgotten, there are none.

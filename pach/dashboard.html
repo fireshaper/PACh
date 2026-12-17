@@ -599,7 +599,7 @@ SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character l
 SETTING_GROUPS.voice = { title: 'Voice', saved: 'Saved. The next voice note is spoken this way.', numbers: ['speed', 'chance'], needed: ['speed', 'chance'],
   lists: (t) => ({ voice: t.voices }), fields: [
     ['url', 'Voice server', 'A Kokoro text-to-speech server (Kokoro-FastAPI), like http://192.168.1.50:8880, or http://kokoro:8880 for the one PACh\'s own compose file can start. Empty for no voice notes.', 'wide'],
-    ['voice', 'Voice', 'The voice for any character whose Card tab names none, like af_heart. Two can be mixed: af_bella+af_sky. Press Test for the list.', 'wide'],
+    ['voice', 'Voice', 'The voice for any character whose Card tab names none, like af_heart. Two can be mixed: af_bella+af_sky. Press Test for the list, and Hear it to listen.', 'wide'],
     ['speed', 'Speed', 'from 0.5 to 2; 1 is the voice\'s own pace'],
     ['chance', 'Unasked', 'the chance, from 0 to 1, that a message a character starts on their own comes as a voice note']] };
 
@@ -681,6 +681,27 @@ async function testServer(g) {
   if (sel === SETTINGS) drawSettings();
 }
 
+/** The Settings page's "Hear it": a few words in the voice as typed, at the address and speed as typed. */
+async function hearSetting() {
+  const p = sets.voice, speed = Number(p.form.speed);
+  if (voicePlayer) voicePlayer.pause();
+  Object.assign(p, { hearing: true, note: null, bad: false });
+  drawSettings();
+  try {
+    const response = await fetch('api/voice/sample', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice: p.form.voice.trim(), url: p.form.url.trim(), ...(isFinite(speed) && p.form.speed.trim() ? { speed } : {}),
+        text: `Hello, ${state.user_name || 'you'}. This is how I sound.` }) });
+    if (!response.ok) throw new Error((await response.json()).error.message);
+    const url = URL.createObjectURL(await response.blob());
+    voicePlayer = new Audio(url);
+    voicePlayer.onended = () => URL.revokeObjectURL(url);
+    await voicePlayer.play();
+  } catch (e) { Object.assign(p, { note: `${e.message[0].toUpperCase()}${e.message.slice(1)}.`, bad: true }); }
+  if (!sets || sets.voice !== p) return;
+  p.hearing = false;
+  if (sel === SETTINGS) drawSettings();
+}
+
 const count = (n, word) => `${num(n)} ${word}${n === 1 ? '' : 's'}`;
 
 /** Where a group stands, in a sentence, and what its Test button found. */
@@ -743,7 +764,9 @@ function settingsGroup(g) {
         inputmode: !G.numbers.includes(key) ? null : ['width', 'height', 'steps'].includes(key) ? 'numeric' : 'decimal',
         oninput: (ev) => { p.form[key] = ev.target.value; } }),
       offered ? el('datalist', { id: offered }, lists[key].map((name) => el('option', { value: name }))) : null,
-      key === 'url' ? el('button', { class: 'chip', onclick: () => testServer(g) }, 'Test') : null);
+      key === 'url' ? el('button', { class: 'chip', onclick: () => testServer(g) }, 'Test') : null,
+      g === 'voice' && key === 'voice' ? el('button', { class: 'chip', disabled: p.hearing ? '' : null,
+        title: 'Say a few words in this voice, at the address and speed typed here', onclick: hearSetting }, p.hearing ? 'Saying it…' : 'Hear it') : null);
   };
   return [el('h2', {}, G.title),
     g === 'behaviour' ? null : el('p', { class: 'hint', style: 'margin-top:0' }, settingsStatus(g, p)),
@@ -1555,7 +1578,7 @@ function field(c, key, title) {
   }
   if (key === 'voice') {
     const mix = readMix(text);
-    return [el('h2', {}, title, state.voice ? el('button', { class: 'mark', onclick: () => openMixer(c) }, 'Choose') : null,
+    return [el('h2', {}, title, el('button', { class: 'mark', title: 'Pick a voice or blend several, and hear it first', onclick: () => openMixer(c) }, 'Choose and hear'),
         el('button', { class: 'mark', title: 'Type the voice server\'s name for it yourself',
           onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Type it')),
       mix.length ? el('div', { class: 'mixbar', role: 'img', 'aria-label': `The mix: ${mix.map((v) => `${voiceKind(v.name).name} ${mixShare(mix, v)}%`).join(', ')}` },
