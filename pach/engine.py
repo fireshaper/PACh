@@ -485,6 +485,55 @@ def _drop_recycled(text: str, own_earlier: list[str]) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(paragraphs)).strip()
 
 
+_HAS = re.compile(r"(?i)(?:\b(?:has|have|had|his|her|their|my|owns?)|'s)((?:[ ,]+[\w'-]+){1,4})")
+_HAS_NOT = re.compile(r"(?i)\b(?:(?:do not|don't|dont|did not|didn't|never|haven't|have not) (?:have|had|got|get)"
+                      r"|(?:have|had|got|there is|there's|there are) (?:no|never had)|(?:am|was|i'm) not|ain't got)\b"
+                      r"((?:[ ,]+[\w'-]+){1,5})")
+_NEGATED = re.compile(r"(?i)\b(?:no|not|never|none|without)\b|n't\b")
+# Ways of naming the same tie: a man with a son who says he has no kids, or is nobody's father, denies him.
+_KIN = [{"son", "daughter", "kid", "child", "children", "baby", "boy", "girl", "father", "dad", "mother", "mom", "mum",
+         "parent"},
+        {"brother", "sister", "sibling"}, {"wife", "husband", "spouse", "married"}]
+_KIN_SOURCES = {"son", "daughter", "kid", "child", "children", "baby", "brother", "sister", "wife", "husband"}
+# Only the people and ties in a life are checked. "I don't have the time" is said of anything.
+_TIES = frozenset().union(*_KIN) | frozenset("""ex girlfriend boyfriend partner fiance fiancee twin uncle aunt cousin
+    nephew niece grandson granddaughter grandfather grandmother stepson stepdaughter dog cat horse""".split())
+
+
+def _has(written: str) -> dict[str, str]:
+    """What the card and pinned memories say the character has, each with the sentence that says so."""
+    out: dict[str, str] = {}
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", written):
+        if _NEGATED.search(sentence):
+            continue
+        for m in _HAS.finditer(sentence):
+            for w in memory.stems(m.group(1)) & _TIES:
+                out.setdefault(w, sentence.strip()[:300])
+    for group in _KIN:
+        source = next((out[w] for w in sorted(group & _KIN_SOURCES) if w in out), None)
+        if source:
+            for w in group:
+                out.setdefault(w, source)
+    return out
+
+
+def _denied(text: str, has: dict[str, str]) -> list[tuple[str, str, str]]:
+    """Sentences in which the character says they do not have something written down as theirs:
+    (the sentence, the thing, where it is written). A small model that says so once then holds to it,
+    since its own earlier replies are what it trusts most."""
+    out = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if not _FIRST_PERSON.search(sentence):
+            continue
+        for m in _HAS_NOT.finditer(sentence):
+            thing = next((w for w in re.findall(r"[a-z']{3,}", m.group(1).lower())
+                          for w in ([w] + sorted(memory.stems(w))) if w in has), None)
+            if thing:
+                out.append((sentence.strip(), thing, has[thing]))
+                break
+    return out
+
+
 def _listed(names: list[str], joint: str = "and") -> str:
     """Names as they are said in a sentence: "Ada", "Ada and Bo", "Ada, Bo and Cy"."""
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" {joint} {names[-1]}" if names else "nobody"
@@ -1126,6 +1175,8 @@ class TickEngine:
         # them anyway, and they are then cut as her listed habits are.
         resting = [r["phrase"] for r in self.store.resting(cid)][-habits.RESTING:]
         leave_out = {"banned": resting} if resting else {}
+        has = self._has(char)
+        audit_wrong: list[str] = []
         text, tokens, attempts = "", noticing, []
         for attempt in range(3):
             if attempt == 0:
@@ -1143,6 +1194,21 @@ class TickEngine:
                     text = cut or raw
                     continue
                 raw = cut or raw
+            wrong = _denied(raw, has)
+            if wrong and attempt < 2:
+                # She has said she has no son, and the card gives her one. Left to stand, the next
+                # reply is written from this one and says it again. She is told what is written
+                # and asked again.
+                audit_wrong.append(wrong[0][0])
+                note = ("\n## Get this right\nYou were about to say you have no " + wrong[0][1] + ". That is wrong. "
+                        "This is written about you and it is true: \"" + wrong[0][2] + "\" If you said otherwise "
+                        "earlier in this conversation, you were mistaken then: say so, and answer as it is written.")
+                if note not in system:
+                    system, folded = system + note, folded + note
+                text = raw
+                continue
+            for sentence, *_ in wrong:              # still at it: the sentences go
+                raw = raw.replace(sentence, "").strip() or raw
             if is_echo(raw):
                 text = raw
                 continue
@@ -1171,7 +1237,8 @@ class TickEngine:
         self.store.end_tick(tick_id, "replied", tokens,
                             noticed + [{"purpose": "chat", "system": system, "messages": window,
                                         "responses": attempts, "tokens": tokens - noticing,
-                                        **({"banned": resting} if resting else {})}])
+                                        **({"banned": resting} if resting else {}),
+                                        **({"against_card": audit_wrong} if audit_wrong else {})}])
         return TickResult(tick_id, "replied", tokens, reply=text)
 
     def reword(self, cid: int, old: str, new: str, message_id: int | None = None) -> None:
@@ -1184,6 +1251,12 @@ class TickEngine:
                 self.store.delete_told(cid, event_id=said_in)       # what the old wording claimed is gone with it
                 self._keep_told(char, said_in, new)
 
+    def _has(self, char: dict) -> dict[str, str]:
+        """What is written down as hers: in the card, its lore, and what the user pinned."""
+        card = char["seed_card"]
+        return _has("\n".join([cards.card_block(card), *(e["content"] for e in card.get("lore", [])),
+                               *(m["text"] for m in self.store.memories(char["id"]) if m["pinned"])]))
+
     def _keep_told(self, char: dict, event_id: int, reply: str) -> None:
         """Keep what she just said about her own life, sentence by sentence, in her own words.
 
@@ -1194,11 +1267,12 @@ class TickEngine:
         skip = memory.names(char["name"], char["config"].user_name)
         written = memory.stems(cards.card_block(card) + " " + " ".join(e["content"] for e in card.get("lore", [])), skip)
         kept = self.store.told(cid)
+        has = self._has(char)
         added = 0
         for s in re.split(r"(?<=[.!?])\s+|\n+", reply):
             s = s.strip().strip('*"')
             mine = memory.stems(s, skip)
-            if (added >= 6 or not 6 <= len(s.split()) <= 45 or s.endswith("?") or not _FIRST_PERSON.search(s)
+            if (added >= 6 or _denied(s, has) or not 6 <= len(s.split()) <= 45 or s.endswith("?") or not _FIRST_PERSON.search(s)
                     or _UNSURE.search(s) or len(mine) < 3 or len(mine & written) / len(mine) >= 0.8):
                 continue            # the card already says it, or it says nothing that could be contradicted
             for old in kept:
@@ -1213,7 +1287,8 @@ class TickEngine:
         skip = memory.names(char["name"], char["config"].user_name)
         heard = memory.stems(text, skip)
         in_view = {e["id"] for e in self.store.events_of_types(cid, ("chat",), max(shown, 1))}
-        kept = [(t, memory.stems(t["text"], skip)) for t in self.store.told(cid)]
+        has = self._has(char)            # something said against the card is not held to
+        kept = [(t, memory.stems(t["text"], skip)) for t in self.store.told(cid) if not _denied(t["text"], has)]
         # A word she has used in many things counts for little; one she used once points at that one.
         used_in = defaultdict(int)
         for _, words in kept:

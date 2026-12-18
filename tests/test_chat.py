@@ -2290,6 +2290,31 @@ class TalkTests(Base):
         view = self.talk.send(self.cid, "It is pouring out there")
         self.assertEqual(self.shown(view)[-1], ("self", "Take your coat off and sit by the fire."))
 
+    def test_she_does_not_deny_someone_the_card_gives_her(self):
+        from pach import engine
+        self.store.add_memory(self.cid, "Ada has a son named Wesley, four years old, with her ex Dana.", True, "user")
+        has = self.engine._has(self.store.get_character(self.cid))
+        said = lambda t: [d[1] for d in engine._denied(t, has)]
+        self.assertEqual(said("I'm sorry, but that's not true. I don't have a son."), ["son"])
+        self.assertEqual(said("I don't have kids, Rory."), ["kid"])
+        self.assertEqual(said("I'm not a mother."), ["mother"])
+        for fine in ("I don't have time for this today.", "My son hates the engine.", "I never had a brother.",
+                     "You don't have a son, do you?"):
+            self.assertEqual(said(fine), [], fine)
+
+        self.script("I'm sorry, but that's not true. I don't have a son, and I would remember one.", purpose="chat")
+        self.script("Wesley is with Dana this week. I have him again on Wednesday.", purpose="chat")
+        view = self.talk.send(self.cid, "How is your son Wesley doing?")
+        self.assertEqual(self.shown(view)[-1], ("self", "Wesley is with Dana this week. I have him again on Wednesday."))
+        self.assertIn("Get this right", self.model.calls[-1][1])
+        self.assertIn("Ada has a son named Wesley", self.model.calls[-1][1])
+        # Said three times over, the denial is still not what she is left saying, nor held to afterwards.
+        for _ in range(3):
+            self.script("He has been asking after the engine all week. I don't have a son, though.", purpose="chat")
+        view = self.talk.send(self.cid, "And your boy, is he well?")
+        self.assertEqual(self.shown(view)[-1], ("self", "He has been asking after the engine all week."))
+        self.assertFalse([t for t in self.store.told(self.cid) if "don't have a son" in t["text"]])
+
     def test_a_phrase_she_repeats_rests_for_five_replies(self):
         from pach import habits
         from pach.models import ModelError, ModelReply, OpenAICompatBackend
