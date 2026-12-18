@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 
 MOST = 40                 # phrases on one character's list
+REST = 5                  # replies a phrase she has just repeated is kept out of
+RESTING = 24              # phrases resting at once, at most
 LOOK_BACK = 12            # of her latest lines read for habits to suggest
 _SMALL = set("a an and at by for from her his in into its my of on onto over the their to up with your".split())
 _COMMON = set("""about after again also and another are back been before being but can could did does down for from
@@ -100,9 +102,11 @@ def _narration(text: str, found) -> str:
     return " ".join(out)
 
 
-def strip(text: str, phrases: list[str]) -> str:
-    """A line with the habits on the list taken out of it. Speech around them is kept."""
-    patterns = _patterns(phrases)
+def strip(text: str, phrases: list[str], exact: list[str] = ()) -> str:
+    """A line with the habits on the list taken out of it. Speech around them is kept. Phrases
+    given as `exact` are found only word for word."""
+    patterns = _patterns(phrases) + [re.compile(r"\b" + r"\W+".join(map(re.escape, re.findall(r"[\w']+", p))) + r"\b", re.I)
+                                    for p in exact if re.search(r"\w", p)]
     if not patterns or not text:
         return text
     found = lambda s: any(p.search(s) for p in patterns)
@@ -144,6 +148,46 @@ def strip(text: str, phrases: list[str]) -> str:
         if para.strip(' ,;.*"'):
             paragraphs.append(para)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(paragraphs)).strip()
+
+
+def _runs(text: str) -> list[list[str]]:
+    """A line as runs of words, broken wherever there is punctuation: a phrase is found inside one."""
+    return [re.findall(r"[A-Za-z0-9']+", run) for run in re.split(r'[.!?…,;:—–\n*"“”()]+| - ', text)]
+
+
+def repeated(reply: str, earlier: list[str], names: tuple[str, ...] = (), topic: str = "", most: int = 4) -> list[str]:
+    """Phrases in a reply that one of her last few replies also had, word for word, the longest
+    first. Three words at least, one of them a word with something to it. What the conversation is
+    about does not count: a thing the user has just named is bound to be named again."""
+    skip = {_stem(w) for n in names for w in re.findall(r"[A-Za-z']+", n)}
+    about = {_stem(w) for w in re.findall(r"[A-Za-z']+", topic)}
+    before = [" " + " ".join(w.lower() for w in run) + " " for line in earlier for run in _runs(line)]
+    weak = lambda w: w in _SMALL or w in _COMMON or _stem(w) in skip or w in ("she", "he", "they", "you", "i", "it")
+    found: list[tuple[int, int, int, list[str]]] = []
+    for r, run in enumerate(_runs(reply)):
+        low = [w.lower() for w in run]
+        for n in range(min(6, len(low)), 2, -1):
+            for i in range(len(low) - n + 1):
+                if any(r == fr and i < fi + fn and fi < i + n for fr, fi, fn, _ in found):
+                    continue            # inside a longer one already taken
+                gram = low[i:i + n]
+                if not any(f" {' '.join(gram)} " in b for b in before):
+                    continue
+                a, z = 0, n             # "she tugs at her shirt and": the tugging is what repeats
+                while z - a > 3 and weak(gram[a]):
+                    a += 1
+                while z - a > 3 and gram[z - 1] in _SMALL:
+                    z -= 1
+                solid = [w for w in gram[a:z] if len(w) >= 4 and not weak(w)]
+                if solid and not any(_stem(w) in about for w in solid) and gram[a] not in _SMALL and gram[z - 1] not in _SMALL:
+                    found.append((r, i, n, run[i + a:i + z]))
+    found.sort(key=lambda f: (-len(f[3]), f[0], f[1]))
+    out: list[str] = []
+    for _, _, _, words in found:
+        phrase = " ".join(words)
+        if phrase.lower() not in (o.lower() for o in out):
+            out.append(phrase)
+    return out[:most]
 
 
 def _acts(text: str) -> str:

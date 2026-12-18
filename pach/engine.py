@@ -1082,18 +1082,24 @@ class TickEngine:
                                for m in window[:-1])
         folded = system + (f"\n## The conversation so far\n{transcript}" if transcript else "") + \
             "\n## Your task\n" + CHAT_NO_ECHO.format(name=char["name"], user=cfg.user_name)
+        # Phrases she has just repeated from one reply to the next are resting: for a few replies
+        # the model server is asked not to write them at all. A server that cannot do that writes
+        # them anyway, and they are then cut as her listed habits are.
+        resting = [r["phrase"] for r in self.store.resting(cid)][-habits.RESTING:]
+        leave_out = {"banned": resting} if resting else {}
         text, tokens, attempts = "", noticing, []
         for attempt in range(3):
             if attempt == 0:
-                reply = self.main.chat(system, window, cfg.chat_max_tokens)
+                reply = self.main.chat(system, window, cfg.chat_max_tokens, **leave_out)
             else:
-                reply = self.main.chat(folded, window[-1:], cfg.chat_max_tokens, temperature=0.9 + 0.2 * attempt)
+                reply = self.main.chat(folded, window[-1:], cfg.chat_max_tokens, temperature=0.9 + 0.2 * attempt,
+                                       **leave_out)
             self.store.charge(cid, "chat", reply.tokens, "chat", tick_id)
             tokens += reply.tokens
             attempts.append(reply.text)
             raw = without_repeat(clean(reply.text))
-            if worn:
-                cut = habits.strip(raw, worn)
+            if worn or resting:
+                cut = habits.strip(raw, worn, resting)
                 if len(cut) < 20 <= len(raw) and attempt < 2:      # little else in it: written again
                     text = cut or raw
                     continue
@@ -1107,6 +1113,12 @@ class TickEngine:
                 break
             text = raw
 
+        if not regen:
+            self.store.a_reply_rested(cid)
+        again = habits.repeated(text, own_turns[-4:], (char["name"], cfg.user_name),
+                                " ".join(m["content"] for m in window[-3:] if m["role"] == "user"))
+        if again:
+            self.store.rest_phrases(cid, again, habits.REST)
         self._mark_raised(char, text, topics)
         if regen:
             said_in = chats[-1]["id"]
@@ -1123,7 +1135,8 @@ class TickEngine:
                                    self.clock.now() + timedelta(minutes=cfg.after_chat_minutes))
         self.store.end_tick(tick_id, "replied", tokens,
                             noticed + [{"purpose": "chat", "system": system, "messages": window,
-                                        "responses": attempts, "tokens": tokens - noticing}])
+                                        "responses": attempts, "tokens": tokens - noticing,
+                                        **({"banned": resting} if resting else {})}])
         return TickResult(tick_id, "replied", tokens, reply=text)
 
     def reword(self, cid: int, old: str, new: str, message_id: int | None = None) -> None:

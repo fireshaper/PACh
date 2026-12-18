@@ -28,8 +28,9 @@ class ModelBackend(Protocol):
         ...
 
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
-             temperature: float | None = None) -> ModelReply:
-        """A free-text, in-character reply to a conversation."""
+             temperature: float | None = None, banned: list[str] | None = None) -> ModelReply:
+        """A free-text, in-character reply to a conversation. `banned` is phrases the server is
+        asked not to write, where it can do that."""
         ...
 
 
@@ -111,6 +112,7 @@ class OpenAICompatBackend:
     # Seconds to wait for a reply before giving up. A model server shared with other people answers one
     # request at a time, so the wait includes theirs. Work done in a character's own time waits twice as long.
     WAIT = 300.0
+    BANNED_MOST = 700                # KoboldCpp takes 768 banned phrases and drops the rest
     _deaf: dict[str, float] = {}     # servers that do not say how busy they are, and when that was found out
 
     def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float | None = None,
@@ -129,9 +131,22 @@ class OpenAICompatBackend:
                           self.MAX_TOKENS.get(purpose, 800), self.SCHEMAS.get(purpose) if self.json_mode else None)
 
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
-             temperature: float | None = None) -> ModelReply:
-        return self._post([{"role": "system", "content": system}, *messages], max_tokens, None, temperature,
-                          self.chat_params)
+             temperature: float | None = None, banned: list[str] | None = None) -> ModelReply:
+        turns = [{"role": "system", "content": system}, *messages]
+        if not banned:
+            return self._post(turns, max_tokens, None, temperature, self.chat_params)
+        # KoboldCpp reads `banned_tokens` as phrases it must not write: it backs up and tries other
+        # words when one starts to appear. Any already set on the Settings page are kept.
+        set_already = self.chat_params.get("banned_tokens")
+        extra = {**self.chat_params,
+                 "banned_tokens": [*(set_already if isinstance(set_already, list) else []), *banned][:self.BANNED_MOST]}
+        try:
+            return self._post(turns, max_tokens, None, temperature, extra)
+        except ModelError as e:
+            if "HTTP Error 4" not in str(e):
+                raise
+            # A server that will not take a field it does not know: asked again without it.
+            return self._post(turns, max_tokens, None, temperature, self.chat_params)
 
     def busy(self) -> bool:
         """Whether the model server is at work on something or has a queue, as KoboldCpp reports it.
@@ -182,6 +197,7 @@ class ScriptedModel:
     replies: dict[str, list[str]] = field(default_factory=dict)
     calls: list[tuple[str, str, str]] = field(default_factory=list)
     tokens_per_call: int | None = None
+    banned: list[list[str]] = field(default_factory=list)      # what each chat reply was asked to leave out
 
     DEFAULTS = {
         "triage": '{"act": true}',
@@ -207,8 +223,9 @@ class ScriptedModel:
         return ModelReply(text, tokens)
 
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
-             temperature: float | None = None) -> ModelReply:
+             temperature: float | None = None, banned: list[str] | None = None) -> ModelReply:
         self.calls.append(("chat", system, json.dumps(messages)))
+        self.banned.append(list(banned or []))
         queue = self.replies.get("chat") or []
         text = queue.pop(0) if queue else "Mm."
         tokens = self.tokens_per_call if self.tokens_per_call is not None else estimate_tokens(system, text)
@@ -228,7 +245,7 @@ class DemoModel:
         return ModelReply(text, estimate_tokens(system, user, text))
 
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
-             temperature: float | None = None) -> ModelReply:
+             temperature: float | None = None, banned: list[str] | None = None) -> ModelReply:
         text = "I was just writing. (This is the built-in demo model; pass --base-url to use a real one.)"
         if "all together" in system[:200]:      # a group conversation: something new each time, so it is not an echo
             self.n += 1

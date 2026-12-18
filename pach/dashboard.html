@@ -1395,6 +1395,7 @@ let loreNote = null;     // { id, text, bad }: what the last press of the refres
 let editing = null;      // { id, key, text, note }: the part of a card being rewritten. Nothing redraws under it.
 const FIELDS = [['description', 'Description'], ['personality', 'Personality'], ['scenario', 'Scenario'],
   ['mes_example', 'How they talk (example lines)'], ['world', 'World'], ['calendar', 'Calendar'], ['looks', 'How they look in pictures'], ['picture_tags', 'Picture tags'], ['voice', 'Voice'], ['habits', 'Habits to drop']];
+const REST_REPLIES = 5;      // how many replies a repeated phrase rests for (habits.REST)
 const FROM_CARD = ['description', 'personality', 'scenario', 'mes_example', 'world'];     // the rest are PACh's own, on the Settings tab
 
 /** Put a phrase on the list of habits to drop, or take one off. */
@@ -1405,6 +1406,15 @@ async function setHabits(c, list) {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ habits: list.join('\n') }) });
     if (!response.ok) { const said = (await response.json()).error.message; habitNote = { id: c.id, text: said[0].toUpperCase() + said.slice(1) + '.' }; }
   } catch { habitNote = { id: c.id, text: 'PACh did not answer. Nothing was changed.' }; }
+  await refresh();
+  drawBody();
+}
+/** Let a resting phrase back before its replies are up. */
+async function liftResting(c, id) {
+  try {
+    await fetch(`api/characters/${c.id}/resting`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
+  } catch { /* the page shows what is still resting */ }
   await refresh();
   drawBody();
 }
@@ -1671,7 +1681,7 @@ function field(c, key, title) {
         : `The voice ${c.name}'s voice notes are spoken in${text ? ` (${text})` : ''}. Choose picks one or blends several, and lets you hear it first.`)];
   }
   if (key === 'habits') {
-    const list = text ? text.split('\n') : [], ideas = c.habit_ideas || [];
+    const list = text ? text.split('\n') : [], ideas = c.habit_ideas || [], resting = c.resting || [];
     return [el('h2', {}, title, el('button', { class: 'mark', title: 'Type the list yourself, a phrase to a line',
         onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
       list.length ? el('div', { class: 'habits' }, list.map((h) => el('span', { class: 'habit' }, h,
@@ -1682,7 +1692,12 @@ function field(c, key, title) {
       el('p', { class: 'hint' }, `Things ${c.name} has fallen into doing or saying in message after message, such as "tugs at her shirt". Each is cut from ${c.name}'s earlier lines as ${c.name} is shown them, which is what stops the copying, and from any new reply. The Chat tab still shows what was written. Matching is loose: "tugs at her shirt" also finds "tugging on the hem of her shirt".`),
       ideas.length ? el('div', { class: 'habits ideas' }, el('span', { class: 'hint' }, 'Keeps coming back lately:'),
         ideas.map((i) => el('span', { class: 'habit idea' }, `${i.phrase} `, el('small', {}, `${i.count} of the last ${i.of}`),
-          el('button', { class: 'mark', title: `Stop ${c.name} doing this`, onclick: () => setHabits(c, [...list, i.phrase]) }, 'Drop it')))) : null];
+          el('button', { class: 'mark', title: `Stop ${c.name} doing this`, onclick: () => setHabits(c, [...list, i.phrase]) }, 'Drop it')))) : null,
+      resting.length ? el('div', { class: 'habits ideas' }, el('span', { class: 'hint' }, 'Resting, just repeated:'),
+        resting.map((r) => el('span', { class: 'habit idea' }, `${r.phrase} `, el('small', {}, r.left === 1 ? '1 more reply' : `${r.left} more replies`),
+          el('button', { class: 'mark', title: `Stop ${c.name} doing this for good`, onclick: () => setHabits(c, [...list, r.phrase]) }, 'Drop it'),
+          el('button', { class: 'mark', title: `Let "${r.phrase}" back now`, 'aria-label': `Let "${r.phrase}" back now`, onclick: () => liftResting(c, r.id) }, '\u00d7')))) : null,
+      resting.length ? el('p', { class: 'hint' }, `A phrase ${c.name} uses in one reply and again in the next is kept out of the following ${REST_REPLIES} replies, then let back. Nothing to do here unless you want one gone for good.`) : null];
   }
   if (key === 'picture_tags') {
     return [el('h2', {}, title, el('button', { class: 'mark',

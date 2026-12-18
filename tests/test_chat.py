@@ -2269,6 +2269,53 @@ class TalkTests(Base):
         self.assertEqual(habits.suggest(lines, ["tugging on her shirt"]), [])        # already on the list
         self.assertEqual(habits.suggest(lines[:2]), [])                              # too few to call a habit
 
+    def test_a_phrase_she_repeats_rests_for_five_replies(self):
+        from pach import habits
+        from pach.models import ModelError, ModelReply, OpenAICompatBackend
+        earlier = ['*She tugs at her shirt and looks at Rory.* "The hive is settled."']
+        self.assertEqual(habits.repeated('*She tugs at her shirt, then looks at Rory.* "About the brass compass on the shelf."',
+                                         earlier + ['"The brass compass on the shelf is fine."'], ("Ada", "Rory"),
+                                         "How is the brass compass?"),
+                         ["tugs at her shirt", "looks at Rory"])           # not what the talk is about
+        self.assertEqual(habits.repeated('"I think it is fine." *She nods.*', earlier), [])
+        resting = lambda: [(r["phrase"], r["left"]) for r in self.store.resting(self.cid)]
+        self.script('*She tugs at her shirt.* "Quiet today, the hive is settled."', purpose="chat")
+        self.talk.send(self.cid, "How are the bees?")
+        self.assertEqual(resting(), [])
+        self.script('*She tugs at her shirt.* "The swarm went over the wall at noon."', purpose="chat")
+        self.talk.send(self.cid, "And the swarm?")
+        self.assertEqual(self.model.banned[-1], [])
+        self.assertEqual(resting(), [("tugs at her shirt", 5)])
+        # The model server is asked to leave it out. This one writes it anyway, so it is cut.
+        self.script('*She tugs at her shirt.* "Rain is coming in from the west by evening."', purpose="chat")
+        view = self.talk.send(self.cid, "What about the weather?")
+        self.assertEqual(self.model.banned[-1], ["tugs at her shirt"])
+        self.assertEqual(self.shown(view)[-1], ("self", '"Rain is coming in from the west by evening."'))
+        self.assertEqual(resting(), [("tugs at her shirt", 4)])
+        for n, line in enumerate(("The kettle has gone cold on me.", "Old Marsh brought the post up late.",
+                                  "I mended two frames before breakfast.", "There is honey to jar tomorrow.")):
+            self.script(line, purpose="chat")
+            self.talk.send(self.cid, f"Tell me one more thing, number {n}.")
+        self.assertEqual(self.model.banned[-1], ["tugs at her shirt"])     # the fifth reply it is kept out of
+        self.assertEqual(resting(), [])
+        self.script("Nothing else comes to mind just now.", purpose="chat")
+        self.talk.send(self.cid, "Anything else at all?")
+        self.assertEqual(self.model.banned[-1], [])                        # and then it is let back
+        # What goes to the model server: KoboldCpp's field, added to any set by hand; without it if refused.
+        backend = OpenAICompatBackend("http://model.invalid/v1", "local", chat_params={"banned_tokens": ["ministrations"]})
+        sent = []
+
+        def post(messages, max_tokens, schema, temperature=None, extra=None):
+            sent.append(extra)
+            if "tugs" in str((extra or {}).get("banned_tokens")) and len(sent) > 1:
+                raise ModelError("HTTPError: HTTP Error 400: Bad Request")
+            return ModelReply("Fine.", 1)
+        backend._post = post
+        backend.chat("You are Ada.", [{"role": "user", "content": "Hi"}], banned=["tugs at her shirt"])
+        self.assertEqual(sent[-1]["banned_tokens"], ["ministrations", "tugs at her shirt"])
+        self.assertEqual(backend.chat("You are Ada.", [{"role": "user", "content": "Hi"}], banned=["tugs"]).text, "Fine.")
+        self.assertEqual(sent[-1], {"banned_tokens": ["ministrations"]})
+
     def test_what_she_is_given_is_kept_and_comes_back(self):
         from pach import things
         self.assertEqual(things.read("got: a brass compass, a present from Rory"),
@@ -2363,19 +2410,19 @@ class TalkTests(Base):
         asked = []
         for n in range(1, 6):
             self.clock.advance(timedelta(minutes=5))
-            self.script(f"Answer number {n}, said at some length.", purpose="chat")
+            self.script(f"Answer number {n} it is, then.", purpose="chat")
             asked += [{"role": "user", "content": f"Question number {n}, asked at some length?"}]
             self.engine.chat(eve, asked)
-            asked += [{"role": "assistant", "content": f"Answer number {n}, said at some length."}]
+            asked += [{"role": "assistant", "content": f"Answer number {n} it is, then."}]
         self.clock.advance(timedelta(hours=1))
         self.store.add_message(eve, "out", "initiated", "Are you coming by this week?")
         self.clock.advance(timedelta(days=3))
         self.store.add_message(eve, "out", "initiated", "The kiln is lit, if you want to see it.")
         view = self.talk.view(eve)
         self.assertEqual(self.shown(view), [
-            ("user", "Question number 3, asked at some length?"), ("self", "Answer number 3, said at some length."),
-            ("user", "Question number 4, asked at some length?"), ("self", "Answer number 4, said at some length."),
-            ("user", "Question number 5, asked at some length?"), ("self", "Answer number 5, said at some length."),
+            ("user", "Question number 3, asked at some length?"), ("self", "Answer number 3 it is, then."),
+            ("user", "Question number 4, asked at some length?"), ("self", "Answer number 4 it is, then."),
+            ("user", "Question number 5, asked at some length?"), ("self", "Answer number 5 it is, then."),
             ("self", "The kiln is lit, if you want to see it.")])
         self.assertLess(view["lines"][0]["ts"], view["lines"][-1]["ts"])        # each keeps the time it was said
         self.assertEqual(len(self.talk.view(eve)["lines"]), 7)                   # brought over once

@@ -1135,6 +1135,22 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             print(f"[{time.strftime('%H:%M')}] dashboard  {char['name']}'s lorebook, {what}", flush=True)
             self._json(200, {"changed": changed, "entries": len(lore)})
 
+        def _lift_resting(self, cid: str) -> None:
+            """The dashboard's "let it back" on a phrase a character is resting. JSON only: {"id"}."""
+            raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1000))
+            if not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                at = json.loads(raw).get("id")
+            except (ValueError, AttributeError):
+                return self._error(400, "body must be JSON")
+            if not isinstance(at, int) or isinstance(at, bool):
+                return self._error(400, 'give the "id" of the phrase')
+            store.lift_resting(int(cid), at)
+            self._json(200, {"resting": len(store.resting(int(cid)))})
+
         def _edit_things(self, cid: str) -> None:
             """The dashboard's Add, Save and Remove on one of a character's belongings. JSON only.
             {"name", "note", "source"} adds one; with "id" it changes that one; {"id", "remove": true}
@@ -1553,6 +1569,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._reimport(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "lore":
                 return self._edit_lore(parts[3])
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "resting":
+                return self._lift_resting(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "belongings":
                 return self._edit_things(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "card":

@@ -133,6 +133,13 @@ CREATE TABLE IF NOT EXISTS belongings (
     gone_how TEXT,
     raised_at TEXT                      -- when a present was put on her list of things to bring up
 );
+CREATE TABLE IF NOT EXISTS resting (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id),
+    phrase TEXT NOT NULL,               -- words she repeated from one reply to the next
+    left INTEGER NOT NULL,              -- replies it is still kept out of
+    since TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS arcs (
     id INTEGER PRIMARY KEY,
     character_id INTEGER NOT NULL REFERENCES characters(id),
@@ -1155,6 +1162,29 @@ class RecordStore:
     def raise_belonging(self, item: int) -> None:
         self._exec("UPDATE belongings SET raised_at=? WHERE id=?", (self._now(), item))
 
+    # -- phrases resting: repeated lately, and kept out of her next few replies --
+    def resting(self, cid: int) -> list[dict]:
+        return self._all("SELECT * FROM resting WHERE character_id=? AND left>0 ORDER BY id", (cid,))
+
+    def rest_phrases(self, cid: int, phrases: list[str], replies: int) -> None:
+        """Put phrases to rest for so many replies. One already resting starts its count again."""
+        for phrase in phrases:
+            had = self._one("SELECT id FROM resting WHERE character_id=? AND lower(phrase)=lower(?)", (cid, phrase))
+            if had:
+                self._exec("UPDATE resting SET left=? WHERE id=?", (replies, had["id"]))
+            else:
+                self._exec("INSERT INTO resting(character_id, phrase, left, since) VALUES (?,?,?,?)",
+                           (cid, phrase, replies, self._now()))
+
+    def a_reply_rested(self, cid: int) -> None:
+        """One more reply has gone by: every resting phrase is one nearer to being let back."""
+        self._exec("UPDATE resting SET left=left-1 WHERE character_id=?", (cid,))
+        self._exec("DELETE FROM resting WHERE character_id=? AND left<=0", (cid,))
+
+    def lift_resting(self, cid: int, item: int | None = None, phrase: str | None = None) -> None:
+        self._exec("DELETE FROM resting WHERE character_id=? AND (id=? OR lower(phrase)=lower(?))",
+                   (cid, item, phrase or ""))
+
     # -- story arcs: the unfinished things in her life, and how far along each is --
     def add_arc(self, cid: int, title: str, stands: str, length: int, next_at: datetime,
                 status: str = "open") -> int:
@@ -1242,6 +1272,7 @@ class RecordStore:
                             for c in self.open_commitments(cid)],
             "memories": [pick(m, ("id", "text", "pinned", "source", "created_at")) for m in self.memories(cid)],
             "told": [pick(t, ("id", "text", "ts")) for t in self.told(cid, 40)],
+            "resting": [pick(r, ("id", "phrase", "left")) for r in self.resting(cid)],
             "belongings": [pick(b, ("id", "name", "note", "source", "got_at")) for b in self.belongings(cid)],
             "gone": [pick(b, ("id", "name", "source", "gone_at", "gone_how")) for b in self.belongings(cid, gone=True)][-10:],
             "arcs": [pick(a, ("id", "title", "stands", "beats", "status", "next_at", "created_at", "closed_at"))
