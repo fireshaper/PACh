@@ -757,19 +757,33 @@ class TickEngine:
         tick_id = self.store.start_tick(cid, "group")
         self._sleeping.discard(cid)
         heard = [l["text"] for l in window[-8:]]
+        # Phrases she has just repeated, here or talking to the user alone, are kept out as they are there.
+        resting = [r["phrase"] for r in self.store.resting(cid)][-habits.RESTING:]
         text, tokens, attempts = "", 0, []
         for attempt in range(3):
             reply = self.main.chat(system, turns, min(cfg.chat_max_tokens, 400),
-                                   **({"temperature": 0.9 + 0.2 * attempt} if attempt else {}))
+                                   **({"temperature": 0.9 + 0.2 * attempt} if attempt else {}),
+                                   **({"banned": resting} if resting else {}))
             self.store.charge(cid, "chat", reply.tokens, "group", tick_id)
             tokens += reply.tokens
             attempts.append(reply.text)
             text = clean(reply.text)
+            if resting:
+                cut = habits.strip(text, [], resting)
+                if len(cut) < 20 <= len(text) and attempt < 2:      # little else in it: written again
+                    text = ""
+                    continue
+                text = cut or text
             if len(text) >= 2 and not any(text.lower() == h.lower() or (len(h) >= 25 and _contained(text, h, 0.7))
                                           for h in heard):
                 break
             text = ""
-        audit = [{"purpose": "group", "system": system, "messages": turns, "responses": attempts, "tokens": tokens}]
+        audit = [{"purpose": "group", "system": system, "messages": turns, "responses": attempts, "tokens": tokens,
+                  **({"banned": resting} if resting else {})}]
+        if text:
+            habits.rest(self.store, cid, text, [l["text"] for l in lines if l["who"] == "self" and l["speaker_id"] == cid],
+                        (name, user, *(o["name"] for o in others)),
+                        " ".join(l["text"] for l in lines[-4:] if not (l["who"] == "self" and l["speaker_id"] == cid)))
         if not text:
             self.store.end_tick(tick_id, "error", tokens, audit + [{"error": "nothing new was said"}])
             return TickResult(tick_id, "error", tokens, error="the model only repeated what had been said")
@@ -1113,12 +1127,8 @@ class TickEngine:
                 break
             text = raw
 
-        if not regen:
-            self.store.a_reply_rested(cid)
-        again = habits.repeated(text, own_turns[-4:], (char["name"], cfg.user_name),
-                                " ".join(m["content"] for m in window[-3:] if m["role"] == "user"))
-        if again:
-            self.store.rest_phrases(cid, again, habits.REST)
+        habits.rest(self.store, cid, text, own_turns, (char["name"], cfg.user_name),
+                    " ".join(m["content"] for m in window[-3:] if m["role"] == "user"), counts=not regen)
         self._mark_raised(char, text, topics)
         if regen:
             said_in = chats[-1]["id"]

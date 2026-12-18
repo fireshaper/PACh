@@ -2301,6 +2301,16 @@ class TalkTests(Base):
         self.script("Nothing else comes to mind just now.", purpose="chat")
         self.talk.send(self.cid, "Anything else at all?")
         self.assertEqual(self.model.banned[-1], [])                        # and then it is let back
+        # A message she starts is held to the same list, and counts as a reply gone by.
+        self.store.rest_phrases(self.cid, ["mended two frames"], 5)
+        self.script(act("message_user", text="I mended two frames."),
+                    act("message_user", text="I mended two frames this morning, and the smoker is cleaned out ready."))
+        self.clock.advance(timedelta(hours=5))
+        self.engine.tick(self.cid, "timer")
+        self.assertIn("said this too often lately: \"mended two frames\"", self.model.calls[-1][2])
+        self.assertEqual(self.store.outbox(self.cid)[-1]["text"], "The smoker is cleaned out ready.")
+        self.assertEqual(resting(), [("mended two frames", 4)])
+        self.store.lift_resting(self.cid, phrase="mended two frames")
         # What goes to the model server: KoboldCpp's field, added to any set by hand; without it if refused.
         backend = OpenAICompatBackend("http://model.invalid/v1", "local", chat_params={"banned_tokens": ["ministrations"]})
         sent = []
@@ -3296,6 +3306,19 @@ class GroupTests(Base):
         self.assertEqual([n for n, _ in self.lines(view)[-2:]], ["Ada", "Bo"])
         with self.assertRaises(ValueError):
             self.groups.send(gid, "!remember the tide")
+
+    def test_a_phrase_repeated_in_a_group_rests_there_too(self):
+        gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]
+        resting = lambda: [(r["phrase"], r["left"]) for r in self.store.resting(self.ada)]
+        self.script('*Ada taps the table twice.* "The lamp is trimmed."', '*Ada taps the table twice.* "Oil came on the boat."',
+                    '*Ada taps the table twice.* "The glass wants cleaning before dark."', purpose="chat")
+        self.groups.send(gid, "Ada, how is the light?")
+        self.groups.send(gid, "Ada, and the stores?")
+        self.assertEqual(resting(), [("taps the table twice", 5)])
+        view = self.groups.send(gid, "Ada, anything to do tonight?")
+        self.assertEqual(self.model.banned[-1], ["taps the table twice"])
+        self.assertEqual(self.lines(view)[-1], ("Ada", '"The glass wants cleaning before dark."'))
+        self.assertEqual(resting(), [("taps the table twice", 4)])
 
     def test_each_speaks_from_their_own_card_and_hears_the_others_by_name(self):
         gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]

@@ -96,7 +96,8 @@ def _narration(text: str, found) -> str:
         left = [c for c in clauses if c.strip() and not found(c)]
         # What is left has to stand up by itself: "she says" does, "and then" does not.
         if left and len(left) < len(clauses) and len(" ".join(left).split()) >= 2:
-            first = left[0][0].upper() + left[0][1:]
+            first = re.sub(r"^(?:and|but|then)\s+(?=\S)", "", left[0], flags=re.I)     # what it joined on to is gone
+            first = first[0].upper() + first[1:]
             joined = first + "".join((" " if re.match(r"(?:and|but|then)\b", c) else ", ") + c for c in left[1:])
             out.append(joined + (end.group(0) if end else ""))
     return " ".join(out)
@@ -188,6 +189,17 @@ def repeated(reply: str, earlier: list[str], names: tuple[str, ...] = (), topic:
         if phrase.lower() not in (o.lower() for o in out):
             out.append(phrase)
     return out[:most]
+
+
+def rest(store, cid: int, text: str, earlier: list[str], names: tuple[str, ...] = (), topic: str = "",
+         counts: bool = True) -> None:
+    """She has just said `text`. Phrases already resting are one reply nearer to being let back,
+    and any phrase in it that one of her last few lines also had goes to rest."""
+    if counts:
+        store.a_reply_rested(cid)
+    again = repeated(text, [e for e in earlier if e][-4:], names, topic)
+    if again:
+        store.rest_phrases(cid, again, REST)
 
 
 def _acts(text: str) -> str:

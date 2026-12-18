@@ -9,7 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Callable
 
-from . import calendar, memory
+from . import calendar, habits, memory
 from .clock import Clock, iso, parse
 from .store import CharacterConfig, RecordStore
 
@@ -339,6 +339,16 @@ def message_user(ctx: ToolContext, args: dict) -> str:
     cap = ctx.config.daily_message_cap
     if cap is not None and ctx.store.initiated_messages_today(ctx.character_id) >= cap:
         raise ToolError("daily message cap reached")
+    # Phrases she has just repeated from one reply to the next are resting, and are cut from this
+    # as they are from a reply. With little else in it she is told, and can write it again.
+    resting = [r["phrase"] for r in ctx.store.resting(ctx.character_id)]
+    if resting:
+        cut = habits.strip(text, [], resting)
+        if cut != text and len(cut) < 20:
+            raise ToolError("you have said this too often lately: \"" + "\", \"".join(
+                p for p in resting if habits.strip(text, [], [p]) != text) + "\". Nothing sent. Write it again "
+                "in other words, or sleep")
+        text = cut
     sent = ctx.store.outbox(ctx.character_id)
     if any(_contained(text, m["text"]) for m in sent[-5:]):
         raise ToolError("you already told the user almost exactly this; nothing sent")
@@ -351,6 +361,8 @@ def message_user(ctx: ToolContext, args: dict) -> str:
                             f"words: \"{m['text'][:120]}\". Nothing sent. Say something that has happened "
                             "since, or sleep")
     ctx.store.add_message(ctx.character_id, "out", "initiated", text)
+    habits.rest(ctx.store, ctx.character_id, text, [m["text"] for m in sent if m["kind"] != "removed"],
+                (ctx.name, user))
     # Push notification (ntfy etc.) hooks in here.
     return "sent"
 
