@@ -1698,6 +1698,13 @@ class ForgetButtonTests(Base):
             self.assertEqual(press(f"{cid}/notes/{note}"), 200)
             self.assertEqual(press(f"{cid}/notes/{said}"), 404)           # a line of conversation is not a note
             self.assertEqual(press(f"999/notes/{note}"), 404)
+            # Something she said of her own life, taken back by the user; the message itself stays.
+            told = self.store.add_told(cid, said, "I have never kept a dog out here.")
+            self.assertEqual(press(f"{other}/told/{told}"), 404)          # another character's
+            self.assertEqual(press(f"{cid}/told/{told}"), 200)
+            self.assertEqual(press(f"{cid}/told/{told}"), 404)
+            self.assertEqual(self.store.told(cid), [])
+            self.assertTrue(any(e["id"] == said for e in self.store.events_of_types(cid, ("chat",), 5)))
             self.assertEqual(press(f"{cid}/notes/x"), 404)
         finally:
             server.shutdown()

@@ -473,6 +473,7 @@ async function setPaused(c, paused) {
   refresh();
 }
 
+let toldQuery = '';     // what is typed in the search over what a character has said of their own life
 async function forget(c, what, item, ask) {
   if (!confirm(ask)) return;
   try { await fetch(`api/characters/${c.id}/${what}/${item.id}/forget`, { method: 'POST' }); } catch { /* shown as unchanged */ }
@@ -1344,6 +1345,8 @@ function drawThings(c) {
 
 function drawMind(c) {
   const known = sentences(c.about_user.summary);
+  const toldFound = c.told.slice().reverse().filter((t) => t.text.toLowerCase().includes(toldQuery.trim().toLowerCase()));
+  const toldShown = toldFound.slice(0, 40);
   const going = c.arcs.filter((a) => a.status === 'open');
   const settled = c.arcs.filter((a) => a.status === 'resolved').slice(-5).reverse();
   const hour = (h) => `${String(h).padStart(2, '0')}:00`;
@@ -1382,9 +1385,17 @@ function drawMind(c) {
     el('h2', {}, `Knows about ${c.user}`),
     rows(known.map((s) => el('div', { class: 'row' }, s)), 'Nothing saved yet.'),
     el('h2', {}, `Has told ${c.user} about their own life`),
-    rows(c.told.slice().reverse().map((t) => el('div', { class: 'row' }, t.text,
-      el('small', {}, new Date(t.ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })))),
-      'Nothing kept yet.'),
+    c.told.length > 8 ? el('input', { class: 'find', id: 'findtold', type: 'search', value: toldQuery,
+      placeholder: `Find in what ${c.name} has said`, 'aria-label': `Find in what ${c.name} has said`,
+      oninput: (ev) => { toldQuery = ev.target.value; drawBody();
+        const box = document.getElementById('findtold'); box.focus(); box.setSelectionRange(toldQuery.length, toldQuery.length); } }) : null,
+    rows(toldShown.map((t) => el('div', { class: 'row' }, t.text,
+      el('small', {}, new Date(t.ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })),
+      el('button', { class: 'mark', title: `${c.name} is no longer held to this`, 'aria-label': `Remove: ${t.text}`,
+        onclick: () => forget(c, 'told', t, `Stop holding ${c.name} to this?\n\n${t.text}\n\nThe message it was said in is not changed.`) }, '\u00d7'))),
+      toldQuery.trim() ? 'Nothing found.' : 'Nothing kept yet.'),
+    toldFound.length > toldShown.length ? el('p', { class: 'hint' }, `Showing the latest ${toldShown.length} of ${toldFound.length}. Search to find an older one.`) : null,
+    c.told.length ? el('p', { class: 'hint' }, `${c.name} is held to these: they are shown to ${c.name} as how things are whenever the subject comes up again. Remove one that is wrong. If the message it came from is still recent, edit or delete that too on the Chat tab.`) : null,
     el('h2', {}, `${c.name}'s own notes${c.identity.version > 1 ? ` (version ${c.identity.version}, ${ago(c.identity.created_at)})` : ''}`),
     c.identity.notes ? el('div', { class: 'prose' }, c.identity.notes) : el('p', { class: 'none' }, 'None written yet.'),
     c.identity.goals.length ? el('h2', {}, 'Goals') : null,

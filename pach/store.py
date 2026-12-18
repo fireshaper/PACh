@@ -1277,7 +1277,7 @@ class RecordStore:
             "commitments": [pick(c, ("id", "text", "to_party", "due_at", "created_at"))
                             for c in self.open_commitments(cid)],
             "memories": [pick(m, ("id", "text", "pinned", "source", "created_at")) for m in self.memories(cid)],
-            "told": [pick(t, ("id", "text", "ts")) for t in self.told(cid, 40)],
+            "told": [pick(t, ("id", "text", "ts")) for t in self.told(cid)],
             "resting": [pick(r, ("id", "phrase", "left")) for r in self.resting(cid)],
             "belongings": [pick(b, ("id", "name", "note", "source", "got_at")) for b in self.belongings(cid)],
             "gone": [pick(b, ("id", "name", "source", "gone_at", "gone_how")) for b in self.belongings(cid, gone=True)][-10:],
