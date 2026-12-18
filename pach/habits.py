@@ -251,3 +251,37 @@ def suggest(lines: list[str], phrases: list[str] = (), names: tuple[str, ...] = 
         if len(out) >= most:
             break
     return out
+
+
+def _labels(names) -> str:
+    """The ways a name is written as a speaker's label: in full, or by its first word."""
+    out = []
+    for n in names:
+        n = (n or "").strip()
+        for form in (n, n.split()[0] if n.split() else ""):
+            if form and form.lower() not in (o.lower() for o in out):
+                out.append(form)
+    return "|".join(re.escape(o) for o in sorted(out, key=len, reverse=True))
+
+
+def own_words(raw: str, name: str, others=(), keep: bool = False) -> str:
+    """A reply as only what she said. A model shown a transcript writes like one: it labels its own
+    line ("Ada:", "I:", "**Ada:**"), and sometimes goes on to write the next speaker's line under
+    their name. Her own label is taken off wherever a line starts with one. Everything from a line
+    that starts with someone else's label is dropped, since those words are not hers to write.
+
+    `keep`: when the whole reply sits under someone else's label, keep the words and drop only the
+    label, for when there is no asking again."""
+    wrap, mark = r"[ \t]*[*_\"“”']{0,3}", r"[*_\"”']{0,3}[ \t]*:[*_]{0,3}[ \t]*"
+    mine = re.compile(rf"(?im)^{wrap}(?:{_labels([name])}|I|Me|Myself|\{{\{{char\}}\}}|Assistant|AI){mark}")
+    theirs = re.compile(rf"(?im)^{wrap}(?:{_labels([*others, 'User', 'Human', '{{user}}'])}){mark}")
+    text = raw.strip()
+    for _ in range(3):                               # "Ada: I: ..." has been seen
+        text = mine.sub("", text).strip()
+    found = theirs.search(text)
+    if found:
+        before = text[:found.start()].strip()
+        if not before and keep:
+            return own_words(theirs.sub("", text, count=1), name, others)
+        text = before
+    return text

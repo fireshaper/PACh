@@ -775,16 +775,10 @@ class TickEngine:
             turns.append({"role": "user", "content": f"[Everyone waits for {name} to go on.]"})
 
         voices = [o["name"] for o in others] + [user]
-        another = re.compile(r"(?im)^\s*\**(?:" + "|".join(re.escape(v) for v in voices) + r")\**\s*:")
 
-        def clean(raw: str) -> str:
-            raw = raw.strip()
-            if raw.lower().startswith(name.lower() + ":"):
-                raw = raw[len(name) + 1:].strip()
-            cut = another.search(raw)       # the model going on to write someone else's line
-            if cut:
-                raw = raw[:cut.start()].strip()
-            return _drop_doubled(_one_moment(raw))
+        def clean(raw: str, last: bool = False) -> str:
+            # Her own label off; the model going on to write someone else's line is cut there.
+            return _drop_doubled(_one_moment(habits.own_words(raw, name, voices, keep=last)))
 
         tick_id = self.store.start_tick(cid, "group")
         self._sleeping.discard(cid)
@@ -799,7 +793,7 @@ class TickEngine:
             self.store.charge(cid, "chat", reply.tokens, "group", tick_id)
             tokens += reply.tokens
             attempts.append(reply.text)
-            text = clean(reply.text)
+            text = clean(reply.text, attempt == 2)
             if resting:
                 cut = habits.strip(text, [], resting)
                 if len(cut) < 20 <= len(text) and attempt < 2:      # little else in it: written again
@@ -1099,11 +1093,10 @@ class TickEngine:
             # The transcript has no timestamps; without this a check-in hours later reads as the next breath.
             window[-1] = {"role": "user", "content": f"[{_ago(gap)} later] {window[-1]['content']}"}
 
-        def clean(raw: str) -> str:
-            raw = raw.strip()
-            if raw.lower().startswith(char["name"].lower() + ":"):
-                raw = raw[len(char["name"]) + 1:]
-            return _drop_doubled(_one_moment(raw))
+        def clean(raw: str, last: bool = False) -> str:
+            # "Ada:" or "I:" in front of her words comes off, and anything the model went on to
+            # write for the user, under their name, is not hers and is dropped.
+            return _drop_doubled(_one_moment(habits.own_words(raw, char["name"], [cfg.user_name], keep=last)))
 
         earlier = opening + [m["content"] for m in window[-6:]]
         own_turns = opening + [m["content"] for m in before + window if m["role"] == "assistant"]
@@ -1143,7 +1136,7 @@ class TickEngine:
             self.store.charge(cid, "chat", reply.tokens, "chat", tick_id)
             tokens += reply.tokens
             attempts.append(reply.text)
-            raw = without_repeat(clean(reply.text))
+            raw = without_repeat(clean(reply.text, attempt == 2))
             if worn or resting:
                 cut = habits.strip(raw, worn, resting)
                 if len(cut) < 20 <= len(raw) and attempt < 2:      # little else in it: written again
@@ -2160,10 +2153,7 @@ class TickEngine:
             reply = self.main.chat(system, turns, 220)
             self.store.charge(who, "auto", reply.tokens, "meeting", ticks[who])
             tokens[who] += reply.tokens
-            text = reply.text.strip()
-            for name in (chars[who]["name"], chars[whom]["name"]):
-                if text.lower().startswith(name.lower() + ":"):
-                    text = text[len(name) + 1:].strip()
+            text = habits.own_words(reply.text, chars[who]["name"], [chars[whom]["name"]], keep=True)
             text = " ".join(re.split(r"(?<=[.!?*\"])\s+", _drop_doubled(_one_moment(text)))[:4])[:600]
             audit.append({"purpose": "meeting", "speaker": chars[who]["name"], "system": system, "response": reply.text,
                           "tokens": reply.tokens})

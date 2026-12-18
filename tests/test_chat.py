@@ -2269,6 +2269,27 @@ class TalkTests(Base):
         self.assertEqual(habits.suggest(lines, ["tugging on her shirt"]), [])        # already on the list
         self.assertEqual(habits.suggest(lines[:2]), [])                              # too few to call a habit
 
+    def test_a_reply_is_her_words_only_with_no_names_in_front(self):
+        from pach import habits
+        own = lambda raw, **k: habits.own_words(raw, "Ada Lovelace", ["Rory"], **k)
+        for raw in ("I: The kettle is on.", "Ada: The kettle is on.", "**Ada Lovelace:** The kettle is on.",
+                    "Ada: I: The kettle is on.", '"Ada": The kettle is on.'):
+            self.assertEqual(own(raw), "The kettle is on.", raw)
+        self.assertEqual(own("The kettle is on.\n\nRory: Lovely, thanks.\n\nAda: Sit down."), "The kettle is on.")
+        self.assertEqual(own("*She looks up.*\nAda: Sit down."), "*She looks up.*\nSit down.")
+        self.assertEqual(own("Rory: I walk in."), "")                  # all of it theirs: asked again
+        self.assertEqual(own("Rory: I walk in.", keep=True), "I walk in.")
+        self.assertEqual(own("I said to Rory: sit down. Ada: that was me."), "I said to Rory: sit down. Ada: that was me.")
+
+        self.script("I: The kettle is on, come in out of the rain.\n\nRory: Thanks, I will.\n\nAda: Good.", purpose="chat")
+        view = self.talk.send(self.cid, "Hello")
+        self.assertEqual(self.shown(view)[-1], ("self", "The kettle is on, come in out of the rain."))
+        # A reply written wholly as the user is not sent: she is asked again.
+        self.script("Rory: I take off my coat and sit by the fire.", purpose="chat")
+        self.script("Take your coat off and sit by the fire.", purpose="chat")
+        view = self.talk.send(self.cid, "It is pouring out there")
+        self.assertEqual(self.shown(view)[-1], ("self", "Take your coat off and sit by the fire."))
+
     def test_a_phrase_she_repeats_rests_for_five_replies(self):
         from pach import habits
         from pach.models import ModelError, ModelReply, OpenAICompatBackend

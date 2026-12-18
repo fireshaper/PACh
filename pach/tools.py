@@ -327,6 +327,7 @@ def message_user(ctx: ToolContext, args: dict) -> str:
     # message to them in their own conversation. Who it is written to is read from how it opens, and
     # from a "to" it was not asked for.
     user = ctx.config.user_name
+    text = habits.own_words(text, ctx.name, [user], keep=True) or text     # no "Ada:" in front of it
     named = str(args.get("to") or args.get("recipient") or "").strip().lower()
     for name in ctx.others or {}:
         if name.lower() == user.lower():
