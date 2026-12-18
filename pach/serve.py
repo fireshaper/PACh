@@ -222,11 +222,11 @@ def keep_settings(store: RecordStore, group: str, started: dict, check, typed: d
 # How characters behave, as the dashboard's Settings page shows it.
 BEHAVIOUR_BLANK = {"user_name": "the user", "sleep": True, "sleep_from": 0, "sleep_until": 7, "night_events": 0.02,
                    "arcs": True, "arc_from": 2.0, "arc_to": 4.0, "peer_messages": 3, "meetings": 1,
-                   "moods": True, "rhythm": True, "visits": True, "paper": True,
+                   "wake_minutes": 30, "moods": True, "rhythm": True, "visits": True, "paper": True,
                    "holidays": True, "south": False, "own_days": ""}
 _BEHAVIOUR_NUMBERS = {"sleep_from": (int, 0, 23), "sleep_until": (int, 0, 23), "night_events": (float, 0, 1),
                       "arc_from": (float, 0.5, 60), "arc_to": (float, 0.5, 60), "peer_messages": (int, 0, 50),
-                      "meetings": (int, 0, 5)}
+                      "meetings": (int, 0, 5), "wake_minutes": (int, 10, 240)}
 
 
 def behaviour_from_start(sleep: str = "0-7", night_events: float = 0.02, arc_days: str = "2-4", peer_messages: int = 3,
@@ -254,6 +254,8 @@ def behaviour_of(engine: TickEngine, user_name: str = "the user") -> dict:
                meetings=engine.meet_cap,
                rhythm=engine.rhythm, visits=engine.visits, user_name=user_name, paper=engine.paper,
                holidays=engine.holidays, south=engine.south)
+    if engine.beat_minutes is not None:
+        out["wake_minutes"] = engine.beat_minutes
     if engine.sleep_hours:
         out["sleep_from"], out["sleep_until"] = engine.sleep_hours
     if engine.arc_days:
@@ -267,7 +269,8 @@ def check_behaviour(given: dict) -> dict:
         raise ValueError("send the settings as a JSON object")
     names = {"sleep_from": "asleep from", "sleep_until": "awake at", "night_events": "the chance of being woken",
              "arc_from": "days between steps, at the soonest", "arc_to": "days between steps, at the latest",
-             "peer_messages": "messages to each other", "meetings": "meetings in person"}
+             "peer_messages": "messages to each other", "meetings": "meetings in person",
+             "wake_minutes": "minutes between looks"}
     out = {}
     for key, value in given.items():
         if key not in BEHAVIOUR_BLANK:
@@ -303,6 +306,7 @@ def apply_behaviour(store: RecordStore, engine: TickEngine, started: dict) -> di
     values, _ = behaviour_settings(store, started)
     engine.sleep_hours = (values["sleep_from"], values["sleep_until"]) if values["sleep"] else None
     engine.night_event_chance = values["night_events"]
+    engine.beat_minutes = values["wake_minutes"]
     engine.arc_days = (values["arc_from"], values["arc_to"]) if values["arcs"] else None
     engine.peer_cap = values["peer_messages"]
     engine.meet_cap = values["meetings"]

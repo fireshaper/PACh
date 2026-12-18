@@ -583,9 +583,10 @@ const SETTING_GROUPS = {
       ['extra', 'Other fields', 'sent with every picture request, as JSON, for anything not listed here: {"clip_skip": 2}', 'wide']] } };
 
 SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character lives by it from their next wake-up.',
-  numbers: ['sleep_from', 'sleep_until', 'night_events', 'arc_from', 'arc_to', 'peer_messages', 'meetings'],
-  needed: ['sleep_from', 'sleep_until', 'night_events', 'arc_from', 'arc_to', 'peer_messages', 'meetings'], lists: () => ({}), fields: [
+  numbers: ['wake_minutes', 'sleep_from', 'sleep_until', 'night_events', 'arc_from', 'arc_to', 'peer_messages', 'meetings'],
+  needed: ['wake_minutes', 'sleep_from', 'sleep_until', 'night_events', 'arc_from', 'arc_to', 'peer_messages', 'meetings'], lists: () => ({}), fields: [
     ['user_name', 'What new characters call you', 'The name offered when you add a character. Those already added keep the name they know you by.'],
+    ['wake_minutes', 'Looked in on about every', 'minutes, 10 to 240, while awake. The time between is never the same twice: with 30 it is anywhere from 20 to 40. Most looks cost nothing: the model is asked only when the part of the day has changed, something in their life is due to move, or it has been quiet a while. Not while you are talking to them. Asleep, it is once an hour.'],
     ['sleep', 'They sleep', 'Characters nobody is talking to are asleep between the two hours below, and do nothing until morning.', 'check'],
     ['sleep_from', 'Asleep from', 'the hour, 0 to 23, by the server\'s clock'],
     ['sleep_until', 'Awake at', 'the hour, 0 to 23'],

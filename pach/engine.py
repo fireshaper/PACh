@@ -544,6 +544,12 @@ class TickEngine:
         # Night. Between these local hours a character nobody is talking to sleeps: wake-ups pass without
         # the model being called. None means they never sleep.
         self.sleep_hours: tuple[int, int] | None = (0, 7)
+        # How often a character awake is looked in on, in minutes; None keeps to each one's own
+        # heartbeat_minutes, as regular as a clock, and asks the small model at every one. With a
+        # number here the time between is a third more or less than it, the look itself is a few
+        # rules in code, and the model is asked only when they find something for her to do.
+        self.beat_minutes: int | None = None
+        self.stir_minutes = 120            # left to chance alone, she does something within about this long
         self.night_event_chance = 0.02     # per hourly wake-up slept through: about one night in seven
         self.night_serious_chance = 0.2    # share of night events worth messaging the user about
         self.rng = random.Random()
@@ -592,6 +598,33 @@ class TickEngine:
             for kept in (self._night_event, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
                 kept.pop(cid, None)
 
+    def _beat(self, cfg: CharacterConfig) -> timedelta:
+        """How long until she is next looked in on. Never quite the same twice: wake-ups on the
+        stroke of the hour are the first thing that gives a character away as clockwork."""
+        if self.beat_minutes is None:
+            return timedelta(minutes=cfg.heartbeat_minutes)
+        return timedelta(minutes=self.beat_minutes * (2 + 2 * self.rng.random()) / 3)
+
+    def _stirs(self, cid: int, now: datetime) -> bool:
+        """Whether this look finds something for her to do, worked out here and not by a model:
+        a thread of her life is due to move, the part of her day has changed since she last did
+        anything, or it has simply been a while. The longer the quiet, the likelier."""
+        if self.arc_days and any(a["status"] in ("open", "seed") and parse(a["next_at"]) <= now
+                                 for a in self.store.arcs(cid)):
+            return True
+        last = self.store.last_own_tick(cid)
+        if not last:
+            return True
+        part = self.usual_part(cid)
+        if part:
+            local = _local(now)
+            began = local.replace(hour=part["from_hour"], minute=0, second=0, microsecond=0)
+            if began > local:
+                began -= timedelta(days=1)
+            if parse(last) < began:
+                return True
+        return self.rng.random() < (now - parse(last)).total_seconds() / (self.stir_minutes * 60)
+
     def tick(self, character_id: int, trigger: str, payload: dict | None = None) -> TickResult:
         """Run one wake-up. Work for one character never overlaps; callers queue on the lock."""
         with self._locks[character_id]:
@@ -606,8 +639,7 @@ class TickEngine:
                 except KeyError:
                     return TickResult(None, "idle")      # removed meanwhile
                 tick_id = self.store.close_open_tick(character_id, "error", {"error": said})
-                self.store.replace_heartbeat(
-                    character_id, self.clock.now() + timedelta(minutes=cfg.heartbeat_minutes))
+                self.store.replace_heartbeat(character_id, self.clock.now() + self._beat(cfg))
                 return TickResult(tick_id, "error", error=said)
 
     def chat(self, character_id: int, messages: str | list[dict], replace: bool | None = None) -> TickResult:
@@ -1776,6 +1808,13 @@ class TickEngine:
         here, quiet = self._lull(cid)
         if trigger == "heartbeat" and quiet is not None and quiet < VISIT_QUIET:
             return TickResult(None, "idle")          # they are in the middle of talking
+        if trigger == "heartbeat" and self.beat_minutes is not None:
+            # Talking to the user, wherever they are, she is with them: she does not go off and do
+            # something else in the middle of it.
+            spoke = self.store.last_event_of_type(cid, "chat")
+            if spoke and now - parse(spoke["ts"]) < VISIT_QUIET:
+                self.store.replace_heartbeat(cid, now + self._beat(cfg))
+                return TickResult(None, "idle")
         # Who else is in her world, and which of them said something she has not answered.
         others = {n["name"]: n["id"] for n in self.store.neighbours(cid)} if self.peer_cap else {}
         asked, owed = None, None
@@ -1821,6 +1860,14 @@ class TickEngine:
             if self.store.mood(cid):
                 self.store.set_mood(cid, "")     # slept on
 
+        # Most looks find nothing, and cost nothing: no model is asked and nothing goes on the record.
+        stirred = False
+        if trigger == "heartbeat" and self.beat_minutes is not None:
+            if not (risen or (here and quiet is not None) or self._stirs(cid, now)):
+                self.store.replace_heartbeat(cid, now + self._beat(cfg))
+                return TickResult(None, "idle")
+            stirred = True
+
         tick_id = self.store.start_tick(cid, trigger)
         audit: list = []
         tokens = 0
@@ -1847,7 +1894,7 @@ class TickEngine:
             self._ripen(char)
 
         # Triage: a cheap model decides whether a low-signal wake is worth the main model.
-        if trigger in TRIAGED_TRIGGERS and not arc and not lull:
+        if trigger in TRIAGED_TRIGGERS and not arc and not lull and not stirred:
             text, used = self._call(self.triage, "triage", TRIAGE_SYSTEM, self._summary(char, trigger, payload),
                                     cid, cfg.triage_weight, tick_id, audit)
             tokens += used
@@ -2410,7 +2457,7 @@ class TickEngine:
         cid, cfg = char["id"], char["config"]
         result.outcome, result.tokens = outcome, tokens
         self.store.end_tick(result.tick_id, outcome, tokens, audit)
-        self.store.replace_heartbeat(cid, self.clock.now() + timedelta(minutes=cfg.heartbeat_minutes))
+        self.store.replace_heartbeat(cid, self.clock.now() + self._beat(cfg))
         decided = outcome in ("acted", "idle")
         if self._chat_waiting[cid]:
             return result   # reflection can wait; the chat schedules its own once it goes quiet

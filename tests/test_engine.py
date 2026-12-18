@@ -358,6 +358,37 @@ class TickTests(Base):
         self.engine.tick(cid, "timer")
         self.assertEqual([c[0] for c in self.model.calls], ["decide"])
 
+    def test_most_looks_cost_nothing_and_come_at_uneven_times(self):
+        cid = self.make()
+        self.engine.beat_minutes, self.engine.rng = 30, Dice(0.5, 0.5, 0.0, 0.5, 0.9, 0.5, 0.5, 0.5)
+        from pach.clock import parse
+        due = lambda: parse(self.store._one("SELECT due_at FROM wakeups WHERE character_id=? AND trigger='heartbeat'"
+                                            " AND fired_at IS NULL", (cid,))["due_at"]) - self.clock.now()
+        # Never looked in on before: the model is asked, with no small model first.
+        self.assertEqual(self.engine.tick(cid, "heartbeat").outcome, "idle")
+        self.assertEqual([c[0] for c in self.model.calls], ["decide"])
+        self.assertEqual(due(), timedelta(minutes=30))
+        # Half an hour on, the dice say nothing is up: no model, nothing on the record, and the
+        # next look is not the same distance off.
+        self.model.calls.clear()
+        self.clock.advance(timedelta(minutes=30))
+        ticks = self.store.decided_tick_count(cid)
+        self.assertIsNone(self.engine.tick(cid, "heartbeat").tick_id)
+        self.assertEqual((self.model.calls, self.store.decided_tick_count(cid)), ([], ticks))
+        self.assertEqual(due(), timedelta(minutes=20))
+        # The longer it has been quiet, the likelier: the same throw that was not enough is now.
+        self.clock.advance(timedelta(minutes=110))
+        self.assertIsNotNone(self.engine.tick(cid, "heartbeat").tick_id)
+        self.assertEqual([c[0] for c in self.model.calls], ["decide"])
+        # In the middle of talking to the user she is not taken off to do something else.
+        self.model.calls.clear()
+        self.engine.chat(cid, "Morning.")
+        self.clock.advance(timedelta(minutes=10))
+        self.model.calls.clear()
+        self.assertIsNone(self.engine.tick(cid, "heartbeat").tick_id)
+        self.assertEqual(self.model.calls, [])
+        self.assertEqual(due(), timedelta(minutes=30))
+
     def test_budget_cap_stops_model_calls_until_next_day(self):
         cid = self.make(daily_tokens_auto=3000, reflection_reserve=0)
         self.model.tokens_per_call = 2000

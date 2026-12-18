@@ -1118,6 +1118,12 @@ class RecordStore:
         row = self._one("SELECT MAX(ended_at) AS t FROM ticks WHERE character_id=?", (cid,))
         return row["t"]
 
+    def last_own_tick(self, cid: int) -> str | None:
+        """When she last did something with her own time: a wake-up that got as far as the model."""
+        row = self._one("SELECT MAX(ended_at) AS t FROM ticks WHERE character_id=? AND outcome IN"
+                        " ('acted','idle','triaged_out') AND trigger NOT IN ('chat','group','after_chat')", (cid,))
+        return row["t"]
+
     def decided_tick_count(self, cid: int) -> int:
         row = self._one(
             "SELECT COUNT(*) AS n FROM ticks WHERE character_id=? AND outcome IN ('acted','replied','idle')",
