@@ -2322,6 +2322,57 @@ class TalkTests(Base):
         self.assertEqual(self.shown(view)[-1], ("self", "He has been asking after the engine all week."))
         self.assertFalse([t for t in self.store.told(self.cid) if "don't have a son" in t["text"]])
 
+    def test_starting_over_keeps_the_card_and_settings_and_nothing_she_has_lived(self):
+        from pach.serve import make_server
+        import threading, urllib.request, urllib.error
+        self.script("The kettle is on, and I have a brass compass on the shelf these days.", purpose="chat")
+        self.talk.send(self.cid, "Hello Ada, I keep bees.")
+        pinned = self.store.add_memory(self.cid, "Ada has a son named Wesley.", True, "user")
+        self.store.add_memory(self.cid, "Rory keeps bees.")
+        self.store.add_told(self.cid, None, "I have a brass compass on the shelf these days.")
+        self.store.change_card(self.cid, {"habits": "tugs her sleeve"}, "edited on the dashboard")
+        self.store.set_limits(self.cid, {"daily_message_cap": 3})
+        other = self.store.create_character("Bo", self.store.get_character(self.cid)["seed_card"])
+        self.store.add_event(other, "peer", "Ada: Hello Bo.", meta={"with": self.cid})
+        self.store.add_event(other, "life", "Swept the yard.")
+        card = self.store.get_character(self.cid)["seed_card"]
+        server = make_server(self.store, self.engine, port=0, talk=self.talk)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def post(body, kind="application/json"):
+            request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/api/characters/{self.cid}/startover",
+                                             data=body, method="POST", headers={"Content-Type": kind})
+            try:
+                with urllib.request.urlopen(request, timeout=10) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code
+
+        try:
+            for bad in (b'{}', b'{"name": "ada"}', b'{"name": "Bo"}', b'nonsense', b'{"name": "Ada", "keep_pinned": "no"}'):
+                self.assertEqual(post(bad), 400, bad)
+            self.assertEqual(post(b'{"name": "Ada"}', "text/plain"), 415)
+            self.assertTrue(self.store.told(self.cid))                       # nothing done yet
+            self.assertEqual(post(b'{"name": "Ada"}'), 200)
+            after = self.store.get_character(self.cid)
+            self.assertEqual(after["seed_card"], card)                       # habits and all
+            self.assertEqual(after["config"].daily_message_cap, 3)
+            self.assertEqual([m["id"] for m in self.store.memories(self.cid)], [pinned])
+            self.assertEqual(self.store.told(self.cid), [])
+            self.assertEqual(self.store.events_of_types(self.cid, ("chat", "life", "observation"), 50), [])
+            self.assertEqual(self.store.identity(self.cid)["notes"], "")
+            self.assertEqual([e["text"] for e in self.store.events_of_types(other, ("peer", "life"), 50)], ["Swept the yard."])
+            # She can be talked to again at once, and woken.
+            self.script("Hello. Have we met?", purpose="chat")
+            self.assertEqual(self.shown(self.talk.send(self.cid, "Hello"))[-1], ("self", "Hello. Have we met?"))
+            self.assertNotIn("compass", self.model.calls[-1][1])
+            self.assertEqual(post(b'{"name": "Ada", "keep_pinned": false}'), 200)
+            self.assertEqual(self.store.memories(self.cid), [])
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_a_phrase_she_repeats_rests_for_five_replies(self):
         from pach import habits
         from pach.models import ModelError, ModelReply, OpenAICompatBackend

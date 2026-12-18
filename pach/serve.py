@@ -1461,6 +1461,32 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             print(f"[{time.strftime('%H:%M')}] dashboard  {name} removed for good", flush=True)
             self._json(200, {"removed": name})
 
+        def _start_over(self, cid: str) -> None:
+            """The dashboard's Start over. It cannot be undone, so, as with Remove, the request has to
+            say the character's name, as JSON. {"name", "keep_pinned"}: pinned memories stay unless
+            keep_pinned is false."""
+            raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 10_000))
+            if not engine or not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                given = json.loads(raw)
+            except ValueError:
+                given = None
+            name = store.get_character(int(cid))["name"]
+            if not isinstance(given, dict) or given.get("name") != name:
+                return self._error(400, f"to start {name} over, send their name exactly")
+            keep = given.get("keep_pinned", True)
+            if not isinstance(keep, bool):
+                return self._error(400, '"keep_pinned" is true or false')
+            engine.start_over(int(cid), keep)
+            if talk:
+                talk.forget(int(cid))
+            print(f"[{time.strftime('%H:%M')}] dashboard  {name} started over"
+                  f"{'' if keep else ', pinned memories included'}", flush=True)
+            self._json(200, {"started_over": name, "kept_pinned": keep})
+
         def _pause(self, cid: str, paused: bool) -> None:
             """The dashboard's pause button. Like the lore button, it takes nothing from the request."""
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -1576,6 +1602,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._upload_card()
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "remove":
                 return self._remove(parts[3])
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "startover":
+                return self._start_over(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "reimport":
                 return self._reimport(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "lore":

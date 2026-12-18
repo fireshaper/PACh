@@ -647,6 +647,17 @@ class TickEngine:
             for kept in (self._night_event, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
                 kept.pop(cid, None)
 
+    def start_over(self, cid: int, keep_pinned: bool = True) -> None:
+        """Put a character back to the day they were added, keeping their card and settings. Waits for
+        a wake-up or reply of theirs that is under way to finish."""
+        with self._locks[cid]:
+            self.store.start_over(cid, keep_pinned)
+            shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
+            self._sleeping.discard(cid)
+            self.store.set_setting(f"recalled:{cid}", None)
+            for kept in (self._night_event, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
+                kept.pop(cid, None)
+
     def _beat(self, cfg: CharacterConfig) -> timedelta:
         """How long until she is next looked in on. Never quite the same twice: wake-ups on the
         stroke of the hour are the first thing that gives a character away as clockwork."""

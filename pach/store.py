@@ -463,6 +463,34 @@ class RecordStore:
                 self._db.rollback()
                 raise
 
+    def start_over(self, cid: int, keep_pinned: bool = True) -> None:
+        """Put a character back to the day they were added. Kept: the card as it now stands, their
+        settings and limits, the group conversations they are in and, unless told otherwise, the
+        memories the user pinned. Everything they have lived, said, noted and been told goes, with
+        what other characters hold of their exchanges with them. All of it or none of it."""
+        with self._lock:
+            tables = [r[0] for r in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+            try:
+                for table in tables:
+                    if table == "characters" or "character_id" not in {
+                            r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}:
+                        continue
+                    keep = " AND NOT (pinned=1 AND status='active')" if table == "memories" and keep_pinned else ""
+                    self._db.execute(f"DELETE FROM {table} WHERE character_id=?{keep}", (cid,))
+                self._db.execute("DELETE FROM meetings WHERE other_id=?", (cid,))
+                for row in self._db.execute("SELECT id, meta FROM events WHERE type='peer'").fetchall():
+                    if (json.loads(row["meta"]) if row["meta"] else {}).get("with") == cid:
+                        self._db.execute("DELETE FROM events WHERE id=?", (row["id"],))
+                # Out of limits is a state of the day that has just been wiped; paused is the user's choice.
+                self._db.execute("UPDATE characters SET status='active' WHERE id=? AND status='out_of_budget'", (cid,))
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        self.add_identity_version(cid, notes="", goals=[], cites=[], author="seed")
+        if self.get_character(cid)["status"] != "paused":
+            self.add_wakeup(cid, self.clock.now(), "heartbeat")
+
     # -- other characters in the same world --------------------------------
     def neighbours(self, cid: int) -> list[dict]:
         """The other characters whose cards name the same world as this one's. None if hers names none."""
