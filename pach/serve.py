@@ -32,7 +32,7 @@ from .engine import TickEngine, _local
 from .models import (ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, notify_from_start, publish
-from . import habits, holidays, things
+from . import habits, holidays, push, things
 from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
@@ -158,8 +158,10 @@ class Notifier:
     of an ntfy server. The access token comes from the start (PACH_NTFY_TOKEN) and is only ever sent to
     the ntfy address PACh was started with, whatever the Settings page says later."""
 
-    def __init__(self, store: RecordStore, started: dict | None = None, token: str | None = None, log=print):
+    def __init__(self, store: RecordStore, started: dict | None = None, token: str | None = None, log=print,
+                 pusher: push.Pusher | None = None):
         self.store, self.started, self.token, self.log = store, started or notify_from_start(), token or None, log
+        self.pusher = pusher        # the browsers that asked to be told as well, each by its own push service
 
     def settings(self) -> tuple[dict, list[str]]:
         return settings_in_force(self.store, "notify", self.started, check_notify)
@@ -180,7 +182,9 @@ class Notifier:
         Called on every pass of the scheduler. What could not be sent is let go, not saved up: a phone
         that was out of reach is not buried when it comes back. Returns how many went."""
         values, _ = self.settings()
-        on = bool(values["url"] and values["topic"])
+        ntfy = bool(values["url"] and values["topic"])
+        browsers = bool(self.pusher and self.pusher.count())
+        on = ntfy or browsers
         seen = (self.store.setting("notified") or {}).get("message")
         newest = self.store.last_message_id()
         due = self.store.initiated_after(seen) if on and values["first"] and seen is not None else []
@@ -191,7 +195,15 @@ class Notifier:
         for p in (papers or []) if on and values["paper"] else []:
             notes.append((f"News of {p['place']}" if p.get("solo") else f"The {p['place']} Morning Paper",
                           p["headline"], "!everyone", ["newspaper"]))
-        for title, text, where, tags in notes:
+        if browsers and notes:
+            wrong = self.pusher.tell([{"title": title[:200], "body": text[:600], "where": where, "tag": where}
+                                      for title, text, where, _ in notes],
+                                     contact=values["link"] if values["link"].startswith("https://") else "")
+            for why in wrong:
+                self.log(f"[{time.strftime('%H:%M')}] notify     a browser was not reached: {why}")
+            if not ntfy:
+                sent = len(notes)
+        for title, text, where, tags in notes if ntfy else []:
             try:
                 self.send(title, text, where, tags, values)
                 sent += 1
@@ -419,6 +431,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 behaviour_started: dict | None = None, account: Account | None = None,
                 notifier: Notifier | None = None):
     card_files = {} if card_files is None else card_files      # character id -> their card file
+    pusher = notifier.pusher if notifier else None
     # With no password from the start, the dashboard asks whoever opens it first to choose one.
     sessions = Sessions(account.path.with_name("session.key") if account else None)
     account = None if password else account
@@ -596,9 +609,20 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             self._sign(sessions.issue(secret()), {"signed_in": True})
 
         def do_GET(self):
+            path = self.path.split("?")[0].rstrip("/")
+            # What makes the page an app a phone or desktop can install, and lets it be woken. A
+            # browser fetches these without the sign-in cookie, and there is nothing private in them.
+            if path == "/sw.js":
+                return self._send(200, Path(__file__).with_name("sw.js").read_bytes(), "text/javascript; charset=utf-8")
+            if path == "/manifest.webmanifest":
+                return self._send(200, json.dumps(push.MANIFEST).encode(), "application/manifest+json")
+            if path in ("/icon-192.png", "/icon-512.png"):
+                return self._send(200, push.icon(int(path[6:9])), "image/png", cache="public, max-age=86400")
             if not self._allowed():
                 return
-            path = self.path.split("?")[0].rstrip("/")
+            if path == "/api/push":
+                return self._json(200, {"key": pusher.public if pusher else None,
+                                        "devices": pusher.count() if pusher else 0})
             if path in ("/v1/models", "/models"):
                 self._json(200, {"object": "list", "data": [
                     {"id": c["name"], "object": "model", "owned_by": "pach"} for c in store.list_characters()]})
@@ -780,6 +804,39 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 self._json(200, {"ok": True, "url": values["url"], "topic": values["topic"]})
             except NotifyError as e:
                 self._json(200, {"ok": False, "url": values["url"], "topic": values["topic"], "error": str(e)})
+
+        def _push(self, what: str) -> None:
+            """A browser asking to be told (subscribe), or no longer (unsubscribe); the Settings page's
+            test of it; and its service worker, woken, asking what there is to show (pending). Each
+            names the browser by the address its push service gave it. JSON only: {"endpoint"}."""
+            body = self._object()
+            if body is None:
+                return
+            if not pusher:
+                return self._error(404, "this server sends no notifications")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._error(415, "send JSON")
+            try:
+                endpoint = push.check_endpoint(body.get("endpoint"))
+            except ValueError as e:
+                return self._error(400, str(e))
+            if what == "subscribe":
+                origin = self.headers.get("Origin", "")
+                pusher.add(endpoint, origin if origin.startswith("https://") and len(origin) <= 200 else "")
+                print(f"[{time.strftime('%H:%M')}] dashboard  a browser asked for notifications "
+                      f"({urllib.parse.urlsplit(endpoint).hostname}; {pusher.count()} in all)", flush=True)
+                return self._json(200, {"devices": pusher.count()})
+            if what == "unsubscribe":
+                pusher.drop(endpoint)
+                return self._json(200, {"devices": pusher.count()})
+            if what == "pending":
+                return self._json(200, {"notes": pusher.take(endpoint)})
+            if not pusher.has(endpoint):
+                return self._error(404, "this browser has not asked for notifications")
+            wrong = pusher.tell([{"title": "PACh can reach you", "where": "!settings", "tag": "test",
+                                  "body": "This is a test from the Settings page. Notifications will look like this."}],
+                                only=endpoint)
+            self._json(200, {"ok": not wrong, **({"error": wrong[0]} if wrong else {})})
 
         def _save_pictures(self) -> None:
             """The Settings page's Save on the picture settings, or its button back to what PACh was
@@ -1555,6 +1612,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if path == "/api/logout":
                 self._discard(0)
                 return self._sign(None, {"signed_in": False})
+            if path in ("/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test", "/api/push/pending"):
+                return self._push(path.rsplit("/", 1)[1])
             parts = path.split("/")
             if (len(parts) == 8 and parts[:3] == ["", "api", "characters"] and parts[4] == "events"
                     and parts[6] == "mark"):
@@ -1884,7 +1943,7 @@ def main() -> None:
     try:
         notifier = Notifier(store, notify_from_start(args.ntfy_url, args.ntfy_topic, args.public_url),
                             os.environ.get("PACH_NTFY_TOKEN", "").strip(),
-                            lambda line: print(line, flush=True))
+                            lambda line: print(line, flush=True), push.Pusher(store, root / "push.key"))
     except ValueError as e:
         raise SystemExit(f"--ntfy-url, --ntfy-topic or --public-url will not do: {e}")
     threading.Thread(target=run_scheduler, args=(scheduler, stop, 20, notifier), daemon=True).start()

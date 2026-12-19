@@ -3,6 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#16171a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PACh">
 <title>PACh</title>
 <script>
 // Light or dark, before anything is drawn: what was chosen on this browser, else what the device asks for.
@@ -824,6 +831,105 @@ function drawPassword() {
       pw.note ? el('span', { class: pw.bad ? 'hint bad' : 'hint' }, pw.note) : null)];
 }
 
+// -- notifications in this browser, or in PACh installed as an app ----------------------------
+// where: 'checking' | 'none' (this browser cannot) | 'insecure' | 'install' (an iPhone, not yet on the
+// Home Screen) | 'blocked' | 'off' | 'on' | 'unlinked' (the server sends none)
+let push = { where: 'checking', note: null, bad: false, busy: false, devices: 0 };
+const worker = () => navigator.serviceWorker.register('sw.js');
+const keyBytes = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (ch) => ch.charCodeAt(0));
+const pushSend = (what, endpoint) => fetch(`api/push/${what}`, { method: 'POST',
+  headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint }) });
+
+async function pushLook() {
+  const apple = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  if (!window.isSecureContext) push.where = 'insecure';
+  else if (apple && !installed) push.where = 'install';
+  else if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) push.where = 'none';
+  else {
+    try {
+      const told = await (await fetch('api/push')).json();
+      push.devices = told.devices;
+      const sub = told.key ? await (await worker()).pushManager.getSubscription() : null;
+      // The browser may hold a subscription this PACh has forgotten, or never had: it is told again.
+      if (sub && Notification.permission === 'granted') push.devices = (await (await pushSend('subscribe', sub.endpoint)).json()).devices;
+      push.where = !told.key ? 'unlinked' : Notification.permission === 'denied' ? 'blocked'
+        : sub && Notification.permission === 'granted' ? 'on' : 'off';
+    } catch { push.where = 'none'; }
+  }
+  if (sel === SETTINGS) drawSettings();
+}
+
+async function pushOn() {
+  push = { ...push, busy: true, note: null, bad: false };
+  drawSettings();
+  try {
+    // Asked for from the press of the button itself, as browsers require.
+    if (await Notification.requestPermission() !== 'granted') throw new Error('blocked');
+    const reg = await worker();
+    await navigator.serviceWorker.ready;
+    const key = keyBytes((await (await fetch('api/push')).json()).key);
+    let sub;
+    try { sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }); }
+    catch {             // subscribed before, to a PACh with another key: start again
+      const old = await reg.pushManager.getSubscription();
+      if (old) await old.unsubscribe();
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    }
+    const response = await pushSend('subscribe', sub.endpoint);
+    if (!response.ok) { await sub.unsubscribe(); throw new Error((await response.json()).error.message); }
+    push = { ...push, busy: false, where: 'on', devices: (await response.json()).devices, note: 'On. Press Test to see one arrive.' };
+  } catch (e) {
+    push = { ...push, busy: false, bad: true, where: Notification.permission === 'denied' ? 'blocked' : 'off',
+      note: e.message === 'blocked' ? null : `It could not be turned on: ${e.message || 'the browser would not subscribe'}.` };
+  }
+  drawSettings();
+}
+
+async function pushOff() {
+  try {
+    const sub = await (await worker()).pushManager.getSubscription();
+    if (sub) { const response = await pushSend('unsubscribe', sub.endpoint); push.devices = (await response.json()).devices; await sub.unsubscribe(); }
+    push = { ...push, where: 'off', note: 'Off for this browser.', bad: false };
+  } catch { push = { ...push, note: 'PACh did not answer. Nothing was changed.', bad: true }; }
+  drawSettings();
+}
+
+async function pushTest() {
+  push = { ...push, note: 'Sending…', bad: false };
+  drawSettings();
+  try {
+    const sub = await (await worker()).pushManager.getSubscription();
+    const told = await (await pushSend('test', sub.endpoint)).json();
+    push = { ...push, bad: !told.ok, note: told.ok ? 'Sent. It should arrive within a few seconds, even with PACh closed.'
+      : `The test did not go: ${told.error ? (told.error.message || told.error) : 'no reason given'}.` };
+  } catch { push = { ...push, note: 'PACh did not answer.', bad: true }; }
+  drawSettings();
+}
+
+function drawPush() {
+  if (push.where === 'unlinked') return [];
+  const says = {
+    checking: 'Checking what this browser can do…',
+    none: 'This browser cannot show notifications from a web page.',
+    insecure: 'Browsers only allow notifications on a page opened over https. Open PACh by its https address to turn them on.',
+    install: 'On an iPhone or iPad, add PACh to the Home Screen first (Share, then Add to Home Screen), open it from there, and come back to this page.',
+    blocked: 'Notifications from this page are blocked in this browser. Allow them in the browser\'s settings for this site, then open this page again.',
+    off: 'Off for this browser. Turn them on to be told here when a character writes to you first, or a morning paper is out, even with PACh closed.',
+    on: 'On for this browser: it is told when a character writes to you first, or a morning paper is out, even with PACh closed.',
+  }[push.where];
+  const others = push.devices - (push.where === 'on' ? 1 : 0);
+  return [el('h2', {}, 'Notifications in this browser'),
+    el('p', { class: push.where === 'on' || push.where === 'off' || push.where === 'checking' ? 'hint' : 'hint bad' }, says,
+      others > 0 ? ` ${count(others, 'other browser')} ${others === 1 ? 'has' : 'have'} them on.` : ''),
+    push.where === 'off' || push.where === 'on' ? el('div', { class: 'tools' },
+      push.where === 'off' ? el('button', { class: 'chip on', disabled: push.busy ? '' : null, onclick: pushOn }, 'Turn on for this browser') : null,
+      push.where === 'on' ? el('button', { class: 'chip', onclick: pushTest }, 'Test') : null,
+      push.where === 'on' ? el('button', { class: 'chip', onclick: pushOff }, 'Turn off for this browser') : null,
+      push.note ? el('span', { class: push.bad ? 'hint bad' : 'hint' }, push.note) : null) : null,
+    el('p', { class: 'hint' }, 'Each browser, and each device PACh is installed on as an app, is turned on by itself, from this page on that device. The two switches under Notifications above (when a character writes first, a morning paper) apply here too. No ntfy server is needed. What a character wrote is fetched from this PACh by the browser; the browser maker\'s push service is only told that there is something, and this PACh\'s address.')];
+}
+
 /** The page for what is the same for every character. Typed values are kept in each group's form across redraws. */
 function drawSettings() {
   document.documentElement.style.removeProperty('--hue');
@@ -837,6 +943,7 @@ function drawSettings() {
   }
   main.replaceChildren(el('div', { id: 'settings' }, head,
     ...Object.keys(SETTING_GROUPS).flatMap(settingsGroup).filter(Boolean),
+    ...drawPush(),
     ...drawPassword(),
     state.locked ? el('h2', {}, 'Signed in') : null,
     state.locked ? el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: signOut }, 'Sign out of this browser')) : null,
@@ -2610,6 +2717,9 @@ window.addEventListener('hashchange', () => {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
 readHash();
 refresh();
+// The service worker is what lets PACh be installed as an app, and be woken for a notification.
+if ('serviceWorker' in navigator && window.isSecureContext) worker().catch(() => {});
+pushLook();
 setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, REFRESH_MS);
 const chatOpen = () => state && tab === 'chat' && sel !== '+' && current();
 setInterval(() => { if (document.visibilityState === 'visible' && chatOpen()) loadTalk(current()); }, TALK_MS);
