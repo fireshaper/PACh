@@ -629,6 +629,7 @@ class NightTests(Base):
         super().setUp()
         self.engine.sleep_hours = (0, 7)
         self.engine.night_event_chance = 0
+        self.engine.dream_chance = 0
 
     def at(self, day, hour, minute=0):
         """Set the clock to an hour on this machine's own clock, which is the one sleep goes by."""
@@ -1061,3 +1062,84 @@ class TimeOfYearTests(Base):
         self.store.set_setting("behaviour", {"own_days": "2 May: my birthday", "south": True, "holidays": False})
         apply_behaviour(self.store, self.engine, dict(BEHAVIOUR_BLANK))
         self.assertEqual((self.engine.own_days, self.engine.south, self.engine.holidays), ([(5, 2, "my birthday")], True, False))
+
+
+class DreamTests(Base):
+    at, feed = NightTests.at, NightTests.feed
+    DREAM = ("The lamp room had a door in it I had never seen. Behind it the sea stood level with the sill, "
+             "and somebody was counting the panes aloud. I could not find the last one.")
+
+    def setUp(self):
+        super().setUp()
+        self.engine.sleep_hours = (0, 7)
+        self.engine.night_event_chance = 0
+        self.engine.dream_chance = 0.5
+
+    def test_asleep_she_dreams_once_a_night_and_it_is_with_her_the_next_day(self):
+        cid = self.make()
+        self.store.add_event(cid, "life", "Cleaned the lamp glass and counted the panes twice.")
+        self.engine.rng = Dice(0.1, 0.5)             # she dreams tonight; half way to morning
+        self.at(2, 1)
+        self.script("Dream: \"" + self.DREAM + "\"", purpose="dream")
+        self.assertEqual(self.engine.tick(cid, "heartbeat").outcome, "asleep")
+        self.assertEqual(self.model.calls, [])       # not yet: the hour drawn for it has not come
+        self.at(2, 5)
+        self.assertEqual(self.engine.tick(cid, "heartbeat").outcome, "asleep")
+        self.assertEqual([c[0] for c in self.model.calls], ["dream"])
+        self.assertIn("counted the panes twice", self.model.calls[0][2])
+        self.assertEqual(self.feed(cid, "dream"), [self.DREAM])
+        self.at(2, 6)
+        self.engine.tick(cid, "heartbeat")           # no second one, and no roll for it
+        self.assertEqual(len(self.model.calls), 1)
+        # A restart forgets what was drawn; the record still says tonight has had its dream.
+        self.engine._dream_due.clear()
+        self.engine.rng = Dice()
+        self.engine.tick(cid, "heartbeat")
+        self.assertEqual(len(self.feed(cid, "dream")), 1)
+        # Morning. The first thing she says has it in front of her, as a dream and not as her day.
+        self.at(2, 9)
+        self.engine.chat(cid, "Morning. Busy day ahead?")
+        system = self.model.calls[-1][1]
+        self.assertIn("## What you dreamed last night", system)
+        self.assertIn("none of it happened", system)
+        self.assertNotIn("door in it", system.split("## What you dreamed last night")[0])
+        # After that it is left alone unless the user comes near it.
+        self.engine.chat(cid, "What is for lunch?")
+        self.assertNotIn("What you dreamed", self.model.calls[-1][1])
+        self.engine.chat(cid, "Did you sleep well?")
+        self.assertIn("What you dreamed", self.model.calls[-1][1])
+        # The day after, it has gone.
+        self.at(3, 12)
+        self.engine.chat(cid, "Any dreams lately?")
+        self.assertNotIn("What you dreamed", self.model.calls[-1][1])
+
+    def test_a_dream_is_not_looked_back_on_as_something_that_happened(self):
+        cid = self.make()
+        self.engine.rng = Dice(0.1, 0.0)
+        self.at(2, 2)
+        self.script(self.DREAM, purpose="dream")
+        self.engine.tick(cid, "heartbeat")
+        self.store.add_event(cid, "life", "Trimmed the wick.")
+        self.store.add_event(cid, "life", "Logged the weather.")
+        self.engine.reflect(cid)
+        self.assertNotIn("door in it", self.model.calls[-1][2])
+
+    def test_no_dream_on_a_night_the_dice_say_no_or_when_they_are_turned_off(self):
+        cid = self.make()
+        self.engine.rng = Dice(0.9)
+        self.at(2, 2)
+        self.engine.tick(cid, "heartbeat")
+        self.at(2, 6)
+        self.engine.tick(cid, "heartbeat")
+        self.engine.dream_chance = 0
+        self.engine.rng = Dice()
+        self.at(3, 2)
+        self.engine.tick(cid, "heartbeat")
+        self.assertEqual(self.model.calls, [])
+        # And a reply that is no dream at all is not kept.
+        self.engine.dream_chance = 1
+        self.engine.rng = Dice(0.1, 0.0)
+        self.at(4, 2)
+        self.script("{}", purpose="dream")
+        self.engine.tick(cid, "heartbeat")
+        self.assertEqual(self.feed(cid, "dream"), [])

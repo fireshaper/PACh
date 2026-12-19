@@ -657,6 +657,12 @@ class RecordStore:
     def life_note(self, cid: int, event_id: int) -> dict | None:
         return self._one("SELECT * FROM events WHERE character_id=? AND id=? AND type='life'", (cid, event_id))
 
+    def dream(self, cid: int, event_id: int) -> dict | None:
+        return self._one("SELECT * FROM events WHERE character_id=? AND id=? AND type='dream'", (cid, event_id))
+
+    def delete_dream(self, cid: int, event_id: int) -> None:
+        self._exec("DELETE FROM events WHERE character_id=? AND id=? AND type='dream'", (cid, event_id))
+
     def delete_life_note(self, cid: int, event_id: int) -> None:
         """Take one of her own notes about her day off the record: it said something that never happened."""
         self._exec("DELETE FROM events WHERE character_id=? AND id=? AND type='life'", (cid, event_id))

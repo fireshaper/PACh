@@ -162,6 +162,17 @@ Reply with ONE JSON object and nothing else:
 An everyday feeling in proportion to what happened: a small thing changes a mood a little. If nothing
 here would change how you felt before, give that again."""
 
+# Dreams: asleep, she sometimes has one, made of what the days have left behind.
+DREAM_SYSTEM = """You are {name}, asleep, and this is the dream you are having tonight. Write it the way you
+would remember it on waking: three or four sentences, in the first person and the past tense.
+A dream is made of what the days leave behind, turned strange. Take one or two things from what is below
+and let them go where they could not when you are awake: places run into each other, one person stands in
+for another, and it stops without being settled.
+It is not an account of your day and it has no lesson. Do not explain it, and do not begin with "I dreamed"
+or "In my dream". Reply with the dream and nothing else."""
+DREAM_KEEPS = timedelta(hours=18)      # how long a dream is still with her: the day after, not the one after that
+_DREAM_ASKED = re.compile(r"(?i)\b(dream\w*|nightmare\w*|slept|sleep\w*|asleep|last night|rested)\b")
+
 # Rhythm: the shape of an ordinary day, taken from the card once, so that what she notes and says at
 # two in the afternoon belongs to two in the afternoon.
 RHYTHM_SYSTEM = """You are {name}. Lay out an ordinary day of yours, from getting up at {up} to going to bed at {bed}.
@@ -604,6 +615,8 @@ class TickEngine:
         self.rng = random.Random()
         self._sleeping: set[int] = set()
         self._night_event: dict[int, object] = {}    # the night (by its morning's date) that already had one
+        self.dream_chance = 0.5            # each night asleep: whether she dreams something she remembers
+        self._dream_due: dict[int, tuple] = {}       # the night, and the hour drawn for its dream (None: no dream)
         # Story arcs: each moves a step every so many days, drawn between these two. None turns them off.
         self.arc_days: tuple[float, float] | None = (2, 4)
         self._arcs_asked: dict[int, object] = {}     # the day the model was last asked to list her threads
@@ -644,7 +657,7 @@ class TickEngine:
             shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
             self._sleeping.discard(cid)
             self.store.set_setting(f"recalled:{cid}", None)
-            for kept in (self._night_event, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
+            for kept in (self._night_event, self._dream_due, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
                 kept.pop(cid, None)
 
     def start_over(self, cid: int, keep_pinned: bool = True) -> None:
@@ -655,7 +668,7 @@ class TickEngine:
             shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
             self._sleeping.discard(cid)
             self.store.set_setting(f"recalled:{cid}", None)
-            for kept in (self._night_event, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
+            for kept in (self._night_event, self._dream_due, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
                 kept.pop(cid, None)
 
     def _beat(self, cfg: CharacterConfig) -> timedelta:
@@ -1020,11 +1033,78 @@ class TickEngine:
         if trigger != "heartbeat":
             self.store.add_wakeup(cid, wake, trigger, payload or None)    # timers and promises keep until morning
             return False
-        if self._night_event.get(cid) != wake.date() and self.rng.random() < self.night_event_chance:
+        if (self.night_event_chance and self._night_event.get(cid) != wake.date()
+                and self.rng.random() < self.night_event_chance):
             self._night_event[cid] = wake.date()
             return True
         self.store.replace_heartbeat(cid, min(self.clock.now() + timedelta(minutes=cfg.heartbeat_minutes), wake))
         return False
+
+    def _dream(self, char: dict, wake: datetime) -> None:
+        """Asleep, she may dream: once a night at most, at an hour drawn for that night. The dream is
+        kept apart from what has happened to her, and is with her the day after."""
+        cid, cfg, night = char["id"], char["config"], wake.date()
+        if not self.dream_chance:
+            return
+        now = _local(self.clock.now())
+        if self._dream_due.get(cid, (None,))[0] != night:
+            had = any(e["meta"].get("night") == night.isoformat()
+                      for e in self.store.events_of_types(cid, ("dream",), 1))
+            when = None
+            if not had and self.rng.random() < self.dream_chance:
+                when = now + (wake - now) * self.rng.random()
+            self._dream_due[cid] = (night, when)
+        when = self._dream_due[cid][1]
+        if when is None or now < when or self.talking or self._available(cid, cfg) <= 0:
+            return
+        self._dream_due[cid] = (night, None)
+        name, user = char["name"], cfg.user_name
+        line = lambda e: f"- {' '.join(e['text'].split())[:260]}"
+        parts = ["## Who you are", (cards.card_block(char["seed_card"]) or name)[:1800]] + self._arcs_block(cid)
+        mood = self.store.mood(cid) if self.moods else None
+        if mood:
+            parts += ["## How you felt going to bed", mood["text"]]
+        life = self.store.events_of_types(cid, ("life",), 6)
+        if life:
+            parts += ["## Your last few days"] + [line(e) for e in life]
+        chats = self.store.events_of_types(cid, ("chat",), 6)
+        if chats:
+            parts += [f"## The last things said between you and {user}"] + [line(e) for e in chats]
+        earlier = self.store.events_of_types(cid, ("dream",), 3)
+        if earlier:
+            parts += ["## Dreams you have had lately (tonight's is a different one)"] + [line(e) for e in earlier]
+        audit: list = []
+        try:
+            text, _ = self._call(self.main, "dream", DREAM_SYSTEM.format(name=name),
+                                 "\n".join(parts) + "\n\nNow write tonight's dream.", cid, 1.0, None, audit)
+        except ModelError:
+            return                        # a night without one
+        text = habits.own_words(text, name, [user], keep=True) or text
+        text = re.sub(r"(?i)^\s*(?:(?:tonight'?s |the |my )?dream\s*[:\-]\s*)", "", text.strip().strip("\"*_ ")).strip("\"*_ ")
+        text = " ".join(re.split(r"(?<=[.!?])\s+", " ".join(text.split()))[:5])[:700].strip()
+        if len(text) < 30 or text[0] in "{[":
+            return
+        self.store.add_event(cid, "dream", text, importance=0.3, meta={"night": night.isoformat(), "audit": audit})
+
+    def _dream_block(self, char: dict, said: str | None = None) -> list[str]:
+        """The dream of the night just gone. In conversation it is put in front of her for the first
+        thing she says after it, and after that only when the user's words come near it: a dream is
+        told once, not carried through the day."""
+        cid = char["id"]
+        dream = (self.store.events_of_types(cid, ("dream",), 1) or [None])[0]
+        if not dream or self.clock.now() - parse(dream["ts"]) > DREAM_KEEPS:
+            return []
+        lines = ["## What you dreamed last night", dream["text"]]
+        if said is None:
+            return lines + ["It was a dream: none of it happened. It may still be with you."]
+        spoken = [e for e in self.store.events_of_types(cid, ("chat",), 12)
+                  if e["provenance"] == "self" and e["id"] > dream["id"]]
+        if spoken and not _DREAM_ASKED.search(said):
+            return []
+        user = char["config"].user_name
+        return lines + [f"It was a dream: none of it happened, and {user} was not there for it. If {user} asks how "
+                        "you slept, or it fits what you are talking about, tell them about it the way a dream is "
+                        "told, half remembered. Otherwise leave it."]
 
     # -- budget ----------------------------------------------------------
     def now_line(self, char: dict) -> str:
@@ -1483,6 +1563,8 @@ class TickEngine:
                          "middle of; mention it only if it fits.")
         parts += self._where_block(char, chat=True)
         parts += self._mood_block(cid, user)
+        if not woken:
+            parts += self._dream_block(char, history[-1]["content"])
         life = self.store.events_of_types(cid, ("life",), 6)
         news: list[dict] = []
         if gap and gap > 1800:
@@ -1931,6 +2013,8 @@ class TickEngine:
         wake = self.asleep_until(cid) if trigger != "after_chat" else None
         if wake:
             if not self._sleep_through(cid, cfg, trigger, payload, wake):
+                if trigger == "heartbeat":
+                    self._dream(char, wake)
                 return TickResult(None, "asleep")
             trigger, payload = "night", {}
         risen = wake is None and trigger != "after_chat" and cid in self._sleeping
@@ -2610,6 +2694,8 @@ class TickEngine:
         # shown the same text twice writes it a third time.
         parts += self._arcs_block(cid)
         parts += self._mood_block(cid)
+        if trigger != "night":
+            parts += self._dream_block(char)
         parts += self._where_block(char, chat=False)
         if ident["goals"]:
             parts.append("## Standing goals\n" + "\n".join(f"- {g}" for g in ident["goals"]))
@@ -2713,7 +2799,9 @@ class TickEngine:
         char = self.store.get_character(cid)
         cfg = char["config"]
         last = self.store.last_event_of_type(cid, "reflection")
-        window = [e for e in self.store.events_after(cid, last["id"] if last else 0) if e["type"] != "reflection"]
+        # A dream is not something that happened to her: it is kept out of what she looks back over.
+        window = [e for e in self.store.events_after(cid, last["id"] if last else 0)
+                  if e["type"] not in ("reflection", "dream")]
         if len(window) < 2 or self.remaining(cid, "auto", cfg) <= 0:
             return False
         ident = self.store.identity(cid)

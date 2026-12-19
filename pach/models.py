@@ -213,6 +213,7 @@ class ScriptedModel:
         "meetnote": "",
         "groupnote": "",
         "paper": "",
+        "dream": "",
     }
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:

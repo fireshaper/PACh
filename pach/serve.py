@@ -233,10 +233,10 @@ def keep_settings(store: RecordStore, group: str, started: dict, check, typed: d
 
 # How characters behave, as the dashboard's Settings page shows it.
 BEHAVIOUR_BLANK = {"user_name": "the user", "sleep": True, "sleep_from": 0, "sleep_until": 7, "night_events": 0.02,
-                   "arcs": True, "arc_from": 2.0, "arc_to": 4.0, "peer_messages": 3, "meetings": 1,
+                   "dreams": 0.5, "arcs": True, "arc_from": 2.0, "arc_to": 4.0, "peer_messages": 3, "meetings": 1,
                    "wake_minutes": 30, "moods": True, "rhythm": True, "visits": True, "paper": True,
                    "holidays": True, "south": False, "own_days": ""}
-_BEHAVIOUR_NUMBERS = {"sleep_from": (int, 0, 23), "sleep_until": (int, 0, 23), "night_events": (float, 0, 1),
+_BEHAVIOUR_NUMBERS = {"sleep_from": (int, 0, 23), "sleep_until": (int, 0, 23), "night_events": (float, 0, 1), "dreams": (float, 0, 1),
                       "arc_from": (float, 0.5, 60), "arc_to": (float, 0.5, 60), "peer_messages": (int, 0, 50),
                       "meetings": (int, 0, 5), "wake_minutes": (int, 10, 240)}
 
@@ -263,7 +263,7 @@ def behaviour_of(engine: TickEngine, user_name: str = "the user") -> dict:
     """The same, read off an engine as it is running."""
     out = dict(BEHAVIOUR_BLANK, sleep=bool(engine.sleep_hours), arcs=bool(engine.arc_days),
                night_events=engine.night_event_chance, peer_messages=engine.peer_cap, moods=engine.moods,
-               meetings=engine.meet_cap,
+               meetings=engine.meet_cap, dreams=engine.dream_chance,
                rhythm=engine.rhythm, visits=engine.visits, user_name=user_name, paper=engine.paper,
                holidays=engine.holidays, south=engine.south)
     if engine.beat_minutes is not None:
@@ -279,7 +279,7 @@ def check_behaviour(given: dict) -> dict:
     """Behaviour settings as typed on the page, made tidy. ValueError says what is wrong with them."""
     if not isinstance(given, dict):
         raise ValueError("send the settings as a JSON object")
-    names = {"sleep_from": "asleep from", "sleep_until": "awake at", "night_events": "the chance of being woken",
+    names = {"sleep_from": "asleep from", "sleep_until": "awake at", "night_events": "the chance of being woken", "dreams": "the chance of a dream",
              "arc_from": "days between steps, at the soonest", "arc_to": "days between steps, at the latest",
              "peer_messages": "messages to each other", "meetings": "meetings in person",
              "wake_minutes": "minutes between looks"}
@@ -318,6 +318,7 @@ def apply_behaviour(store: RecordStore, engine: TickEngine, started: dict) -> di
     values, _ = behaviour_settings(store, started)
     engine.sleep_hours = (values["sleep_from"], values["sleep_until"]) if values["sleep"] else None
     engine.night_event_chance = values["night_events"]
+    engine.dream_chance = values["dreams"]
     engine.beat_minutes = values["wake_minutes"]
     engine.arc_days = (values["arc_from"], values["arc_to"]) if values["arcs"] else None
     engine.peer_cap = values["peer_messages"]
@@ -1572,6 +1573,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 found = next((t for t in store.told(c) if t["id"] == n), None)
                 if found:
                     store.delete_told(c, told_id=n)
+            elif what == "dreams":
+                found = store.dream(c, n)
+                if found:
+                    store.delete_dream(c, n)
             else:
                 found = store.life_note(c, n)
                 if found:
@@ -1583,7 +1588,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                                    .get(what, "no such note"))
             name = store.get_character(c)["name"]
             kind = {"memories": "a memory", "ahead": "something to ask after",
-                    "told": "something they had said of their own life"}.get(what, "a note")
+                    "told": "something they had said of their own life", "dreams": "a dream"}.get(what, "a note")
             print(f"[{time.strftime('%H:%M')}] dashboard  {name} forgot {kind}: "
                   f"{found['text'][:120]}", flush=True)
             self._json(200, {"forgotten": found["text"]})
@@ -1618,7 +1623,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if (len(parts) == 8 and parts[:3] == ["", "api", "characters"] and parts[4] == "events"
                     and parts[6] == "mark"):
                 return self._mark(parts[3], parts[5], parts[7])
-            if (len(parts) == 7 and parts[:3] == ["", "api", "characters"] and parts[4] in ("memories", "notes", "ahead", "told")
+            if (len(parts) == 7 and parts[:3] == ["", "api", "characters"] and parts[4] in ("memories", "notes", "ahead", "told", "dreams")
                     and parts[6] == "forget"):
                 return self._forget(parts[3], parts[4], parts[5])
             if path.startswith("/api/characters/") and path.endswith(("/pause", "/resume")):
