@@ -50,6 +50,57 @@ def background():
         _turn.background = before
 
 
+class Line:
+    """Who is asked of a model server next. Someone waiting for a reply goes ahead of work the
+    characters do in their own time.
+
+    A model server answers one request at a time, in the order they arrive. A wake-up is four or
+    five requests one after another, and a message sent while it is under way used to wait behind
+    whichever of them had been handed over first. Here each of those requests waits its turn before
+    it is handed over: never while a reply to a person is wanted, and one at a time, so that at most
+    one piece of background work is ever ahead of a person. So that a mistake here cannot stop the
+    characters' days, background work goes ahead regardless after `limit` seconds."""
+
+    def __init__(self, limit: float = 900):
+        self.limit = limit
+        self.live = 0                         # replies people are waiting for: asked for, not yet answered
+        self._changed = threading.Condition()
+        self._one = threading.Lock()          # held by the one piece of background work being answered
+
+    @contextmanager
+    def turn(self, background: bool):
+        if not background:
+            with self._changed:
+                self.live += 1
+            try:
+                yield
+            finally:
+                with self._changed:
+                    self.live -= 1
+                    self._changed.notify_all()
+            return
+        got = self._one.acquire(timeout=self.limit)
+        try:
+            with self._changed:
+                self._changed.wait_for(lambda: self.live == 0, timeout=self.limit)
+            yield
+        finally:
+            if got:
+                self._one.release()
+
+
+_lines: dict[str, Line] = {}
+_lines_lock = threading.Lock()
+
+
+def line_for(url: str) -> Line:
+    """The line for one model server, whichever of its models is asked."""
+    from urllib.parse import urlsplit
+    at = urlsplit(url).netloc.lower()
+    with _lines_lock:
+        return _lines.setdefault(at, Line())
+
+
 def estimate_tokens(*texts: str) -> int:
     return sum(len(t) for t in texts) // 4
 
@@ -92,7 +143,7 @@ class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
     MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500, "dayoff": 500, "presence": 60,
-                  "picture": 220, "looks": 160, "meetnote": 160, "paper": 700}
+                  "picture": 220, "looks": 160, "meetnote": 160, "paper": 700, "card": 600}
 
     # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
     # not enough: KoboldCpp 1.123 with a roleplay model answers it with an empty array.
@@ -220,8 +271,9 @@ class OpenAICompatBackend:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(self.url, data=body, headers=headers)
         try:
-            wait = self.timeout * (2 if getattr(_turn, "background", False) else 1)
-            with urllib.request.urlopen(req, timeout=wait) as resp:
+            own_time = getattr(_turn, "background", False)
+            wait = self.timeout * (2 if own_time else 1)
+            with line_for(self.url).turn(own_time), urllib.request.urlopen(req, timeout=wait) as resp:
                 data = json.load(resp)
             said = data["choices"][0]["message"]["content"] or ""
         except (OSError, ValueError, KeyError, IndexError, TypeError) as e:  # OSError covers timeouts and URLError
@@ -260,6 +312,7 @@ class ScriptedModel:
         "groupnote": "",
         "paper": "",
         "dream": "",
+        "card": "",
     }
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:

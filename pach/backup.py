@@ -19,10 +19,13 @@ import json
 import re
 import tempfile
 import zipfile
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from .cards import TEXT_FIELDS
+
+SNAPSHOT = re.compile(r"^pach-(\d{4})-(\d\d)-(\d\d)\.zip$")
+SNAPSHOT_HOUR = 3            # made at the first chance after this hour, by the machine's own clock
 
 OURS = ("world", "looks", "picture_tags", "calendar", "voice", "habits")      # kept under extensions.pach in a card file
 
@@ -103,3 +106,61 @@ def write_backup(store, out, now: datetime, pictures: Path | None = None, worksp
         _add_folder(z, voice, "voice")
         return {"characters": len(people), "pictures": _add_folder(z, pictures, "pictures"),
                 "files": _add_folder(z, workspaces, "workspaces")}
+
+
+# -- snapshots: a copy made every night, kept on the server -------------------
+def snapshots(folder: Path) -> list[dict]:
+    """The snapshots kept, oldest first: {"name", "day", "size"}."""
+    found = []
+    for path in Path(folder).glob("pach-*.zip") if Path(folder).is_dir() else []:
+        m = SNAPSHOT.match(path.name)
+        try:
+            found.append({"name": path.name, "day": date(*map(int, m.groups())), "size": path.stat().st_size})
+        except (AttributeError, ValueError, OSError):
+            continue        # not one of ours, or gone meanwhile
+    return sorted(found, key=lambda s: s["day"])
+
+
+def to_keep(days: list[date], daily: int = 3) -> set[date]:
+    """Which snapshots stay: the last three, and one from the week before them.
+
+    The weekly one is the first snapshot of a week (Sunday's, or the next there is if PACh was off
+    that day), and the latest such that is not among the last three. So there is always a copy
+    between three and nine days old, for the mistake that was not noticed the day it was made."""
+    days = sorted(set(days))
+    keep = set(days[-daily:])
+    week = lambda d: d - timedelta(days=(d.weekday() + 1) % 7)       # the Sunday it belongs to
+    firsts = {}
+    for d in days:
+        firsts.setdefault(week(d), d)
+    older = [d for d in firsts.values() if d not in keep]
+    return keep | set(older[-1:])
+
+
+def nightly(store, folder: Path, now: datetime, workspaces: Path | None = None) -> dict | None:
+    """Make today's snapshot if it is due and not made yet, and let go of those no longer kept.
+    Returns what was made, or None when there was nothing to do.
+
+    A snapshot is the record, the cards and the characters' files. Pictures and voice notes are left
+    out: they are large, never change once made, and four copies of them would fill the disk. The
+    backup downloaded from the Settings page has them."""
+    folder, today = Path(folder), now.astimezone().date()
+    if now.astimezone().hour < SNAPSHOT_HOUR:
+        return None
+    path = folder / f"pach-{today:%Y-%m-%d}.zip"
+    if path.exists():
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part")
+    try:
+        with open(part, "wb") as out:
+            held = write_backup(store, out, now, workspaces=workspaces)
+        part.replace(path)       # whole, or not there at all
+    finally:
+        part.unlink(missing_ok=True)
+    kept = snapshots(folder)
+    staying = to_keep([s["day"] for s in kept])
+    gone = [s["name"] for s in kept if s["day"] not in staying]
+    for name in gone:
+        (folder / name).unlink(missing_ok=True)
+    return {"name": path.name, "size": path.stat().st_size, "characters": held["characters"], "removed": gone}

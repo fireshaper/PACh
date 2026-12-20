@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import struct
+import zlib
 from pathlib import Path
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -15,28 +16,71 @@ def load_card(path: str | Path, user_name: str = "the user") -> dict:
     """Read a card file and return the normalized form the engine uses."""
     data = Path(path).read_bytes()
     if data.startswith(PNG_SIGNATURE):
-        chunks = _png_text_chunks(data)
-        encoded = chunks.get("ccv3") or chunks.get("chara")   # prefer the V3 chunk
-        if not encoded:
+        raw = png_card(data)
+        if raw is None:
             raise ValueError(f"{path}: PNG has no embedded character card")
-        raw = json.loads(base64.b64decode(encoded).decode("utf-8"))
     else:
         raw = json.loads(data.decode("utf-8-sig"))
     return normalize(raw, user_name)
 
 
-def _png_text_chunks(data: bytes) -> dict[str, str]:
-    chunks, pos = {}, len(PNG_SIGNATURE)
+def png_card(data: bytes) -> dict | None:
+    """The card inside a PNG, or None if it holds none that can be read.
+
+    A card is kept in a text chunk named `ccv3` (the V3 card) or `chara` (V2 and V1), as base64 of
+    its JSON. A file can carry both, the older one for programs that do not know the newer: the V3
+    one is taken first, and the other if that one will not read."""
+    chunks = _png_text_chunks(data)
+    for key in ("ccv3", "chara"):
+        for encoded in chunks.get(key, []):
+            try:
+                packed = "".join(encoded.split())
+                raw = json.loads(base64.b64decode(packed + "=" * (-len(packed) % 4)).decode("utf-8-sig"))
+            except ValueError:      # not base64, not UTF-8, not JSON
+                continue
+            if isinstance(raw, dict):
+                return raw
+    return None
+
+
+def _png_text_chunks(data: bytes) -> dict[str, list[str]]:
+    """Every text chunk of a PNG by its keyword, lower-cased: plain (tEXt), compressed (zTXt) and
+    international (iTXt, compressed or not). Card files are nearly always tEXt, but an image editor
+    that saves one again may write either of the others."""
+    chunks: dict[str, list[str]] = {}
+    pos = len(PNG_SIGNATURE)
     while pos + 8 <= len(data):
         length, kind = struct.unpack(">I4s", data[pos:pos + 8])
         body = data[pos + 8:pos + 8 + length]
-        if kind == b"tEXt" and b"\x00" in body:
-            key, _, value = body.partition(b"\x00")
-            chunks[key.decode("latin-1").lower()] = value.decode("latin-1")
+        key, _, value = body.partition(b"\x00")
+        text = None
+        try:
+            if kind == b"tEXt":
+                text = value.decode("latin-1")
+            elif kind == b"zTXt" and value[:1] == b"\x00":
+                text = _inflate(value[1:]).decode("latin-1")
+            elif kind == b"iTXt" and len(value) >= 2:
+                packed, rest = value[0], value[2:]
+                rest = rest.split(b"\x00", 2)        # language tag, translated keyword, then the text
+                if len(rest) == 3:
+                    text = (_inflate(rest[2]) if packed else rest[2]).decode("utf-8")
+        except (zlib.error, ValueError):
+            text = None
+        if text is not None and key:
+            chunks.setdefault(key.decode("latin-1").lower(), []).append(text)
         if kind == b"IEND":
             break
         pos += 12 + length
     return chunks
+
+
+def _inflate(packed: bytes, most: int = 32_000_000) -> bytes:
+    """Unpack a compressed chunk, giving up on one that unpacks to more than a card could be."""
+    unpacker = zlib.decompressobj()
+    out = unpacker.decompress(packed, most)
+    if unpacker.unconsumed_tail:
+        raise ValueError("too large")
+    return out
 
 
 def fill_macros(text, name: str, user_name: str) -> str:

@@ -39,6 +39,25 @@ class CardTests(Base):
         card = load_card(path)
         self.assertEqual((card["name"], card["description"]), ("Ada", "Ada keeps bees."))
 
+    def test_a_png_card_is_read_from_any_kind_of_text_chunk(self):
+        import zlib
+        chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + b"\x00\x00\x00\x00"
+        packed = lambda name: base64.b64encode(json.dumps({"data": {"name": name, "description": "Keeps bees."}}).encode())
+        png = lambda *chunks: b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", b"\x00" * 13) + b"".join(chunks) + chunk(b"IEND", b"")
+        path = self.root / "card.png"
+        for name, made in (
+                ("Compressed", chunk(b"zTXt", b"chara\x00\x00" + zlib.compress(packed("Compressed")))),
+                ("International", chunk(b"iTXt", b"Chara\x00\x00\x00\x00\x00" + packed("International"))),
+                ("Both", chunk(b"iTXt", b"ccv3\x00\x01\x00en\x00\x00" + zlib.compress(packed("Both")))),
+                # A V3 chunk that will not read does not hide the older one beside it.
+                ("Older", chunk(b"tEXt", b"ccv3\x00not base64 at all") + chunk(b"tEXt", b"chara\x00" + packed("Older"))),
+                ("Unpadded", chunk(b"tEXt", b"chara\x00" + packed("Unpadded").rstrip(b"=") + b"\n"))):
+            path.write_bytes(png(made))
+            self.assertEqual(load_card(path)["name"], name)
+        path.write_bytes(png(chunk(b"tEXt", b"comment\x00a picture of a cat")))
+        with self.assertRaises(ValueError):
+            load_card(path)
+
 
     def test_refresh_lore_updates_an_existing_character_and_nothing_else(self):
         def card(description, entries):
@@ -611,6 +630,41 @@ class AddCardTests(Base):
         self.assertEqual(self.store.get_character(bo)["seed_card"]["description"], "Bo mends clocks.")
         self.assertEqual(self.post(f"/api/characters/{bo}/reimport", b"")[1]["changed"], ["description"])
         self.assertEqual(self.store.get_character(bo)["seed_card"]["description"], "Bo mends clocks and is 60.")
+
+    def test_the_model_writes_a_card_a_part_at_a_time_and_it_is_added_like_any_other(self):
+        write = lambda **body: self.post("/api/cards/write", json.dumps(body).encode())
+        self.assertEqual(write(name="", part="description")[0], 400)
+        self.assertEqual(write(name="Dee", part="lore")[0], 400)
+        self.assertEqual(write(name="Dee", part="description")[0], 502)        # the model wrote nothing
+        self.script("**Description:** Dee is 54 and keeps the light on Skerry. Rory is an old friend.", purpose="card")
+        status, answer = write(name="Dee", idea="a lighthouse keeper, dry, kind", part="description")
+        self.assertEqual((status, answer["text"]), (200, "Dee is 54 and keeps the light on Skerry. Rory is an old friend."))
+        system, said = self.model.calls[-1][1:]
+        self.assertIn("The character is Dee", system)
+        self.assertIn("a lighthouse keeper, dry, kind", said)
+        self.assertNotIn("Already written", said)
+        parts = {"description": answer["text"]}
+        # The next part is written from the one before it, as the user left it.
+        self.script("<START>\nRory: Busy?\nDee: Always. Sit down.\nHope that helps!\n<START>\nRory: And the boat?\nDee: Still afloat.",
+                    purpose="card")
+        status, answer = write(name="Dee", part="mes_example", parts=parts)
+        self.assertEqual(answer["text"], "<START>\nRory: Busy?\nDee: Always. Sit down.\n<START>\nRory: And the boat?\nDee: Still afloat.")
+        self.assertIn("# Already written\n## Description\nDee is 54", self.model.calls[-1][2])
+        parts["mes_example"] = answer["text"]
+        self.script('Dee: "You took your time."\nRory: Sorry!', purpose="card")
+        self.assertEqual(write(name="Dee", part="first_mes", parts=parts)[1]["text"], "You took your time.")
+        self.script("Looks: woman, mid fifties,\ngrey cropped hair, oilskin jacket.", purpose="card")
+        parts["looks"] = write(name="Dee", part="looks", parts=parts)[1]["text"]
+        self.assertEqual(parts["looks"], "woman, mid fifties, grey cropped hair, oilskin jacket")
+        # Saved as a card file, the user is {{user}}: whoever adds her is called by their own name.
+        self.assertEqual(write(name="Dee", part="file", parts={})[0], 400)
+        card = write(name="Dee", part="file", parts=parts)[1]["card"]
+        self.assertEqual(card["data"]["description"], "Dee is 54 and keeps the light on Skerry. {{user}} is an old friend.")
+        self.assertEqual(self.post("/api/cards/upload", json.dumps(card).encode())[0], 200)
+        status, answer = self.post("/api/cards/add", json.dumps({"file": "dee.json", "user_name": "Flynn"}).encode())
+        seed = self.store.get_character(answer["id"])["seed_card"]
+        self.assertEqual(seed["description"], "Dee is 54 and keeps the light on Skerry. Flynn is an old friend.")
+        self.assertEqual((seed["looks"], seed["mes_example"].count("Flynn:")), (parts["looks"], 2))
 
     def test_the_template_can_be_downloaded_filled_in_and_sent(self):
         with urllib.request.urlopen(self.base + "/api/cards/template") as resp:

@@ -26,13 +26,14 @@ import shutil
 import tempfile
 
 from . import backup, calendar
+from .avatars import Avatars
 from .cards import fill_macros, load_card
 from .clock import SystemClock
 from .engine import TickEngine, _local
-from .models import (ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
+from .models import (DemoModel, ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, notify_from_start, publish
-from . import habits, holidays, push, things
+from . import habits, holidays, push, things, writer
 from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
@@ -430,7 +431,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 user_name: str = "the user", talk: Talk | None = None, pictures_started: dict | None = None,
                 model_started: dict | None = None, api_key: str | None = None,
                 behaviour_started: dict | None = None, account: Account | None = None,
-                notifier: Notifier | None = None):
+                notifier: Notifier | None = None, snapshot_folder: str | Path | None = None,
+                avatars: Avatars | None = None):
     card_files = {} if card_files is None else card_files      # character id -> their card file
     pusher = notifier.pusher if notifier else None
     # With no password from the start, the dashboard asks whoever opens it first to choose one.
@@ -452,6 +454,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
     say = lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True)
     talk = talk or (Talk(store, engine, say) if engine else None)
     groups = Groups(store, engine, say, background=True) if engine else None     # conversations with several characters at once
+    # Each character's own picture: their card's, or one the image server draws.
+    if avatars is None and talk and talk.folder:
+        avatars = Avatars(store, talk, talk.folder.parent / "avatars", say)
     # The picture settings PACh was started with: what the Settings page falls back to.
     pictures_started = pictures_started or from_start()
     # And how the characters were behaving. The name new characters call the user is among it.
@@ -490,6 +495,25 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     shutil.copyfileobj(made, self.wfile, 1 << 20)
                 except (BrokenPipeError, ConnectionResetError):
                     print(f"[{time.strftime('%H:%M')}] client disconnected before the backup was sent", flush=True)
+
+        def _snapshot(self, name: str) -> None:
+            """One of the nightly snapshots, to download. Only a name from the list is ever opened."""
+            kept = {s["name"]: s for s in backup.snapshots(snapshot_folder)} if snapshot_folder else {}
+            if name not in kept:
+                return self._error(404, "no such snapshot")
+            try:
+                with open(Path(snapshot_folder) / name, "rb") as made:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Length", str(os.fstat(made.fileno()).st_size))
+                    self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    shutil.copyfileobj(made, self.wfile, 1 << 20)
+            except FileNotFoundError:
+                self._error(404, "no such snapshot")
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def _send(self, status: int, body: bytes, content_type: str = "application/json",
                   cache: str = "no-store", attachment: str | None = None) -> None:
@@ -650,15 +674,24 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     person["story_date"] = calendar.story_date(store.get_character(person["id"]), store.clock.now())
                     file = card_files.get(person["id"])
                     person["card_file"] = Path(file).name if file else None
+                    person["avatar"] = avatars.view(person["id"], file) if avatars else None
                 self._json(200, {"now": store._now(), "characters": people, "user_name": calls_you(),
                                  "can_upload": bool(uploads), "pictures": bool(talk and talk.painter),
                                  "voice": bool(talk and talk.speaker), "voices": store.setting("voices_known") or [],
                                  "groups": groups.listing() if groups else [],
+                                 # The copies made each night, newest first, to download from Settings.
+                                 "snapshots": [{"name": s["name"], "day": s["day"].isoformat(), "size": s["size"]}
+                                               for s in reversed(backup.snapshots(snapshot_folder))]
+                                 if snapshot_folder else None,
                                  "worlds": groups.worlds() if groups else [],
                                  # When the Everyone page was last opened, and the latest morning papers.
                                  "looked": (store.setting("looked") or {}).get("at"),
                                  # Nobody has claimed this PACh yet: the page asks for a name and a password.
                                  "setup": setup_due(),
+                                 # New, with no model server and nobody in it: the page starts on the first steps.
+                                 "wizard": bool(engine and model_started is not None and not people
+                                                and not store.setting("wizard")
+                                                and not model_settings(store, model_started)[0]["url"]),
                                  "locked": locked(),      # a password is in force: the page offers to sign out
                                  "password": word_from(),
                                  "papers": store.papers(8),
@@ -683,6 +716,12 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     return self._error(404, "no such picture")
                 # A picture never changes once made (drawn again, it is a new one), so a browser may keep it.
                 self._send(200, found[0], found[1], cache="private, max-age=31536000, immutable")
+            elif re.fullmatch(r"/api/characters/\d+/avatar", path):
+                found = avatars.file(int(path.split("/")[3])) if avatars else None
+                if not found:
+                    return self._error(404, "no picture of them")
+                # Asked for by the version it is: drawn again, it has a new address.
+                self._send(200, found[0], found[1], cache="private, max-age=31536000, immutable")
             elif re.fullmatch(r"/api/characters/\d+/voice/\d+", path):
                 found = talk.voice_file(int(path.split("/")[3]), int(path.split("/")[5])) if talk else None
                 if not found:
@@ -690,6 +729,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 self._send(200, found[0], found[1], cache="private, max-age=31536000, immutable")
             elif path == "/api/backup":
                 self._backup()
+            elif path.startswith("/api/snapshots/"):
+                self._snapshot(path.rsplit("/", 1)[1])
             elif path == "/api/cards/template":
                 # A blank card to fill in. It is kept out of the cards folder, where it would wait to be added.
                 self._send(200, Path(__file__).with_name("template.json").read_bytes(), "application/json; charset=utf-8",
@@ -1461,9 +1502,65 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             loaded = load_card(card["path"], calls)
             cid = store.create_character(loaded["name"], loaded, CharacterConfig(user_name=calls))
             card_files[cid] = card["path"]
+            if avatars:
+                avatars.from_card(cid, card["path"])        # a .png card is also their picture
             print(f"[{time.strftime('%H:%M')}] dashboard  Imported {loaded['name']} from {card['path']} "
                   f"({len(loaded['lore'])} lore entries)", flush=True)
             self._json(200, {"id": cid, "name": loaded["name"]})
+
+        def _write_card(self) -> None:
+            """The Add page's "have the model write one": one part of a new card, written by the model
+            from the user's few words and the parts written so far. Nothing is kept here: the page
+            holds the card until it is saved, and then sends it as a card file like any other."""
+            body = self._object()
+            if body is None:
+                return
+            if not engine or isinstance(engine.main, DemoModel):
+                return self._error(409, "no model server is set, and the demo model cannot write a card: "
+                                        "give a model server on the Settings page first")
+            text = lambda key, most: str(body.get(key) or "").strip()[:most]
+            name, part = " ".join(text("name", 60).split()), body.get("part")
+            parts = body.get("parts") if isinstance(body.get("parts"), dict) else {}
+            if not name:
+                return self._error(400, "a name for the character, please")
+            if part == "file":      # the finished card, as the file the upload takes
+                if not str(parts.get("description") or "").strip():
+                    return self._error(400, "the card needs at least a description")
+                return self._json(200, {"card": writer.card_file(name, parts, calls_you())})
+            if part not in writer.PARTS:
+                return self._error(400, "no such part of a card")
+            so_far = {p: str(parts.get(p) or "")[:6000] for p in writer.PARTS}
+            try:
+                written = writer.write(engine.main, name, text("idea", 3000), part, so_far, calls_you())
+            except (ModelError, ValueError) as e:
+                return self._error(502, f"the model did not write it: {e}"[:300])
+            print(f"[{time.strftime('%H:%M')}] dashboard  wrote the {writer.PARTS[part][0].lower()} of a card for {name}",
+                  flush=True)
+            self._json(200, {"part": part, "text": written})
+
+        def _avatar(self, cid: str) -> None:
+            """The Settings tab's buttons for a character's own picture: draw one now, go back to the
+            card's, or say whether it is to change with what they have and the time of year."""
+            body = self._object()
+            if body is None:
+                return
+            if not avatars or not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            cid, do = int(cid), body.get("do")
+            if do == "draw":
+                if not talk.painter:
+                    return self._error(409, "no image server is linked: give one on the Settings page")
+                if not avatars.draw(cid, _local(store.clock.now()).date(), forced=True):
+                    return self._error(409, "a picture of them is already being drawn")
+            elif do == "card":
+                if not avatars.from_card(cid, card_files.get(cid)):
+                    return self._error(409, "their card file is not a picture")
+                avatars._keep(cid, auto=False)
+            elif do == "auto" and isinstance(body.get("on"), bool):
+                avatars._keep(cid, auto=body["on"])
+            else:
+                return self._error(400, "nothing to do")
+            self._json(200, {"avatar": avatars.view(cid, card_files.get(cid))})
 
         def _upload_card(self) -> None:
             """The dashboard's upload: a card file sent from the browser, kept in the record's own cards
@@ -1515,6 +1612,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             engine.remove(int(cid))
             if talk:
                 talk.forget(int(cid))
+            if avatars:
+                avatars.forget(int(cid))
             card_files.pop(int(cid), None)
             print(f"[{time.strftime('%H:%M')}] dashboard  {name} removed for good", flush=True)
             self._json(200, {"removed": name})
@@ -1636,6 +1735,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._json(200, {"looked": store._now()})
             if path == "/api/setup":
                 return self._setup()
+            if path == "/api/wizard":       # the first steps have been gone through, or passed over
+                if self._object() is None:
+                    return
+                store.set_setting("wizard", {"done": True})
+                return self._json(200, {"done": True})
             if path == "/api/password":
                 return self._password()
             if path == "/api/settings/behaviour":
@@ -1664,8 +1768,12 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._add_card()
             if path == "/api/cards/upload":
                 return self._upload_card()
+            if path == "/api/cards/write":
+                return self._write_card()
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "remove":
                 return self._remove(parts[3])
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "avatar":
+                return self._avatar(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "startover":
                 return self._start_over(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "reimport":
@@ -1748,8 +1856,21 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
 
 
 def run_scheduler(scheduler: Scheduler, stop: threading.Event, interval: float = 20,
-                  notifier: Notifier | None = None) -> None:
+                  notifier: Notifier | None = None, nightly=None, avatars: Avatars | None = None,
+                  card_files: dict | None = None) -> None:
     while not stop.is_set():
+        try:
+            made = nightly() if nightly else None      # tonight's snapshot, once it is due
+            if made:
+                print(f"[{time.strftime('%H:%M')}] snapshot   {made['name']} ({made['size'] / 1_000_000:.1f} MB)"
+                      + (f"; let go of {', '.join(made['removed'])}" if made["removed"] else ""), flush=True)
+        except Exception as e:      # a full disk must not stop the characters' days
+            print(f"snapshot error: {type(e).__name__}: {e}", flush=True)
+        try:
+            if avatars:             # a picture of each of them, drawn again when what it shows has changed
+                avatars.sweep(scheduler.clock.now(), card_files)
+        except Exception as e:
+            print(f"avatar error: {type(e).__name__}: {e}", flush=True)
         try:
             with background():      # all of it gives way to someone talking, and waits longer for the model
                 scheduler.run_due()
@@ -1951,7 +2072,9 @@ def main() -> None:
                             lambda line: print(line, flush=True), push.Pusher(store, root / "push.key"))
     except ValueError as e:
         raise SystemExit(f"--ntfy-url, --ntfy-topic or --public-url will not do: {e}")
-    threading.Thread(target=run_scheduler, args=(scheduler, stop, 20, notifier), daemon=True).start()
+    # A copy of the record every night, kept beside it: the last three, and one from the week before.
+    snapshot_folder = root / "snapshots"
+    nightly = lambda: backup.nightly(store, snapshot_folder, clock.now(), engine.workspace_root)
     try:
         image_params = json.loads(args.image_params) if args.image_params else {}
         if not isinstance(image_params, dict):
@@ -1972,9 +2095,13 @@ def main() -> None:
         raise SystemExit(f"--voice-url (PACH_VOICE_URL): {e}")
     apply_voice_settings(store, talk)
     painter = talk.painter
+    avatars = Avatars(store, talk, root / "avatars", lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True))
+    threading.Thread(target=run_scheduler, args=(scheduler, stop, 20, notifier, nightly, avatars, card_files),
+                     daemon=True).start()
     server = make_server(store, engine, args.host, args.port, card_files, password or None,
                          card_folders, uploads, args.user_name, talk, pictures_started,
-                         model_started, args.api_key, behaviour_started, Account(root / "account.json"), notifier)
+                         model_started, args.api_key, behaviour_started, Account(root / "account.json"), notifier,
+                         snapshot_folder, avatars)
     names = ", ".join(c["name"] for c in store.list_characters()) or "nobody yet"
     print(f"Serving {names} at http://{args.host}:{args.port}/v1  (dashboard: http://{args.host}:{args.port}/, "
           f"feed: http://{args.host}:{args.port}/feed, memories: http://{args.host}:{args.port}/memories)")

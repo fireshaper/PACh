@@ -59,6 +59,12 @@ button, input, textarea { font: inherit; color: inherit; }
 .who b { display: block; font-weight: 600; }
 .who small { display: block; color: var(--soft); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .who > span:not(.face) { min-width: 0; flex: 1; }
+.face.pic { overflow: hidden; padding: 0; background: var(--line); }
+.face.pic img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%; display: block; }
+.avatar { display: flex; gap: 18px; align-items: flex-start; margin: 10px 0; }
+.avatar img { width: 160px; height: 160px; object-fit: cover; object-position: 50% 20%; border-radius: 14px; border: 1px solid var(--line); display: block; }
+.avatar > .face { width: 96px; height: 96px; font-size: 40px; }
+.avatar label { display: block; margin-top: 8px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
 .dot.paused, .dot.asleep { background: var(--faint); } .dot.out_of_budget { background: var(--warn); }
 .foot { color: var(--faint); font-size: 12px; padding: 16px 8px 0; }
@@ -270,10 +276,13 @@ h2 .mark + .mark { margin-left: 12px; }
 .widget .none { margin: 0; text-align: left; font-size: 13px; }
 h2.band { margin-top: 30px; }
 #setup { max-width: 520px; }
-#setup .field { margin: 18px 0 0; }
-#setup .field label { display: block; font: 600 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--soft); margin-bottom: 5px; }
-#setup .field .find { display: block; width: 100%; border-radius: 10px; padding: 9px 12px; font-size: 16px; }
-#setup .field .hint { display: block; margin-top: 5px; }
+:is(#setup, #wizard, #writer) .field { margin: 18px 0 0; }
+:is(#setup, #wizard, #writer) .field label { display: block; font: 600 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--soft); margin-bottom: 5px; }
+:is(#setup, #wizard, #writer) .field .find { display: block; width: 100%; border-radius: 10px; padding: 9px 12px; font-size: 16px; }
+:is(#setup, #wizard, #writer) .field .hint { display: block; margin-top: 5px; }
+#writer .edit { min-height: 0; font: 15px/1.55 var(--serif); border-color: var(--line, var(--soft)); margin-bottom: 6px; }
+#wizard, #writer { max-width: 760px; }
+#wizard select.find { appearance: auto; }
 #setup .tools { margin-top: 22px; }
 .fresh { display: inline-block; font: 600 11px var(--sans); letter-spacing: .04em; color: var(--bg); background: var(--warn);
   border-radius: 999px; padding: 1px 8px; margin-left: 8px; vertical-align: middle; white-space: nowrap; }
@@ -401,6 +410,7 @@ function until(iso) {
 }
 
 const SETTINGS = '!settings';      // the page for every character; no name makes this slug
+const WIZARD = '!setup';           // getting started: the servers PACh talks to, one at a time
 const EVERYONE = '!everyone';      // every character's feed, joined into one
 const GROUP = '!group-', GROUP_NEW = '!group-new';      // a group conversation's page, and the page that makes one
 const current = () => (sel === '+' || (sel && sel[0] === '!') ? null : state.characters.find((c) => slug(c.name) === sel) || state.characters[0]);
@@ -418,7 +428,50 @@ function kindOf(e) {
 const KINDS = [['all', 'Everything'], ['chat', 'Conversation'], ['peer', 'With other characters'], ['life', 'Own life'], ['dream', 'Dreams'], ['mind', 'Reflection'],
   ['action', 'Actions'], ['system', 'System']];
 
-function face(c) { return el('span', { class: 'face' }, c.name.slice(0, 1).toUpperCase()); }
+const avatarSrc = (c) => (c.avatar && c.avatar.v ? `api/characters/${c.id}/avatar?v=${c.avatar.v}` : null);
+/** Their picture, or failing that their initial. */
+function face(c) {
+  const src = avatarSrc(c);
+  return src ? el('span', { class: 'face pic' }, el('img', { src, alt: '', loading: 'lazy' }))
+    : el('span', { class: 'face' }, c.name.slice(0, 1).toUpperCase());
+}
+
+let avatarNote = null;     // { id, text } for the Settings tab's picture of them
+async function avatarDo(c, body) {
+  avatarNote = null;
+  try {
+    const response = await fetch(`api/characters/${c.id}/avatar`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!response.ok) avatarNote = { id: c.id, text: (await response.json()).error.message };
+  } catch { avatarNote = { id: c.id, text: 'PACh did not answer' }; }
+  await refresh();
+  drawBody();
+}
+
+function drawAvatar(c) {
+  const a = c.avatar;
+  if (!a || (!a.v && !a.can_draw && !a.card)) return [];
+  const src = avatarSrc(c);
+  const shows = a.source === 'drawn' ? [a.wearing.length ? `wearing ${a.wearing.join(', ')}` : null, a.occasion ? `for ${a.occasion}` : null].filter(Boolean).join(', ') : '';
+  const says = a.making ? 'Being drawn now. It takes as long as any picture.'
+    : a.source === 'card' ? 'The picture on their card.'
+      : a.source === 'drawn' ? `Drawn by the image server${shows ? `, ${shows}` : ''}.`
+        : a.can_draw ? 'None yet. One is drawn within a minute or so.' : 'None yet.';
+  return [el('h2', {}, `A picture of ${c.name}`),
+    el('div', { class: 'avatar' },
+      src ? el('a', { href: src, target: '_blank', rel: 'noopener' }, el('img', { src, alt: `${c.name}` })) : el('span', { class: 'face' }, c.name.slice(0, 1).toUpperCase()),
+      el('div', {},
+        el('p', { class: 'hint' }, says),
+        a.error && !a.making ? el('p', { class: 'hint bad' }, `The last drawing did not go: ${a.error}`) : null,
+        el('div', { class: 'tools' },
+          a.can_draw ? el('button', { class: 'chip', disabled: a.making ? '' : null, onclick: () => avatarDo(c, { do: 'draw' }) }, a.source === 'drawn' ? 'Draw another' : 'Draw one') : null,
+          a.card && a.source !== 'card' ? el('button', { class: 'chip', onclick: () => avatarDo(c, { do: 'card' }) }, 'Use the card\'s picture') : null,
+          avatarNote && avatarNote.id === c.id ? el('span', { class: 'hint bad' }, `${avatarNote.text[0].toUpperCase()}${avatarNote.text.slice(1)}.`) : null),
+        a.can_draw ? el('label', { class: 'hint' }, el('input', { type: 'checkbox', ...(a.auto ? { checked: '' } : {}),
+          onchange: (ev) => avatarDo(c, { do: 'auto', on: ev.target.checked }) }), ' Draw it again when it would look different') : null)),
+    el('p', { class: 'hint' }, a.can_draw
+      ? `A drawn picture is of ${c.name} as they are now: from how they look in pictures (above), anything among their belongings that would show on them (a scarf, a hat, glasses, a necklace), and the season or a holiday that is near. With the box ticked it is drawn again when one of those changes, and not otherwise. ${a.card ? 'Unticked, the picture stays as it is.' : ''}`
+      : 'With an image server linked on the Settings page, PACh can draw one, and draw it again as their belongings and the time of year change.')];
+}
 
 /** Light to dark or back, kept on this browser from then on in place of what the device asks for. */
 function flipTheme() {
@@ -535,6 +588,98 @@ async function uploadCard(file) {
   draw();
 }
 
+/* -- A card written by the model, one part at a time ------------------------------------------- */
+const CARD_PARTS = [
+  ['description', 'Description', 'Who they are. Everything else is written from this, so read it and change what you like before going on.', 8],
+  ['personality', 'Personality', 'How they are with people, and how they talk.', 4],
+  ['scenario', 'Situation', 'How the two of you know each other, and how things stand now.', 3],
+  ['first_mes', 'First message', 'What they open with.', 4],
+  ['mes_example', 'Example lines', 'Two short exchanges that show their voice. The model copies how these sound more than anything else on the card.', 7],
+  ['looks', 'Looks', 'For pictures: short tags for an image generator.', 2]];
+let draft = { name: '', idea: '', parts: {}, busy: null, note: null, bad: false, all: false };
+const draftParts = () => CARD_PARTS.filter(([p]) => p !== 'looks' || state.pictures);
+
+async function writePart(part) {
+  if (draft.busy) return false;
+  if (!draft.name.trim()) { Object.assign(draft, { note: 'A name for them first, please.', bad: true }); drawAdd(); return false; }
+  Object.assign(draft, { busy: part, note: null, bad: false });
+  drawAdd();
+  let ok = false;
+  try {
+    const response = await fetch('api/cards/write', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: draft.name, idea: draft.idea, part, parts: draft.parts }) });
+    const answer = await response.json();
+    if (!response.ok) throw new Error(answer.error.message);
+    draft.parts[part] = answer.text;
+    ok = true;
+  } catch (e) { Object.assign(draft, { note: `${e.message[0].toUpperCase()}${e.message.slice(1)}.`, bad: true }); }
+  draft.busy = null;
+  if (sel === '+') drawAdd();
+  return ok;
+}
+
+/** Every part not yet written, in order, each from the ones before it. Stops at the first that fails, or on Stop. */
+async function writeRest() {
+  draft.all = true;
+  for (const [part] of draftParts()) {
+    if (!draft.all) break;
+    if ((draft.parts[part] || '').trim()) continue;
+    if (!await writePart(part)) break;
+  }
+  draft.all = false;
+  if (sel === '+') drawAdd();
+}
+
+async function saveDraft() {
+  try {
+    const made = await fetch('api/cards/write', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: draft.name, part: 'file', parts: draft.parts }) });
+    const answer = await made.json();
+    if (!made.ok) throw new Error(answer.error.message);
+    const response = await fetch('api/cards/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(answer.card) });
+    const kept = await response.json();
+    if (!response.ok) throw new Error(kept.error.message);
+    const name = kept.name;
+    draft = { name: '', idea: '', parts: {}, busy: null, all: false, bad: false,
+      note: kept.exists ? `${name} is already here. The new card is now their card file: open their Card tab and press "Read the whole card again" to take it up.`
+        : `${name}'s card is saved, and waits at the top of this page. Press Add beside it.` };
+  } catch (e) { Object.assign(draft, { note: `${e.message[0].toUpperCase()}${e.message.slice(1)}.`, bad: true }); }
+  await refresh();
+  drawAdd();
+  window.scrollTo(0, 0);
+}
+
+function drawWriter() {
+  if (!state.can_upload) return [];
+  const started = Object.values(draft.parts).some((t) => (t || '').trim());
+  const left = draftParts().filter(([p]) => !(draft.parts[p] || '').trim()).length;
+  const part = ([p, title, hint, rows]) => {
+    const has = (draft.parts[p] || '').trim(), mine = draft.busy === p;
+    return el('div', { class: 'field' }, el('label', {}, title),
+      el('textarea', { class: 'edit', rows: String(rows), placeholder: mine ? 'Writing…' : '', disabled: mine ? '' : null,
+        oninput: (ev) => { draft.parts[p] = ev.target.value; } }, draft.parts[p] || ''),
+      el('div', { class: 'tools' },
+        el('button', { class: 'chip', disabled: draft.busy ? '' : null, onclick: () => writePart(p) }, mine ? 'Writing…' : has ? 'Write it again' : 'Write it'),
+        el('small', { class: 'hint' }, hint)));
+  };
+  return [el('h2', {}, 'Have the model write one'),
+    el('p', { class: 'hint' }, 'Give a name and a few words, and the model writes the card a part at a time, each part from the ones before it. Change anything you like as it goes: what you change is what the next part is written from. Nothing is kept until you save it.'),
+    el('div', { id: 'writer' },
+      el('div', { class: 'field' }, el('label', {}, 'Their name'),
+        el('input', { class: 'find', maxlength: '60', value: draft.name, oninput: (ev) => { draft.name = ev.target.value; } })),
+      el('div', { class: 'field' }, el('label', {}, 'A few words about them'),
+        el('textarea', { class: 'edit', rows: '3', maxlength: '3000', placeholder: 'A lighthouse keeper in her fifties on a Scottish island, dry, kind, an old friend of mine. Or nothing at all, and see who turns up.',
+          oninput: (ev) => { draft.idea = ev.target.value; } }, draft.idea)),
+      ...(started || draft.busy ? draftParts().map(part) : []),
+      el('div', { class: 'tools' },
+        draft.all ? el('button', { class: 'chip', onclick: () => { draft.all = false; } }, 'Stop after this part')
+          : left ? el('button', { class: 'chip on', disabled: draft.busy ? '' : null, onclick: writeRest }, started ? `Write the ${left === 1 ? 'last part' : `other ${left} parts`}` : 'Write the card') : null,
+        (draft.parts.description || '').trim() && !draft.busy ? el('button', { class: left ? 'chip' : 'chip on', onclick: saveDraft }, 'Save as a card') : null,
+        started && !draft.busy ? el('button', { class: 'chip', onclick: () => { if (confirm('Throw away what has been written?')) { draft = { name: '', idea: '', parts: {}, busy: null, note: null, bad: false, all: false }; drawAdd(); } } }, 'Start again') : null,
+        draft.note ? el('span', { class: draft.bad ? 'hint bad' : 'hint' }, draft.note) : null),
+      draft.busy ? el('p', { class: 'hint' }, 'Each part is one request to the model server, and takes about as long as a chat reply.') : null)];
+}
+
 /** The page behind "+ Add a character": card files nobody has been made from yet, and a way to send one. */
 function drawAdd() {
   document.documentElement.style.removeProperty('--hue');
@@ -561,6 +706,7 @@ function drawAdd() {
         : el('span', { class: 'hint' }, 'Not available on this server.'),
       picker, addNote ? el('span', { class: addNote.bad ? 'hint bad' : 'hint' }, addNote.text) : null),
     el('p', { class: 'hint' }, 'The file is kept with PACh\'s record on the server, and then waits in the list above.'),
+    ...drawWriter(),
     el('h2', {}, 'Write one of your own'),
     el('div', { class: 'tools' }, el('a', { class: 'chip', href: 'api/cards/template', download: '' }, 'Download a template')),
     el('p', { class: 'hint' }, 'A blank card that says what goes in each part. Fill it in with a text editor, give the character a name, and send it above.'));
@@ -951,9 +1097,18 @@ function drawSettings() {
     state.locked ? el('h2', {}, 'Signed in') : null,
     state.locked ? el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: signOut }, 'Sign out of this browser')) : null,
     state.locked ? el('p', { class: 'hint' }, 'A sign-in lasts a month on each browser. SillyTavern is not signed out: it sends the password itself, as its Custom API Key.') : null,
+    el('h2', {}, 'Getting started'),
+    el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: () => { wiz = null; location.hash = WIZARD; } }, 'Go through the first steps again')),
+    el('p', { class: 'hint' }, 'The model server, the image server and the voice server, asked for one at a time and tested as you go.'),
     el('h2', {}, 'Backup'),
     el('div', { class: 'tools' }, el('a', { class: 'chip on', href: 'api/backup', download: '' }, 'Download a backup')),
     el('p', { class: 'hint' }, 'One zip file with everything PACh keeps: the whole record (conversations, notes, memories, these settings), the pictures and voice notes characters have sent, the files they keep, and each character\'s card as a JSON file. PACh goes on running while it is made. A README inside says how to put it back. The password and the API key are not in it, but your conversations are: keep it somewhere private.'),
+    state.snapshots ? el('h2', {}, 'Nightly snapshots') : null,
+    state.snapshots ? el('div', { class: 'tools' }, state.snapshots.length
+      ? state.snapshots.map(s => el('a', { class: 'chip', href: 'api/snapshots/' + s.name, download: '' },
+          `${new Date(s.day + 'T12:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} · ${(s.size / 1e6).toFixed(1)} MB`))
+      : el('span', { class: 'hint' }, 'None yet. The first is made tonight, after 3 in the morning.')) : null,
+    state.snapshots ? el('p', { class: 'hint' }, 'PACh copies its record every night, after 3 in the morning, and keeps the copies on the server in the snapshots folder beside the record: the last three nights, and one from the week before. Each holds the record, the cards and the files characters keep, but not pictures or voice notes, which the backup above has. Put one back the way its README says. They are on the same disk as the record, so they guard against a mistake, not against losing the disk.') : null,
     el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. The port and the API key are not here: they stay in the .env file. Each character\'s own voice, picture tags, looks and daily limits are on their Card tab.')));
 }
 
@@ -1947,6 +2102,7 @@ function drawOwn(c) {
   const day = (iso) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   return [
     ...FIELDS.filter(([key]) => !FROM_CARD.includes(key)).flatMap(([key, title]) => field(c, key, title)),
+    ...drawAvatar(c),
     el('h2', {}, `Marked by you (${taught.length})`),
     rows(taught.map((e) => el('div', { class: 'row' },
       el('button', { class: 'mark', onclick: () => setMark(c, e, 'none') }, 'Clear'),
@@ -2665,10 +2821,116 @@ function drawSetup() {
   document.getElementById('su-name').focus();
 }
 
+/* -- Getting started: the servers PACh talks to, one at a time, in place of an .env file ------- */
+const WIZ_STEPS = [
+  { g: 'model', title: 'The model that speaks for them', must: true, box: 'Model server',
+    about: 'PACh asks a model server for every reply and every thought a character has: KoboldCpp, llama.cpp, Ollama, or anything else with an OpenAI-style API. Start it on the machine with the graphics card, then give its address here. It usually ends in /v1.',
+    eg: 'http://192.168.1.50:5001/v1', skip: 'Go on with the built-in demo model',
+    found: (t) => `It answers, with ${count(t.models.length, 'model')}.` },
+  { g: 'pictures', title: 'Pictures', box: 'Image server',
+    about: 'With a Stable Diffusion server, characters can send pictures and have a picture of their own. It needs the AUTOMATIC1111 API: A1111 or Forge started with --api --listen, SD.Next, or KoboldCpp with an image model loaded. Leave this out and everything else still works.',
+    eg: 'http://192.168.1.50:7860', skip: 'No pictures for now',
+    found: (t) => `It answers, with ${count(t.checkpoints.length, 'model')}.${t.current ? ` Loaded now: ${t.current}.` : ''}` },
+  { g: 'voice', title: 'Voice notes', box: 'Voice server',
+    about: 'With a Kokoro text-to-speech server (Kokoro-FastAPI), characters can send voice notes. Leave this out and everything else still works.',
+    eg: 'http://192.168.1.50:8880', skip: 'No voice notes for now',
+    found: (t) => `It answers, with ${count(t.voices.length, 'voice')}.` },
+];
+let wiz = null;      // { step, url: { model, pictures, voice }, pick, test, note, bad, busy }
+
+async function wizStart() {
+  wiz = { step: 0, url: {}, pick: '', test: null, note: null, bad: false, busy: false };
+  try {
+    const now = await (await fetch('api/settings', { cache: 'no-store' })).json();
+    for (const { g } of WIZ_STEPS) wiz.url[g] = (now[g] && now[g].values.url) || '';
+    wiz.pick = (now.model && now.model.values.url && now.model.values.model) || '';
+  } catch { /* the boxes start empty */ }
+  drawWizard();
+}
+
+function wizGo(step) { Object.assign(wiz, { step, test: null, note: null, bad: false, busy: false }); drawWizard(); }
+
+async function wizAsk(path, body) {
+  const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error.message);
+  return answer;
+}
+
+async function wizTest() {
+  const { g } = WIZ_STEPS[wiz.step];
+  Object.assign(wiz, { busy: true, note: 'Asking the server…', bad: false, test: null });
+  drawWizard();
+  try {
+    const t = await wizAsk(`api/settings/${g}/test`, { url: wiz.url[g].trim() });
+    if (!t.ok) throw new Error(t.error);
+    Object.assign(wiz, { test: t, note: null });
+    if (g === 'model' && t.models.length && !t.models.includes(wiz.pick)) wiz.pick = t.models[0];
+  } catch (e) { Object.assign(wiz, { note: `That address did not answer as it should: ${e.message}.${g === 'model' && !/\/v1\/?$/.test(wiz.url[g].trim()) ? ' A model server\'s address usually ends in /v1.' : ''}`, bad: true }); }
+  wiz.busy = false;
+  drawWizard();
+}
+
+async function wizSave() {
+  const { g } = WIZ_STEPS[wiz.step];
+  try {
+    await wizAsk(`api/settings/${g}`, g === 'model' ? { url: wiz.url[g].trim(), model: wiz.pick || 'local' } : { url: wiz.url[g].trim() });
+  } catch (e) { Object.assign(wiz, { note: `${e.message[0].toUpperCase()}${e.message.slice(1)}.`, bad: true }); return drawWizard(); }
+  wizGo(wiz.step + 1);
+}
+
+async function wizDone(to) {
+  try { await fetch('api/wizard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"done": true}' }); } catch { /* asked again next time */ }
+  wiz = null;
+  await refresh();
+  location.hash = to;
+}
+
+function drawWizard() {
+  document.documentElement.style.removeProperty('--hue');
+  document.title = 'Getting started · PACh';
+  const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting');
+  const head = (sub) => el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'Getting started'), el('div', { class: 'sub' }, sub)));
+  if (!wiz) { main.replaceChildren(el('div', { id: 'wizard' }, head('Loading…'))); return wizStart(); }
+  const S = WIZ_STEPS[wiz.step], last = wiz.step >= WIZ_STEPS.length;
+  const back = wiz.step ? el('button', { class: 'chip', onclick: () => wizGo(wiz.step - 1) }, 'Back') : null;
+  if (last) {
+    return main.replaceChildren(el('div', { id: 'wizard' }, head(`Step ${WIZ_STEPS.length + 1} of ${WIZ_STEPS.length + 1}`),
+      el('h2', {}, 'Somebody to talk to'),
+      el('p', { class: 'hint' }, 'PACh is ready. What it needs now is a character: a card file (.json or .png) from anywhere character cards are shared, one you write yourself from the template, or one the model writes with you from a few words.'),
+      el('div', { class: 'tools' }, el('button', { class: 'chip on', onclick: () => wizDone('+') }, 'Add a character'), back),
+      el('p', { class: 'hint' }, 'Everything here can be changed later on the Settings page, which also has the rest: how often characters are looked in on, when they sleep, notifications, your password, backups.')));
+  }
+  const input = el('input', { class: 'find', type: 'url', placeholder: S.eg, value: wiz.url[S.g] || '',
+    oninput: (ev) => { wiz.url[S.g] = ev.target.value; wiz.test = null; },
+    onkeydown: (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); wizTest(); } } });
+  const models = S.g === 'model' && wiz.test && wiz.test.models.length > 1
+    ? el('div', { class: 'field' }, el('label', {}, 'Model'),
+        el('select', { class: 'find', onchange: (ev) => { wiz.pick = ev.target.value; } },
+          wiz.test.models.map((m) => el('option', { value: m, selected: m === wiz.pick ? '' : null }, m))),
+        el('small', { class: 'hint' }, 'The server has several. This is the one that will speak.')) : null;
+  main.replaceChildren(el('div', { id: 'wizard' }, head(`Step ${wiz.step + 1} of ${WIZ_STEPS.length + 1}`),
+    el('h2', {}, S.title),
+    el('p', { class: 'hint' }, S.about),
+    el('div', { class: 'field' }, el('label', {}, S.box), input,
+      el('small', { class: 'hint' }, `Like ${S.eg}. As the machine PACh runs on reaches it: "localhost" there means PACh's own machine, or its own container.`)),
+    wiz.test ? el('p', { class: 'hint' }, S.found(wiz.test)) : null,
+    models,
+    wiz.note ? el('p', { class: wiz.bad ? 'hint bad' : 'hint' }, wiz.note) : null,
+    el('div', { class: 'tools' },
+      wiz.test ? el('button', { class: 'chip on', onclick: wizSave }, 'Use it and go on')
+        : el('button', { class: 'chip on', disabled: wiz.busy ? '' : null, onclick: wizTest }, 'Test it'),
+      back,
+      el('button', { class: 'chip', onclick: () => wizGo(wiz.step + 1) }, S.skip)),
+    S.must ? el('p', { class: 'hint' }, 'The demo model only has a few stock lines. It is there to show the pages working, not to talk to.') : null));
+  if (!wiz.test && !wiz.busy) input.focus();
+}
+
 function draw() {
   if (!state) return;
   if (state.setup) return drawSetup();
-  if (!state.characters.length && sel !== SETTINGS) sel = '+';       // nobody yet: only the pages that need nobody
+  if (state.wizard && sel === null) sel = WIZARD;       // new, with nothing set: the servers first
+  if (!state.characters.length && sel !== SETTINGS && sel !== WIZARD) sel = '+';       // nobody yet: only the pages that need nobody
   if (sel === null && state.characters.length > 1) sel = EVERYONE;      // several of them: open on what they have all been doing
   if (sel !== EVERYONE) everyOpen = false;
   drawSide();
@@ -2677,7 +2939,8 @@ function draw() {
       const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting');
       sets = null; drawSettings(); loadSettings();
     }
-  } else if (sel === '+') { const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting'); drawAdd(); }
+  } else if (sel === WIZARD) { if (!document.getElementById('wizard')) drawWizard(); }
+  else if (sel === '+') { const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting'); drawAdd(); }
   else if (sel === GROUP_NEW) {     // drawn once: nothing is rebuilt under the boxes being filled in
     if (!document.getElementById('newgroup')) {
       const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting'); drawNewGroup();
@@ -2702,7 +2965,7 @@ async function refresh() {
     const body = await response.text();
     failed = false;
     const same = body.replace(/"now": ?"[^"]*"/, '');     // the time alone is no reason to redraw
-    const typing = document.activeElement && document.activeElement.classList.contains('calls');
+    const typing = document.activeElement && (document.activeElement.classList.contains('calls') || document.activeElement.closest('#writer'));
     if (same !== lastBody && !editing && !typing) {     // nothing is redrawn under a box being typed in
       lastBody = same;
       state = JSON.parse(body);
