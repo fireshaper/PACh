@@ -327,7 +327,10 @@ def message_user(ctx: ToolContext, args: dict) -> str:
     # message to them in their own conversation. Who it is written to is read from how it opens, and
     # from a "to" it was not asked for.
     user = ctx.config.user_name
-    text = habits.own_words(text, ctx.name, [user], keep=True) or text     # no "Ada:" in front of it
+    own = habits.own_words(text, ctx.name, [user])      # no "Ada:" in front of it, and nothing under the user's name
+    if not own:
+        raise ToolError(f"that is written as {user}'s words, under their name. Write what you say to {user}, as yourself")
+    text = own
     named = str(args.get("to") or args.get("recipient") or "").strip().lower()
     for name in ctx.others or {}:
         if name.lower() == user.lower():

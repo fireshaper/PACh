@@ -545,6 +545,19 @@ def _denied(text: str, has: dict[str, str]) -> list[tuple[str, str, str]]:
     return out
 
 
+def _spoken_to(text: str, name: str) -> bool:
+    """Whether these words are said to the character and not by her: they call her by her own name
+    ("I missed you, Cade." or "Cade, are you there?"). It is how a model sounds when it has gone on
+    to write the user's side. What she does between asterisks is hers and is not looked at."""
+    first = re.escape((name.split() or [""])[0])
+    if not first:
+        return False
+    said = re.sub(r"\*[^*]*\*", " ", text)
+    return bool(re.search(rf"(?i),\s*{first}\s*[.!?]", said) or re.search(
+        rf"(?im)(?:^|[.!?][\"”]?\s+)[\"“]?{first},\s+(?:you|your|you're|I|I'm|we|can|could|would|will|do|did|are|"
+        rf"is|what|why|how|where|when|please|listen|look|stop|come|wait|no|yes|hey)\b", said))
+
+
 def _listed(names: list[str], joint: str = "and") -> str:
     """Names as they are said in a sentence: "Ada", "Ada and Bo", "Ada, Bo and Cy"."""
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" {joint} {names[-1]}" if names else "nobody"
@@ -851,7 +864,7 @@ class TickEngine:
 
         def clean(raw: str, last: bool = False) -> str:
             # Her own label off; the model going on to write someone else's line is cut there.
-            return _drop_doubled(_one_moment(habits.own_words(raw, name, voices, keep=last)))
+            return _drop_doubled(_one_moment(habits.own_words(raw, name, voices)))
 
         tick_id = self.store.start_tick(cid, "group")
         self._sleeping.discard(cid)
@@ -1236,7 +1249,7 @@ class TickEngine:
         def clean(raw: str, last: bool = False) -> str:
             # "Ada:" or "I:" in front of her words comes off, and anything the model went on to
             # write for the user, under their name, is not hers and is dropped.
-            return _drop_doubled(_one_moment(habits.own_words(raw, char["name"], [cfg.user_name], keep=last)))
+            return _drop_doubled(_one_moment(habits.own_words(raw, char["name"], [cfg.user_name])))
 
         earlier = opening + [m["content"] for m in window[-6:]]
         own_turns = opening + [m["content"] for m in before + window if m["role"] == "assistant"]
@@ -1268,6 +1281,7 @@ class TickEngine:
         leave_out = {"banned": resting} if resting else {}
         has = self._has(char)
         audit_wrong: list[str] = []
+        audit_theirs: list[str] = []
         text, tokens, attempts = "", noticing, []
         for attempt in range(3):
             if attempt == 0:
@@ -1279,6 +1293,18 @@ class TickEngine:
             tokens += reply.tokens
             attempts.append(reply.text)
             raw = without_repeat(clean(reply.text, attempt == 2))
+            # The model has written the user's side: under their name, which leaves nothing of hers,
+            # or with no name on it, speaking to her. Those are not her words and are never sent as
+            # hers. She is told whose turn it is and asked again.
+            theirs = (not raw and bool(reply.text.strip())) or _spoken_to(raw, char["name"])
+            if theirs and (attempt < 2 or not raw):
+                audit_theirs.append(reply.text[:200])
+                note = (f"\n## Whose words\nYou wrote {cfg.user_name}'s side of the conversation. {cfg.user_name} "
+                        f"writes their own lines. Write only what {char['name']} says and does in answer to "
+                        f"{cfg.user_name}'s latest message, as {char['name']}.")
+                if note not in system:
+                    system, folded = system + note, folded + note
+                continue
             if worn or resting:
                 cut = habits.strip(raw, worn, resting)
                 if len(cut) < 20 <= len(raw) and attempt < 2:      # little else in it: written again
@@ -1301,7 +1327,7 @@ class TickEngine:
             for sentence, *_ in wrong:              # still at it: the sentences go
                 raw = raw.replace(sentence, "").strip() or raw
             if is_echo(raw):
-                text = raw
+                text = raw or text
                 continue
             # A reply that is mostly new can still reuse whole sentences from her earlier turns.
             text = _drop_recycled(raw, own_turns)
@@ -1309,6 +1335,13 @@ class TickEngine:
                 break
             text = raw
 
+        if not text.strip():
+            # Every attempt was the user's side. Nothing is sent; their message stays, to be asked again.
+            why = f"the model wrote {cfg.user_name}'s side of the conversation and not {char['name']}'s"
+            self.store.end_tick(tick_id, "error", tokens,
+                                noticed + [{"purpose": "chat", "system": system, "messages": window,
+                                            "responses": attempts, "tokens": tokens - noticing, "error": why}])
+            return TickResult(tick_id, "error", tokens, error=why)
         habits.rest(self.store, cid, text, own_turns, (char["name"], cfg.user_name),
                     " ".join(m["content"] for m in window[-3:] if m["role"] == "user"), counts=not regen)
         self._mark_raised(char, text, topics)
@@ -1329,7 +1362,8 @@ class TickEngine:
                             noticed + [{"purpose": "chat", "system": system, "messages": window,
                                         "responses": attempts, "tokens": tokens - noticing,
                                         **({"banned": resting} if resting else {}),
-                                        **({"against_card": audit_wrong} if audit_wrong else {})}])
+                                        **({"against_card": audit_wrong} if audit_wrong else {}),
+                                        **({"as_user": audit_theirs} if audit_theirs else {})}])
         return TickResult(tick_id, "replied", tokens, reply=text)
 
     def reword(self, cid: int, old: str, new: str, message_id: int | None = None) -> None:
@@ -2323,7 +2357,7 @@ class TickEngine:
             reply = self.main.chat(system, turns, 220)
             self.store.charge(who, "auto", reply.tokens, "meeting", ticks[who])
             tokens[who] += reply.tokens
-            text = habits.own_words(reply.text, chars[who]["name"], [chars[whom]["name"]], keep=True)
+            text = habits.own_words(reply.text, chars[who]["name"], [chars[whom]["name"]])
             text = " ".join(re.split(r"(?<=[.!?*\"])\s+", _drop_doubled(_one_moment(text)))[:4])[:600]
             audit.append({"purpose": "meeting", "speaker": chars[who]["name"], "system": system, "response": reply.text,
                           "tokens": reply.tokens})

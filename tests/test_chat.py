@@ -2296,6 +2296,36 @@ class TalkTests(Base):
         self.script("Take your coat off and sit by the fire.", purpose="chat")
         view = self.talk.send(self.cid, "It is pouring out there")
         self.assertEqual(self.shown(view)[-1], ("self", "Take your coat off and sit by the fire."))
+        self.assertIn("## Whose words", self.model.calls[-1][1])
+
+    def test_words_written_as_the_user_are_never_sent_as_hers(self):
+        from pach import engine
+        for theirs in ("I missed you, Ada.", "Ada, are you still there?", "That was a long day. Ada, can you hear me?"):
+            self.assertTrue(engine._spoken_to(theirs, "Ada Lovelace"), theirs)
+        for hers in ("I missed you, Rory.", "*Ada, still smiling, sets down the cup.* Sit.", "They call me Ada, mostly.",
+                     "Ada is what my mother called me."):
+            self.assertFalse(engine._spoken_to(hers, "Ada Lovelace"), hers)
+        # With no name in front of it, but said to her: asked again, and told whose turn it is.
+        self.script("I have been thinking about you all day, Ada. I walked home in the rain.", purpose="chat")
+        self.script("You walked home in that? Come and get warm.", purpose="chat")
+        view = self.talk.send(self.cid, "I walked home in the rain")
+        self.assertEqual(self.shown(view)[-1], ("self", "You walked home in that? Come and get warm."))
+        self.assertIn("You wrote Rory's side of the conversation", self.model.calls[-1][1])
+        # Three times under the user's name: nothing is sent as hers. Their message stays to ask again.
+        for _ in range(3):
+            self.script("Rory: I hang my coat by the door and sit down.", purpose="chat")
+        before = len([e for e in self.store.feed(self.cid) if e["type"] == "chat" and e["provenance"] == "self"])
+        self.talk.send(self.cid, "Is the fire lit?")
+        said = [e["text"] for e in self.store.feed(self.cid) if e["type"] == "chat" and e["provenance"] == "self"]
+        self.assertEqual(len(said), before)
+        self.assertFalse(any("hang my coat" in t for t in said))
+        # And a message she starts herself is not sent if it is written under their name.
+        sent = len(self.store.outbox(self.cid))
+        self.script(json.dumps({"reason": "thinking of them", "action": "message_user",
+                                "args": {"text": "Rory: I was just thinking of you."}}),
+                    json.dumps({"reason": "done", "action": "sleep"}), purpose="decide")
+        self.engine.tick(self.cid, "timer")
+        self.assertEqual(len(self.store.outbox(self.cid)), sent)
 
     def test_she_does_not_deny_someone_the_card_gives_her(self):
         from pach import engine
