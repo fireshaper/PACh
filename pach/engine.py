@@ -470,6 +470,11 @@ def _tidy(history: list[dict]) -> list[dict]:
     return out
 
 
+# She did tell them, as against meaning to: "told Flynn", not "can't wait to tell Flynn".
+_TOLD = re.compile(r"(?i)\b(?:told|talked|spoke|shared|mentioned|confided|confessed|discussed|opened up|"
+                   r"brought (?:it |this |that )?up)\b")
+
+
 def _recent(turns: list[dict], most: int = 12_000, step: int = 4_000) -> list[dict]:
     """The latest of a conversation, by length. Older messages are let go a stretch at a time and
     not one with every reply: a model server that keeps what it has read can only do so while the
@@ -1357,7 +1362,7 @@ class TickEngine:
             return TickResult(tick_id, "error", tokens, error=why)
         habits.rest(self.store, cid, text, own_turns, (char["name"], cfg.user_name),
                     " ".join(m["content"] for m in window[-3:] if m["role"] == "user"), counts=not regen)
-        self._mark_raised(char, text, topics)
+        self._mark_raised(char, text, talk=" ".join(m["content"] for m in window))
         if regen:
             said_in = chats[-1]["id"]
             self.store.update_event_text(said_in, f"{char['name']}: {text}")
@@ -1735,28 +1740,46 @@ class TickEngine:
                                           "something you remember.", "it comes round today")
                 return
 
-    def _mark_raised(self, char: dict, said: str, among: list[dict] | None = None, first: bool = False) -> None:
+    def _mark_raised(self, char: dict, said: str, among: list[dict] | None = None, first: bool = False,
+                     talk: str = "") -> None:
         """Take off her list what she has just brought up with the user. Without this a thing stays
         "to bring up" after she has, and at her next wake-up she writes to them about it again.
 
         A topic counts as brought up when what she said shares enough of its distinctive words. For
         something the user said was coming up, those are the words of their own sentence. With
         `first`, a message she started that matched nothing closely still counts against the topic
-        it is nearest to, so that one worded differently every time is retired like any other."""
+        it is nearest to, so that one worded differently every time is retired like any other.
+
+        `talk` is the conversation going on, both sides. Something she wanted to tell them is seldom
+        told in one reply: it comes out over several, and in their questions about it. A topic most
+        of which has been gone over in the conversation is done, whichever reply it was in."""
         cid, cfg = char["id"], char["config"]
         skip = memory.names(char["name"], cfg.user_name)
         mine = memory.stems(said, skip)
+        whole = memory.stems(talk, skip) | mine if talk else set()
         nearest, most = None, 0
         for t in self.store.open_topics(cid) if among is None else among:
             quoted = re.findall(r'"([^"]+)"', t["text"])
-            key = memory.stems(" ".join(quoted) or t["text"], skip)
+            key = memory.stems(" ".join(quoted), skip) if quoted else memory.subject(t["text"], skip)
             shared = len(key & mine)
-            if key and (shared >= 3 or shared / len(key) >= (0.3 if quoted else 0.5)):
+            over = len(key & whole) if not quoted else 0      # their own sentence, quoted, is not her raising it
+            if key and (shared >= 3 or shared / len(key) >= (0.3 if quoted else 0.5)
+                        or (over >= 3 and over / len(key) >= 0.6)):
                 self.store.close_topic(cid, t["id"], "raised")
             elif shared > most:
                 nearest, most = t, shared
         if first and nearest:
             self.store.offer_topics(cid, [nearest["id"]], cfg.topic_offers)
+
+    def _mark_told(self, char: dict, text: str) -> None:
+        """She has written down that she told the user something: "I told Flynn about the boy in my
+        class". Whatever she said in the conversation itself, that is no longer waiting to be said."""
+        user = char["config"].user_name.split()
+        if not user:
+            return
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+            if re.search(rf"(?i)\b{re.escape(user[0])}\b", sentence) and _TOLD.search(sentence):
+                self._mark_raised(char, sentence)
 
     def forget_ahead(self, cid: int, aid: int) -> dict | None:
         """The user takes something off the list of what the character will ask after."""
@@ -2263,6 +2286,8 @@ class TickEngine:
                     if action == "message_user":
                         # What she has now written to them about is no longer waiting to be brought up.
                         self._mark_raised(char, str(args.get("text", "")), first=True)
+                    elif action == "note_event":
+                        self._mark_told(char, str(args.get("text", "")))
                 except ToolError as e:
                     outcome = f"error: {e}"
                     if action == "note_event" and focus:
@@ -2964,6 +2989,7 @@ class TickEngine:
                     self.store.add_event(cid, "observation", f"Will remember: {' '.join(fact.split())}", tick_id,
                                          importance=0.5, provenance="system")
         self._keep_things(char, data.get("things"), window, tick_id)
+        self._mark_told(char, notes)
         self.store.add_event(cid, "reflection", f"Updated self-notes (v{version}): {notes}", tick_id,
                              importance=0.6, meta={"cites": cites, "audit": audit})
         return True

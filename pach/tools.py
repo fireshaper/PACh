@@ -142,7 +142,7 @@ def _said_before(new: str, old: str) -> bool:
     if a == b or _contained(new, old, 0.6) or difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.8:
         return True
     mine = _words(new)
-    return len(mine) >= 4 and len(mine & _words(old)) / len(mine) >= 0.7
+    return len(mine) >= 4 and len(mine & _words(old)) / len(mine) >= 0.6
 
 
 def _restates(text: str, source: str) -> bool:
@@ -574,8 +574,13 @@ def topic_add(ctx: ToolContext, args: dict) -> str:
     if not text:
         raise ToolError("text is required")
     topics = ctx.store.open_topics(ctx.character_id)
+    skip = memory.names(ctx.name, ctx.config.user_name)
+    mine = memory.subject(text, skip)
     for t in ctx.store.recent_topics(ctx.character_id):
-        if _contained(text, t["text"]):
+        # The same thing in other words is the same thing: "my new crush on the boy in my class",
+        # then "my new feelings for the boy in my class". Listed twice, it is brought up twice.
+        again = len(mine) >= 3 and len(mine & memory.subject(t["text"], skip)) / len(mine) >= 0.6
+        if _contained(text, t["text"]) or again:
             raise ToolError("that is already on your list" if t["status"] == "open"
                             else f"you already had that on your list and it was {t['status']}; leave it")
     if len(topics) >= ctx.config.max_open_topics:

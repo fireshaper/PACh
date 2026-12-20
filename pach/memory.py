@@ -29,6 +29,15 @@ def stems(text: str, skip: frozenset[str] = frozenset()) -> set[str]:
     return out
 
 
+# How a thing to bring up is worded, whatever it is about: "I want to tell them about ...".
+_ASKING = frozenset("want tell share bring ask talk mention know hear excited news".split())
+
+
+def subject(text: str, skip: frozenset[str] = frozenset()) -> set[str]:
+    """What a thing to bring up is about: its distinctive words, without the wanting and telling."""
+    return stems(text, skip) - _ASKING
+
+
 def names(*people: str) -> frozenset[str]:
     """The character's and user's names: in every memory, so useless for telling them apart."""
     return frozenset(stems(" ".join(people)))

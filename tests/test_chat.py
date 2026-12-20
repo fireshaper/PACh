@@ -1046,6 +1046,44 @@ class ChatTests(Base):
             history.append({"role": "assistant", "content": "Mm."})
         self.assertEqual(self.store.open_topics(cid), [])
 
+    def test_what_came_out_over_a_conversation_is_no_longer_waiting_to_be_said(self):
+        cid = self.wren(topic_offers=50)
+        self.store.add_topic(cid, "I want to tell Rory about my new crush on the boy in my class")
+        self.store.add_topic(cid, "I want to tell Rory about the cookies I baked for the fair")
+        self.store.add_topic(cid, "I want to ask Rory how the harbour survey went")
+        history = [{"role": "user", "content": "You look pleased with yourself."}]
+        self.script("There is somebody in my class.", purpose="chat")
+        self.engine.chat(cid, list(history))
+        self.assertEqual(len(self.store.open_topics(cid)), 3)       # one word of it is not the telling
+        history += [{"role": "assistant", "content": "There is somebody in my class."},
+                    {"role": "user", "content": "A boy? Do you have a crush on him?"}]
+        self.script("Maybe. He sits by the window.", purpose="chat")
+        self.engine.chat(cid, list(history))
+        # The oldest of three, never one of the two shown to her, and told across two replies.
+        self.assertEqual([t["text"][:31] for t in self.store.open_topics(cid)],
+                         ["I want to tell Rory about the c", "I want to ask Rory how the harb"])
+
+    def test_the_same_thing_in_other_words_is_not_listed_twice(self):
+        cid = self.wren()
+        self.script(act("topic_add", text="I want to tell Rory about my new crush on the boy in my class"))
+        self.engine.tick(cid, "timer")
+        self.script(act("topic_add", text="I want to tell Rory about my new feelings for the boy in my class"))
+        self.assertEqual(self.engine.tick(cid, "timer").actions, [])
+        self.script(act("topic_add", text="I want to tell Rory about the cookies I baked for the fair"))
+        self.assertEqual(self.engine.tick(cid, "timer").actions, ["topic_add"])
+
+    def test_noting_that_she_told_them_takes_it_off_her_list(self):
+        cid = self.wren()
+        self.store.add_topic(cid, "I want to tell Rory about my new feelings for the boy in my class")
+        self.store.add_topic(cid, "I want to tell Rory about the cookies I baked for the fair")
+        self.script(act("note_event", text="I can't wait to tell Rory about the cookies I baked for the fair."))
+        self.engine.tick(cid, "timer")
+        self.assertEqual(len(self.store.open_topics(cid)), 2)       # meaning to is not having done it
+        self.script(act("note_event", text="I told Rory about the feelings I have for the boy in my class, "
+                                           "and he seemed happy for me."))
+        self.engine.tick(cid, "timer")
+        self.assertEqual([t["text"][-8:] for t in self.store.open_topics(cid)], ["the fair"])
+
     def test_regenerate_replaces_the_reply_and_does_not_double_log(self):
         cid = self.wren()
         history = [{"role": "user", "content": "Did you open the letter?"}]
