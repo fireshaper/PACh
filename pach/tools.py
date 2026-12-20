@@ -375,6 +375,13 @@ PEER_WAIT = timedelta(hours=12)       # having spoken, she waits this long for a
 PEER_DELAY = timedelta(minutes=10)    # how soon the other is woken to hear it
 
 
+def _said_between(text: str, thread: list[dict]) -> bool:
+    """Whether this has already been said between the two of them, by either. A model shown what the
+    other wrote hands it back as its own answer."""
+    return any(_contained(text, e["text"].partition(": ")[2]) or _same_subject(text, e["text"].partition(": ")[2], 0.8)
+               for e in thread)
+
+
 def message_character(ctx: ToolContext, args: dict) -> str:
     """Say something to another character in the same world. Every limit on it is here, in code: it is
     two models talking to each other, and nothing else would stop them."""
@@ -399,8 +406,7 @@ def message_character(ctx: ToolContext, args: dict) -> str:
     thread = ctx.store.between(ctx.character_id, other, 8)
     if thread and thread[-1]["provenance"] == "self" and ctx.clock.now() - parse(thread[-1]["ts"]) < PEER_WAIT:
         raise ToolError(f"you have said your piece to {name} and they have not answered yet. Wait for them")
-    if any(_contained(text, e["text"].partition(": ")[2]) or _same_subject(text, e["text"].partition(": ")[2], 0.8)
-           for e in thread):
+    if _said_between(text, thread):
         raise ToolError(f"that has already been said between you and {name}; nothing sent. Say something new, or sleep")
     kind = {"reply": True} if reply else {}
     ctx.store.add_event(ctx.character_id, "peer", f"To {name}: {text}", ctx.tick_id, importance=0.5,
@@ -447,7 +453,9 @@ def meet_character(ctx: ToolContext, args: dict) -> str:
             raise ToolError(f"{whose} already met someone today. Leave it until tomorrow")
     text = " ".join(re.split(r"(?<=[.!?])\s+", str(args.get("text", "")).strip())[:3])[:500]
     if had:      # they asked: this is yes
-        said = text if len(text) >= 2 else f"Yes. I will see you at {had['place']}."
+        # Their own asking handed back is not an answer; the yes still goes, in plain words.
+        fresh = len(text) >= 2 and not _said_between(text, ctx.store.between(ctx.character_id, other, 8))
+        said = text if fresh else f"Yes. I will see you at {had['place']}."
         meta = {"reply": True, "meeting": had["id"]}
         ctx.store.add_event(ctx.character_id, "peer", f"To {name}: {said}", ctx.tick_id, importance=0.5,
                             meta={"with": other, **meta})
@@ -466,6 +474,8 @@ def meet_character(ctx: ToolContext, args: dict) -> str:
     thread = ctx.store.between(ctx.character_id, other, 8)
     if thread and thread[-1]["provenance"] == "self" and now - parse(thread[-1]["ts"]) < PEER_WAIT:
         raise ToolError(f"you have said your piece to {name} and they have not answered yet. Wait for them")
+    if _said_between(text, thread):
+        raise ToolError(f"that has already been said between you and {name}; nothing sent. Ask in new words, or sleep")
     mid = ctx.store.add_meeting(ctx.character_id, other, place)
     ctx.store.add_event(ctx.character_id, "peer", f"To {name}: {text}", ctx.tick_id, importance=0.5,
                         meta={"with": other, "meeting": mid})

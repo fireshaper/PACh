@@ -308,6 +308,23 @@ class SameWorldTests(Base):
 
     ASK = "Come down to the harbour wall on Thursday? I have the oil for you."
 
+    def test_her_asking_handed_back_is_not_his_answer(self):
+        self.meet(self.ada, "Bo", "the harbour wall", self.ASK)
+        self.clock.advance(timedelta(minutes=11))
+        # He says yes in her words: the yes goes, the words do not.
+        self.script(act("meet_character", to="Ada", text="Hey Ada, " + self.ASK))
+        self.sched.run_due()
+        self.assertEqual(self.store.open_meeting(self.ada, self.bo)["status"], "agreed")
+        self.assertEqual(self.between(self.ada, self.bo)[-1], "Bo: Yes. I will see you at the harbour wall.")
+        # Nor is an asking sent that only says again what one of them has said.
+        cy = self.store.create_character("Cy", {"description": "A ferryman.", "world": self.store.get_character(self.ada)["seed_card"].get("world", "")},
+                                         self.store.get_character(self.ada)["config"])
+        self.say(self.ada, "Cy", "The tide is late today and the ferry with it.")
+        self.clock.advance(timedelta(hours=2))
+        self.engine.meet_cap = 3
+        told = self.meet(cy, "Ada", "the slip", "The tide is late today and the ferry with it.")
+        self.assertIn("already been said between you and Ada", told)
+
     def test_two_agree_to_meet_and_the_meeting_is_played_a_line_each_in_turn(self):
         self.engine.meet_lines = 6
         self.engine.tick(self.ada, "timer")
