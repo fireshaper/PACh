@@ -28,7 +28,8 @@ class ModelBackend(Protocol):
         ...
 
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
-             temperature: float | None = None, banned: list[str] | None = None) -> ModelReply:
+             temperature: float | None = None, banned: list[str] | None = None,
+             late: str | None = None) -> ModelReply:
         """A free-text, in-character reply to a conversation. `banned` is phrases the server is
         asked not to write, where it can do that."""
         ...
@@ -143,6 +144,7 @@ class OpenAICompatBackend:
         self.api_key = api_key
         self.timeout = timeout or self.WAIT
         self.json_mode = json_mode  # have the server hold wake-up and reflection replies to their JSON shape
+        self._late_first = False    # set once the server has refused instructions after the conversation
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:
         # Without a limit a rambling reply runs to the server's maximum, which on a slow machine
@@ -151,22 +153,41 @@ class OpenAICompatBackend:
                           self.MAX_TOKENS.get(purpose, 800), self.SCHEMAS.get(purpose) if self.json_mode else None)
 
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
-             temperature: float | None = None, banned: list[str] | None = None) -> ModelReply:
-        turns = [{"role": "system", "content": system}, *messages]
-        if not banned:
-            return self._post(turns, max_tokens, None, temperature, self.chat_params)
-        # KoboldCpp reads `banned_tokens` as phrases it must not write: it backs up and tries other
-        # words when one starts to appear. Any already set on the Settings page are kept.
-        set_already = self.chat_params.get("banned_tokens")
-        extra = {**self.chat_params,
-                 "banned_tokens": [*(set_already if isinstance(set_already, list) else []), *banned][:self.BANNED_MOST]}
+             temperature: float | None = None, banned: list[str] | None = None,
+             late: str | None = None) -> ModelReply:
+        # `late` is what changes from one reply to the next. It is sent after the conversation, just
+        # ahead of the newest message: a server that keeps what it has already read (KoboldCpp does)
+        # then finds the request beginning as the last one did, and reads only what is new.
+        def turns() -> list[dict]:
+            if not late:
+                return [{"role": "system", "content": system}, *messages]
+            if self._late_first:
+                return [{"role": "system", "content": system + "\n" + late}, *messages]
+            return [{"role": "system", "content": system}, *messages[:-1],
+                    {"role": "system", "content": late}, *messages[-1:]]
+
+        extra = self.chat_params
+        if banned:
+            # KoboldCpp reads `banned_tokens` as phrases it must not write: it backs up and tries other
+            # words when one starts to appear. Any already set on the Settings page are kept.
+            set_already = self.chat_params.get("banned_tokens")
+            extra = {**self.chat_params, "banned_tokens": [*(set_already if isinstance(set_already, list) else []),
+                                                           *banned][:self.BANNED_MOST]}
         try:
-            return self._post(turns, max_tokens, None, temperature, extra)
+            return self._post(turns(), max_tokens, None, temperature, extra)
         except ModelError as e:
-            if "HTTP Error 4" not in str(e):
+            if "HTTP Error 4" not in str(e) or not (banned or (late and not self._late_first)):
                 raise
+        if banned:
             # A server that will not take a field it does not know: asked again without it.
-            return self._post(turns, max_tokens, None, temperature, self.chat_params)
+            try:
+                return self._post(turns(), max_tokens, None, temperature, self.chat_params)
+            except ModelError as e:
+                if "HTTP Error 4" not in str(e) or not late or self._late_first:
+                    raise
+        # A server that will not have instructions anywhere but first: from now on they all go there.
+        self._late_first = True
+        return self._post(turns(), max_tokens, None, temperature, self.chat_params)
 
     def busy(self) -> bool:
         """Whether the model server is at work on something or has a queue, as KoboldCpp reports it.
@@ -222,6 +243,7 @@ class ScriptedModel:
     calls: list[tuple[str, str, str]] = field(default_factory=list)
     tokens_per_call: int | None = None
     banned: list[list[str]] = field(default_factory=list)      # what each chat reply was asked to leave out
+    heads: list[str] = field(default_factory=list)             # the part of each chat request sent ahead of the conversation
 
     DEFAULTS = {
         "triage": '{"act": true}',
@@ -248,8 +270,10 @@ class ScriptedModel:
         return ModelReply(text, tokens)
 
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
-             temperature: float | None = None, banned: list[str] | None = None) -> ModelReply:
-        self.calls.append(("chat", system, json.dumps(messages)))
+             temperature: float | None = None, banned: list[str] | None = None,
+             late: str | None = None) -> ModelReply:
+        self.calls.append(("chat", system + ("\n" + late if late else ""), json.dumps(messages)))
+        self.heads.append(system)
         self.banned.append(list(banned or []))
         queue = self.replies.get("chat") or []
         text = queue.pop(0) if queue else "Mm."
@@ -270,7 +294,8 @@ class DemoModel:
         return ModelReply(text, estimate_tokens(system, user, text))
 
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
-             temperature: float | None = None, banned: list[str] | None = None) -> ModelReply:
+             temperature: float | None = None, banned: list[str] | None = None,
+             late: str | None = None) -> ModelReply:
         text = "I was just writing. (This is the built-in demo model; pass --base-url to use a real one.)"
         if "all together" in system[:200]:      # a group conversation: something new each time, so it is not an echo
             self.n += 1

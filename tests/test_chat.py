@@ -1012,7 +1012,7 @@ class ChatTests(Base):
         self.engine.chat(cid, history)
         system = self.model.calls[-1][1]
         self.assertIn('Just before this, you said to Rory:\n"The letter was from Callum."', system)
-        self.assertNotIn("Callum", system.split("## Your last conversation")[1].split("## Now")[0])
+        self.assertNotIn("Callum", system.split("## Your last conversation")[1].split("That conversation is over")[0])
 
     def test_life_notes_do_not_keep_returning_to_one_subject(self):
         cid = self.wren()
@@ -2343,6 +2343,52 @@ class TalkTests(Base):
                     json.dumps({"reason": "done", "action": "sleep"}), purpose="decide")
         self.engine.tick(self.cid, "timer")
         self.assertEqual(len(self.store.outbox(self.cid)), sent)
+
+    def test_what_was_read_for_the_last_reply_does_not_have_to_be_read_again(self):
+        from pach import engine
+        from pach.models import ModelError, OpenAICompatBackend
+        # One reply to the next, the request begins the same: what changes comes after the conversation.
+        self.script("It has been turning since six, and not a tooth out of place.",
+                    "Every last one, and stacked in order on the bench.", purpose="chat")
+        self.talk.send(self.cid, "Is the engine running today?")
+        first_head, first_turns = self.model.heads[-1], json.loads(self.model.calls[-1][2])
+        self.clock.advance(timedelta(minutes=7))
+        self.store.set_mood(self.cid, "pleased with the morning's work")
+        self.talk.send(self.cid, "And the cards, are they punched?")
+        head, turns = self.model.heads[-1], json.loads(self.model.calls[-1][2])
+        self.assertEqual(head, first_head)
+        self.assertEqual(turns[:len(first_turns)], first_turns)
+        self.assertIn("## Who you are", head)
+        for changing in ("## Now", "## Before you answer"):
+            self.assertNotIn(changing, head)
+            self.assertIn(changing, self.model.calls[-1][1])
+        # A long conversation lets its oldest messages go a stretch at a time, not one with every reply.
+        talk = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"{i} " + "word " * 100} for i in range(61)]
+        starts = [engine._recent(talk[:n])[0]["content"].split()[0] for n in range(41, 62, 2)]
+        self.assertLessEqual(len(set(starts)), 4)
+        self.assertTrue(all(engine._recent(talk[:n])[0]["role"] == "user" for n in range(1, 62, 2)))
+        self.assertTrue(all(8_000 <= sum(len(m["content"]) for m in engine._recent(talk[:n])) <= 13_000 for n in range(41, 62, 2)))
+        self.assertEqual(engine._recent(talk[:9]), talk[:9])
+        # To the server it goes just ahead of the newest message; one that refuses that gets it all first.
+        sent = []
+
+        def post(messages, *a, **k):
+            sent.append([m["role"] for m in messages])
+            if refuse[0] and sent[-1].count("system") > 1:
+                raise ModelError("HTTPError: HTTP Error 400: Bad Request")
+            return ModelReply("Yes.", 5)
+        from pach.models import ModelReply
+        refuse = [False]
+        backend = OpenAICompatBackend("http://model.invalid/v1", "local")
+        backend._post = post
+        said = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}]
+        backend.chat("Who you are.", said, late="The hour.")
+        self.assertEqual(sent[-1], ["system", "user", "assistant", "system", "user"])
+        refuse[0] = True
+        backend.chat("Who you are.", said, late="The hour.")
+        self.assertEqual(sent[-1], ["system", "user", "assistant", "user"])
+        backend.chat("Who you are.", said, late="The hour.")
+        self.assertEqual(len(sent), 4)             # and it is not tried that way again
 
     def test_she_does_not_deny_someone_the_card_gives_her(self):
         from pach import engine

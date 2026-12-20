@@ -470,6 +470,21 @@ def _tidy(history: list[dict]) -> list[dict]:
     return out
 
 
+def _recent(turns: list[dict], most: int = 12_000, step: int = 4_000) -> list[dict]:
+    """The latest of a conversation, by length. Older messages are let go a stretch at a time and
+    not one with every reply: a model server that keeps what it has read can only do so while the
+    conversation it is sent still begins where it did."""
+    total = sum(len(m["content"]) for m in turns)
+    drop = -(-(total - most) // step) * step if total > most else 0
+    i = passed = 0
+    while i < len(turns) - 1 and passed < drop:
+        passed += len(turns[i]["content"])
+        i += 1
+    while 0 < i < len(turns) - 1 and turns[i]["role"] != "user":      # begin on something the user said
+        i += 1
+    return turns[i:]
+
+
 def _unworn(turns: list[dict], worn: list[str]) -> list[dict]:
     """The conversation with her worn-out habits cut from her own turns, as the model is to see it.
     A turn that was nothing else goes altogether."""
@@ -1219,14 +1234,9 @@ class TickEngine:
         worn = habits.parse(char["seed_card"].get("habits"))
         if worn:
             before = _tidy(_unworn(before, worn))
-        system = self._chat_system(char, history, topics, unseen, gap, (before, since) if before else None, woken,
-                                   shown=len(before) + len(history) - start)
-        window, size = [], 0
-        for m in reversed(history[start:]):   # most recent messages that fit
-            size += len(m["content"])
-            if window and size > 12_000:
-                break
-            window.insert(0, m)
+        system, late = self._chat_system(char, history, topics, unseen, gap, (before, since) if before else None,
+                                         woken, shown=len(before) + len(history) - start)
+        window = _recent(history[start:])
         window = _tidy(_unworn(window[:-1], worn) + window[-1:]) if worn else _tidy(window)
         if worn:
             system += ("\n## Worn out\nYou have done or said these too often lately. Leave every one of them out "
@@ -1237,7 +1247,7 @@ class TickEngine:
         while len(window) > 1 and window[0]["role"] == "assistant":
             opening.append(window.pop(0)["content"])
         if opening and len(window) == 1:
-            system += (f"\n## Already said\nJust before this, you said to {cfg.user_name}:\n"
+            late += (f"\n## Already said\nJust before this, you said to {cfg.user_name}:\n"
                        + "\n".join(f'"{o}"' for o in opening)
                        + f"\nThat is done. {cfg.user_name} is now answering it; carry on from there with new words.")
         elif opening:
@@ -1251,6 +1261,9 @@ class TickEngine:
             # write for the user, under their name, is not hers and is dropped.
             return _drop_doubled(_one_moment(habits.own_words(raw, char["name"], [cfg.user_name])))
 
+        # `head` goes ahead of the conversation and `late` after it; `system` is the two as one, as
+        # it is kept on record and as a reply asked for a second time is given it.
+        head, system = system, system + "\n" + late
         earlier = opening + [m["content"] for m in window[-6:]]
         own_turns = opening + [m["content"] for m in before + window if m["role"] == "assistant"]
 
@@ -1285,7 +1298,7 @@ class TickEngine:
         text, tokens, attempts = "", noticing, []
         for attempt in range(3):
             if attempt == 0:
-                reply = self.main.chat(system, window, cfg.chat_max_tokens, **leave_out)
+                reply = self.main.chat(head, window, cfg.chat_max_tokens, late=late, **leave_out)
             else:
                 reply = self.main.chat(folded, window[-1:], cfg.chat_max_tokens, temperature=0.9 + 0.2 * attempt,
                                        **leave_out)
@@ -1552,7 +1565,12 @@ class TickEngine:
 
     def _chat_system(self, char: dict, history: list[dict], topics: list[dict], unseen: list[dict],
                      gap: float | None, before: tuple[list[dict], float] | None = None,
-                     woken: bool = False, shown: int = 0) -> str:
+                     woken: bool = False, shown: int = 0) -> tuple[str, str]:
+        """What she is told before she answers, in two parts: what stays the same from one reply to the
+        next (who she is, her notes, what she knows of the user, the conversation before this one), and
+        what changes with each (the hour, her mood, what the last few messages bring to mind). The
+        first goes ahead of the conversation and the second after it, so that a model server which
+        keeps what it has already read has only the second, and the newest messages, to read again."""
         cid, cfg, card = char["id"], char["config"], char["seed_card"]
         name, user = char["name"], cfg.user_name
         ident = self.store.identity(cid)
@@ -1562,17 +1580,18 @@ class TickEngine:
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
         parts += self._taught(char, "chat")
+        late: list[str] = []
         lore = self._background(char, " ".join(m["content"] for m in history[-4:]))
         if lore:
-            parts += ["## Background that may be relevant", lore]
+            late += ["## Background that may be relevant", lore]
         parts += self._arcs_block(cid)
         told = self._told_before(char, " ".join(m["content"] for m in history[-2:]), shown)
         if told:
-            parts += [f"## What you have told {user} before",
+            late += [f"## What you have told {user} before",
                       "\n".join(f"- ({self._stamp(char, t['ts'], '%d %b')}) {t['text']}" for t in told),
                       "You said these, so they are how things are. Do not contradict them, and do not say them "
                       "again word for word."]
-        parts += self._things_block(char, " ".join(m["content"] for m in history[-4:]))
+        late += self._things_block(char, " ".join(m["content"] for m in history[-4:]))
         if ident["notes"]:
             parts += ["## Your own notes", ident["notes"]]
         # Always present and explicitly complete, so a gap reads as "not told" and not as "fill this in".
@@ -1585,20 +1604,20 @@ class TickEngine:
                       "That conversation is over. Everything in it was asked and answered then. Do not answer "
                       "any of it again and do not say again what you said in it. It is here so that what you "
                       "say now agrees with it."]
-        parts += ["## Now", self.now_line(char)
+        late += ["## Now", self.now_line(char)
                   + (f". You last spoke with {user} {_ago(gap)} ago." if gap and gap > 1800 else "")
                   + ("" if not woken else f" You were asleep; {user} has woken you." if here
                      else f" You were asleep; {user}'s message has woken you.")] + self._time_of_year(char)
         usual = None if woken else self.usual(cid)
         if usual and here:
-            parts.append(f"{self._off_note(cid)}Your usual routine at this hour: {usual}. With {user} here it may well be set aside.")
+            late.append(f"{self._off_note(cid)}Your usual routine at this hour: {usual}. With {user} here it may well be set aside.")
         elif usual:
-            parts.append(f"{self._off_note(cid)}Your usual routine at this hour: {usual}. It is what {user}'s message finds you in the "
+            late.append(f"{self._off_note(cid)}Your usual routine at this hour: {usual}. It is what {user}'s message finds you in the "
                          "middle of; mention it only if it fits.")
-        parts += self._where_block(char, chat=True)
-        parts += self._mood_block(cid, user)
+        late += self._where_block(char, chat=True)
+        late += self._mood_block(cid, user)
         if not woken:
-            parts += self._dream_block(char, history[-1]["content"])
+            late += self._dream_block(char, history[-1]["content"])
         life = self.store.events_of_types(cid, ("life",), 6)
         news: list[dict] = []
         if gap and gap > 1800:
@@ -1607,19 +1626,19 @@ class TickEngine:
             news = [e for e in life if parse(e["ts"]) > since and not e["meta"].get("with_user")][-3:]
             life = [e for e in life if e not in news]
             if news:
-                parts += [f"## What has happened since you last spoke with {user}",
+                late += [f"## What has happened since you last spoke with {user}",
                           f"{user} has not heard any of this yet. Tell them about one of these in your reply, "
                           "in a sentence or two, the way you would tell a friend about your day.",
                           "\n".join(f"- ({self._stamp(char, e['ts'], '%a %d %b, %H:%M')}) {e['text']}" for e in news)]
         if life:
-            parts += ["## What has been happening with you lately",
+            late += ["## What has been happening with you lately",
                       "\n".join(f"- ({self._stamp(char, e['ts'], '%a %d %b, %H:%M')}) {e['text'][:400]}" for e in life)]
-        parts += self._peers_block(char, chat=True)
+        late += self._peers_block(char, chat=True)
         if unseen:
-            parts += [f"## Messages you sent {user} while they were away (they may not have seen them)",
+            late += [f"## Messages you sent {user} while they were away (they may not have seen them)",
                       "\n".join(f"- {m['text']}" for m in unseen)]
         if topics:
-            parts += ["## On your mind",
+            late += ["## On your mind",
                       f"You have been wanting to bring these up with {user}. Raise one naturally if the "
                       "moment allows; do not force it and do not list them.",
                       "\n".join(f"- {t['text']}" for t in topics)]
@@ -1629,27 +1648,27 @@ class TickEngine:
         memories = [e for e in self.store.important_events(cid, 20)
                     if e["type"] == "chat" and e["id"] not in in_view][:5]
         if memories:
-            parts += ["## Things you remember", "\n".join(f"- {e['text'][:300]}" for e in memories)]
+            late += ["## Things you remember", "\n".join(f"- {e['text'][:300]}" for e in memories)]
         if self.pictures and history and _PICTURE_ASKED.search(history[-1]["content"]):
-            parts += ["## A picture",
+            late += ["## A picture",
                       f"{user} is asking for a picture. You can send one, and it goes out with your reply by "
                       "itself: say in a few words what you are sending. Do not say you are unable to, and do "
                       "not describe it at length."]
         if self.voice and history and _VOICE_ASKED.search(history[-1]["content"]):
-            parts += ["## A voice note",
+            late += ["## A voice note",
                       f"{user} is asking to hear you. Your reply goes out as a voice note by itself: write "
                       "what you say to them, as you would say it aloud. Do not say you are unable to."]
         # Last, where it carries most weight with small models.
-        parts += ["## Before you answer", CHAT_HONESTY.format(user=user)]
+        late += ["## Before you answer", CHAT_HONESTY.format(user=user)]
         if news:
             # Said again at the very end: mid-prompt, a small model answers "all is well" and moves on.
-            parts.append(f"You and {user} have not spoken for {_ago(gap)}. After answering them, tell them one "
+            late.append(f"You and {user} have not spoken for {_ago(gap)}. After answering them, tell them one "
                          "thing from the list of what has happened since: the actual thing you found, saw or "
                          "did, in a sentence or two. Not a general remark that all is well.")
         if here:
-            parts.append(f"{user} is in the room with you. Speak to them as someone who is there, not as someone "
+            late.append(f"{user} is in the room with you. Speak to them as someone who is there, not as someone "
                          "you are writing to.")
-        return "\n".join(parts)
+        return "\n".join(parts), "\n".join(late)
 
     # -- looking ahead and looking back -----------------------------------
     def _look_ahead(self, cid: int, said: str) -> None:
