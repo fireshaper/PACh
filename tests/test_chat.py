@@ -3987,6 +3987,40 @@ class SharedModelTests(Base):
         self.addCleanup(lambda: (server.shutdown(), server.server_close(), OpenAICompatBackend._deaf.clear()))
         return OpenAICompatBackend(f"http://127.0.0.1:{server.server_address[1]}/v1", "local"), asked
 
+    def test_a_models_thinking_aloud_is_not_part_of_its_reply(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from pach.models import ModelError, OpenAICompatBackend, extract_json, without_thinking
+        self.assertEqual(without_thinking("<think>\nShe asked about the lamp.\n</think>\n\nThe lamp is lit."), "The lamp is lit.")
+        self.assertEqual(without_thinking("She asked about the lamp. I should answer.</think>The lamp is lit."), "The lamp is lit.")
+        self.assertEqual(without_thinking("<THINKING>a</THINKING>One. <think>b</think>Two."), "One. Two.")
+        self.assertEqual(without_thinking("The lamp is lit. <think>and now I wonder"), "The lamp is lit.")
+        self.assertEqual(without_thinking("I think <3 the lamp is lit."), "I think <3 the lamp is lit.")
+        self.assertEqual(extract_json(without_thinking('<think>{"act": false} maybe?</think>{"act": true}')), {"act": True})
+        said = ["<think>Rory wants to know about the lamp.</think>\nThe lamp is lit."]
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                body = json.dumps({"choices": [{"message": {"content": said[0]}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        model = OpenAICompatBackend(f"http://127.0.0.1:{server.server_address[1]}/v1", "local")
+        self.assertEqual(model.chat("You are Ada.", [{"role": "user", "content": "Is the lamp lit?"}]).text, "The lamp is lit.")
+        # Nothing but thinking is no answer, and says what to do about it.
+        said[0] = "<think>Rory wants to know about the lamp, and I"
+        with self.assertRaises(ModelError) as failed:
+            model.complete("mood", "You are Ada.", "How do you feel?")
+        self.assertIn("Turn thinking off", str(failed.exception))
+
     def test_the_server_says_when_it_is_busy(self):
         answer = [{"idle": 1, "queue": 0}]
         model, asked = self.perf(answer)

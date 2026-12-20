@@ -53,6 +53,26 @@ def estimate_tokens(*texts: str) -> int:
     return sum(len(t) for t in texts) // 4
 
 
+_THOUGHT = r"(?:think|thinking|thought|reasoning|reason)"
+
+
+def without_thinking(text: str) -> str:
+    """A reply without the model's thinking aloud. Some models reason before they answer, between
+    <think> and </think>, and a server that does not take that out hands it over as part of the
+    reply: it would be said in conversation, and it breaks a reply that should be JSON.
+
+    A closing tag with nothing opening it has its opening in the prompt: all before it is thinking.
+    An opening tag that is never closed ran out of room while thinking: all after it is."""
+    text = re.sub(rf"(?is)<{_THOUGHT}>.*?</{_THOUGHT}>", "", text)
+    closed = list(re.finditer(rf"(?i)</{_THOUGHT}>", text))
+    if closed:
+        text = text[closed[-1].end():]
+    opened = re.search(rf"(?i)<{_THOUGHT}>", text)
+    if opened:
+        text = text[:opened.start()]
+    return text.strip()
+
+
 def extract_json(text: str) -> dict | None:
     """Pull the first JSON object out of a model reply. Tolerates prose and code fences."""
     start = text.find("{")
@@ -182,9 +202,13 @@ class OpenAICompatBackend:
             wait = self.timeout * (2 if getattr(_turn, "background", False) else 1)
             with urllib.request.urlopen(req, timeout=wait) as resp:
                 data = json.load(resp)
-            text = data["choices"][0]["message"]["content"] or ""
+            said = data["choices"][0]["message"]["content"] or ""
         except (OSError, ValueError, KeyError, IndexError, TypeError) as e:  # OSError covers timeouts and URLError
             raise ModelError(f"{type(e).__name__}: {e}") from e
+        text = without_thinking(said) if "<" in said else said
+        if said.strip() and not text:
+            raise ModelError("the model spent its whole reply thinking and never answered. Turn thinking off "
+                             "for it on the model server")
         tokens = (data.get("usage") or {}).get("total_tokens") or \
             estimate_tokens(text, *(str(m["content"]) for m in messages))
         return ModelReply(text, tokens)
