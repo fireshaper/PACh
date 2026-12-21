@@ -2117,6 +2117,22 @@ class StoryTests(Base):
     def arcs(self, cid):
         return {a["title"]: a for a in self.store.arcs(cid)}
 
+    def test_in_a_group_she_holds_to_what_she_has_said_and_has(self):
+        cid = self.wren()
+        bo = self.store.create_character("Bo", {"name": "Bo", "description": "A clockmaker."}, CharacterConfig(user_name="Rory"))
+        self.script("I've got the old deck with the Corvane ships on the backs, same as ever.", purpose="chat")
+        self.engine.chat(cid, "What cards do you have out there?")
+        self.store.add_belonging(cid, "a brass spyglass", "from the wreck sale")
+        self.clock.advance(timedelta(days=20))
+        gid = self.store.add_group("The slip", [cid, bo], "the harbour")
+        self.store.add_group_line(gid, "user", "Wren, show Bo your spyglass and your deck of cards.")
+        self.script("Here, Bo, have a look.", purpose="chat")
+        self.assertEqual(self.engine.group_say(cid, gid).outcome, "replied")
+        system = self.model.calls[-1][1]
+        self.assertIn("Corvane ships on the backs", system.split("## What you have told people before")[1].split("##")[0])
+        self.assertIn("brass spyglass", system)
+        self.assertIn("What cards do you have out there?", system.split("## Things you remember from talking with Rory alone")[1].split("##")[0])
+
     def test_what_she_says_about_her_life_is_kept_and_comes_back_when_it_matters(self):
         cid = self.wren()
         self.script("I've got the old deck with the Corvane ships on the backs, same as ever. "

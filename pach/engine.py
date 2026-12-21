@@ -856,6 +856,21 @@ class TickEngine:
                                       else "You: " + e["text"].partition(": ")[2][:300]) for e in thread)
             if known.get(o["id"]) or said:
                 parts += [f"## What you know of {o['name']}"] + [p for p in (known.get(o["id"]), said) if p]
+        # What she holds from talking with the user alone, as it is used there: what she has said of her
+        # own life (so she does not contradict it in company), her things, and older moments.
+        here = " ".join(l["text"] for l in lines)          # what she said in this room is in front of her already
+        told = [t for t in self._told_before(char, recent, None) if t["text"] not in here]
+        if told:
+            parts += ["## What you have told people before",
+                      "\n".join(f"- ({self._stamp(char, t['ts'], '%d %b')}) {t['text']}" for t in told),
+                      "You said these, so they are how things are. Do not contradict them, and do not say them "
+                      "again word for word."]
+        parts += self._things_block(char, recent)
+        memories = [e for e in self.store.important_events(cid, 20) if e["type"] == "chat"][:5]
+        if memories:
+            parts += [f"## Things you remember from talking with {user} alone",
+                      "\n".join(f"- {e['text'][:300]}" for e in memories),
+                      f"These were between you and {user}. The others here were not there."]
         parts += ["## Now", self.now_line(char)] + self._time_of_year(char)
         parts += self._mood_block(cid, user)
         life = self.store.events_of_types(cid, ("life",), 5)
@@ -1435,12 +1450,14 @@ class TickEngine:
             self.store.add_told(cid, event_id, s[:400])
             added += 1
 
-    def _told_before(self, char: dict, text: str, shown: int) -> list[dict]:
-        """What she has said about her own life that bears on `text` and is no longer in the transcript."""
+    def _told_before(self, char: dict, text: str, shown: int | None) -> list[dict]:
+        """What she has said about her own life that bears on `text` and is no longer in the transcript.
+        `shown` is how many messages of her talk with the user are in front of her; None in a group,
+        where none of it is."""
         cid = char["id"]
         skip = memory.names(char["name"], char["config"].user_name)
         heard = memory.stems(text, skip)
-        in_view = {e["id"] for e in self.store.events_of_types(cid, ("chat",), max(shown, 1))}
+        in_view = set() if shown is None else {e["id"] for e in self.store.events_of_types(cid, ("chat",), max(shown, 1))}
         has = self._has(char)            # something said against the card is not held to
         kept = [(t, memory.stems(t["text"], skip)) for t in self.store.told(cid) if not _denied(t["text"], has)]
         # A word she has used in many things counts for little; one she used once points at that one.
