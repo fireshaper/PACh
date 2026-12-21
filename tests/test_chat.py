@@ -4052,6 +4052,56 @@ class NotifyTests(Base):
         self.store.set_setting("notify", None)
         self.assertEqual((n.sweep(), len(self.got)), (0, 1))
 
+    def test_nothing_is_sent_in_the_quiet_hours_and_what_was_written_is_told_of_after(self):
+        from pach.engine import _local
+        from pach.notify import check_notify, is_quiet
+        on = {"quiet": True, "quiet_from": 22, "quiet_until": 7}
+        self.assertEqual([h for h in range(24) if is_quiet(on, h)], [0, 1, 2, 3, 4, 5, 6, 22, 23])
+        self.assertEqual([h for h in range(24) if is_quiet({**on, "quiet_from": 13, "quiet_until": 15}, h)], [13, 14])
+        self.assertFalse(any(is_quiet({**on, "quiet": False}, h) or is_quiet({**on, "quiet_until": 22}, h) for h in range(24)))
+        with self.assertRaises(ValueError):
+            check_notify({"quiet_from": 24})
+        n = self.notifier()
+        n.sweep()
+        hour = _local(self.clock.now()).hour
+        self.store.set_setting("notify", {"quiet": True, "quiet_from": hour, "quiet_until": (hour + 2) % 24})
+        self.store.add_message(self.ada, "out", "initiated", "Are you awake?")
+        paper = {"place": "Arlow", "headline": "Fog on the bar", "solo": False}
+        self.assertEqual((n.sweep([paper]), n.sweep(), self.got), (0, 0, []))
+        self.clock.advance(timedelta(hours=2, minutes=5))                 # the quiet hours are over
+        self.assertEqual(n.sweep(), 2)
+        self.assertEqual(sorted(b["message"] for b, _ in self.got), ["Are you awake?", "Fog on the bar"])
+        self.assertEqual((n.sweep(), len(self.got)), (0, 2))              # once
+
+    def test_a_character_can_be_left_out_of_notifications(self):
+        bo = self.store.create_character("Bo", {"name": "Bo", "description": "A clockmaker."}, CharacterConfig(user_name="Flynn"))
+        n = self.notifier()
+        n.sweep()
+        self.store.set_switch(self.ada, "notify", False)
+        with self.assertRaises(KeyError):
+            self.store.set_switch(self.ada, "daily_tokens_chat", True)   # only the on-or-off ones
+        self.store.add_message(self.ada, "out", "initiated", "From Ada.")
+        self.store.add_message(bo, "out", "initiated", "From Bo.")
+        self.assertEqual((n.sweep(), [b["title"] for b, _ in self.got]), (1, ["Bo"]))
+        self.store.set_switch(self.ada, "notify", True)
+        self.assertEqual((n.sweep(), len(self.got)), (0, 1))              # what she wrote meanwhile is not sent late
+
+    def test_what_has_not_been_read_is_counted_until_the_chat_is_looked_at(self):
+        self.store.add_line(self.ada, "self", "An old line.")
+        self.assertEqual(self.store.unread(self.ada), 0)                  # the first time, all of it counts as seen
+        self.clock.advance(timedelta(minutes=1))
+        self.store.add_line(self.ada, "user", "Morning.")
+        first = self.store.add_line(self.ada, "self", "Morning, Flynn.")
+        self.store.add_message(self.ada, "out", "initiated", "The lamp glass cracked.")      # not on the chat page yet
+        self.assertEqual((self.store.unread(self.ada), self.store.overview(self.ada)["unread"]), (2, 2))
+        from pach.talk import Talk
+        talk = Talk(self.store, self.engine)
+        view = talk.view(self.ada)                                        # the page takes the started message up
+        self.assertLess(view["seen"], first)                              # and is told where what is new begins
+        self.assertEqual(self.store.unread(self.ada), 2)                  # counted once, not twice
+        self.assertEqual(self.store.mark_seen(self.ada)["line"], view["lines"][-1]["id"])
+        self.assertEqual(self.store.unread(self.ada), 0)
+
     def test_the_token_goes_only_to_the_server_from_the_start_and_a_failure_is_let_go(self):
         n = self.notifier(topic="locked", token="tk_sample")
         n.sweep()

@@ -158,6 +158,8 @@ class Talk:
                          **({"voice": {k: said[l["id"]][k] for k in ("id", "status", "error")}}
                             if l["id"] in said else {})} for l in lines]
         out["earlier"] = total - len(lines)
+        # How far the user had read before this: the page marks where what is new begins.
+        out["seen"] = (self.store.seen(cid) or {}).get("line")
         # What can be done to the end of the conversation, so the page does not have to work it out.
         out["can"] = {
             "voice": bool(self.speaker),

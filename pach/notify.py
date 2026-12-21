@@ -13,7 +13,8 @@ import urllib.request
 from urllib.parse import urlsplit
 
 # The notification settings, as the dashboard's Settings page shows them.
-NOTIFY_BLANK = {"url": "", "topic": "", "link": "", "first": True, "paper": True}
+NOTIFY_BLANK = {"url": "", "topic": "", "link": "", "first": True, "paper": True,
+                "quiet": False, "quiet_from": 22, "quiet_until": 7}       # hours with no notifications
 _TOPIC = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -48,11 +49,23 @@ def check_notify(given: dict) -> dict:
             if not isinstance(value, str) or (value.strip() and not _TOPIC.fullmatch(value.strip())):
                 raise ValueError("the topic: letters, numbers, - and _ only, 64 at most")
             out[key] = value.strip()
+        elif key in ("quiet_from", "quiet_until"):
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 23:
+                raise ValueError("quiet hours: an hour from 0 to 23")
+            out[key] = value
         else:
             if not isinstance(value, bool):
                 raise ValueError(f"{key}: on or off")
             out[key] = value
     return out
+
+
+def is_quiet(values: dict, hour: int) -> bool:
+    """Whether this hour of the day is one of the quiet ones. From 22 until 7 runs over midnight."""
+    start, end = values["quiet_from"], values["quiet_until"]
+    if not values["quiet"] or start == end:
+        return False
+    return start <= hour < end if start < end else hour >= start or hour < end
 
 
 def notify_from_start(url: str | None = None, topic: str | None = None, link: str | None = None) -> dict:

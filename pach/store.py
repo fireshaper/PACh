@@ -291,6 +291,7 @@ class CharacterConfig:
     daily_picture_cap: int | None = 6    # pictures she sends in a day, asked for or her own idea
     daily_voice_cap: int | None = 10     # voice notes she sends in a day, asked for or her own idea
     hide_pictures: bool = False          # the chat page keeps her pictures covered until the user asks to see one
+    notify: bool = True                  # the user is told (phone, browser) when she writes first
     reflect_every: int = 12              # ticks
     loop_repeat_limit: int = 3           # an identical action is refused on this occurrence...
     loop_window: int = 6                 # ...within this many recent actions
@@ -397,11 +398,45 @@ class RecordStore:
               "daily_message_cap": "messages started a day", "daily_picture_cap": "pictures a day",
               "daily_voice_cap": "voice notes a day"}
 
+    SWITCHES = ("hide_pictures", "notify")      # a character's own on-or-off settings
+
+    def set_switch(self, cid: int, name: str, on: bool) -> None:
+        """Turn one of a character's own on-or-off settings on or off."""
+        if name not in self.SWITCHES:
+            raise KeyError(name)
+        cfg = self.get_character(cid)["config"]
+        setattr(cfg, name, bool(on))
+        self._exec("UPDATE characters SET config=? WHERE id=?", (cfg.to_json(), cid))
+
     def set_hide_pictures(self, cid: int, on: bool) -> None:
         """Whether the chat page covers the pictures this character sends until asked to show one."""
-        cfg = self.get_character(cid)["config"]
-        cfg.hide_pictures = bool(on)
-        self._exec("UPDATE characters SET config=? WHERE id=?", (cfg.to_json(), cid))
+        self.set_switch(cid, "hide_pictures", on)
+
+    # -- what the user has not seen yet on the chat page ------------------
+    def seen(self, cid: int) -> dict | None:
+        """How far the user has read: {"line": the last line's id, "at": when}. None if never noted."""
+        return self.setting(f"seen:{cid}")
+
+    def mark_seen(self, cid: int) -> dict:
+        row = self._one("SELECT COALESCE(MAX(id),0) AS n FROM lines WHERE character_id=?", (cid,))
+        seen = {"line": row["n"], "at": self._now()}
+        self.set_setting(f"seen:{cid}", seen)
+        return seen
+
+    def unread(self, cid: int) -> int:
+        """How many of her lines the user has not seen: those on the chat page since they last looked,
+        and messages she has started that the page has not taken up yet. The first time it is asked,
+        everything so far counts as seen."""
+        seen = self.seen(cid)
+        if seen is None:
+            self.mark_seen(cid)
+            return 0
+        lines = self._one("SELECT COUNT(*) AS n FROM lines WHERE character_id=? AND who='self' AND id>?",
+                          (cid, seen["line"]))["n"]
+        waiting = self._one(
+            "SELECT COUNT(*) AS n FROM messages m WHERE m.character_id=? AND m.direction='out' AND m.kind='initiated'"
+            " AND m.ts>? AND NOT EXISTS (SELECT 1 FROM lines l WHERE l.message_id=m.id)", (cid, seen["at"]))["n"]
+        return lines + waiting
 
     def set_limits(self, cid: int, values: dict) -> list[str]:
         """Change a character's daily limits. Returns the names of those that changed; the feed says what to what."""
@@ -1301,6 +1336,8 @@ class RecordStore:
             "created_at": char["created_at"],
             "neighbours": [n["name"] for n in self.neighbours(cid)],
             "hide_pictures": cfg.hide_pictures,
+            "notify": cfg.notify,
+            "unread": self.unread(cid),
             "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example",
                                                        "world", "looks", "picture_tags", "calendar", "voice",
                                                        "habits")},

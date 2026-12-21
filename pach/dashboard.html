@@ -293,6 +293,7 @@ h2.band { margin-top: 30px; }
 .since.quiet { border-color: var(--line); } .since.quiet b { color: var(--soft); }
 .day.mark { color: var(--warn); } .day.mark::after { background: var(--warn); }
 .who .fresh { margin-left: 6px; }
+.day.new { color: var(--warn); border-color: var(--warn); }
 
 /* the morning paper */
 .paper { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 26px 30px 22px; max-width: 820px;
@@ -488,6 +489,13 @@ function drawAvatar(c) {
     el('p', { class: 'hint' }, a.can_draw
       ? `A drawn picture is of ${c.name} as they are now: from how they look in pictures (above), anything among their belongings that would show on them (a scarf, a hat, glasses, a necklace), and the season or a holiday that is near. With the box ticked it is drawn again when one of those changes, and not otherwise. ${a.card ? 'Unticked, the picture stays as it is.' : ''}`
       : 'A picture you send is kept as it is: a PNG, JPEG or WebP file, 8 MB at most. With an image server linked on the Settings page, PACh can also draw one, and draw it again as their belongings and the time of year change.'),
+    el('h2', {}, 'Notifications'),
+    el('label', { class: 'hint' }, el('input', { type: 'checkbox', ...(c.notify ? { checked: '' } : {}),
+      onchange: async (ev) => {
+        try { await fetch(`api/characters/${c.id}/notify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: ev.target.checked }) }); } catch {}
+        await refresh(); drawBody();
+      } }), ` Tell me when ${c.name} writes first`),
+    el('p', { class: 'hint' }, `Unticked, nothing is sent to your phone or browser for ${c.name}: what they write waits on the Chat tab, and is counted beside their name. Whether any notifications are sent at all, and the quiet hours, are on the Settings page for everyone.`),
     el('h2', {}, 'Pictures in the chat'),
     el('label', { class: 'hint' }, el('input', { type: 'checkbox', ...(c.hide_pictures ? { checked: '' } : {}),
       onchange: async (ev) => {
@@ -521,7 +529,8 @@ function drawSide() {
       return el('button', { class: `who${c === me ? ' on' : ''}`, style: `--hue:${hue(c.name)}`,
         onclick: () => { location.hash = `${slug(c.name)}/${tab}`; } },
         face(c),
-        el('span', {}, el('b', {}, c.name), el('small', {}, last ? `${ago(last.ts)} · ${last.text}` : 'nothing yet')),
+        el('span', {}, el('b', {}, c.name, c.unread && !(c === me && tab === 'chat') ? el('span', { class: 'fresh', title: 'Not yet read on the Chat tab' }, `${c.unread} new`) : null),
+          el('small', {}, last ? `${ago(last.ts)} · ${last.text}` : 'nothing yet')),
         el('i', { class: `dot ${c.asleep_until ? 'asleep' : c.status}`,
           title: c.asleep_until ? `asleep until ${clock(c.asleep_until)}` : c.status.replace(/_/g, ' ') }));
     }),
@@ -793,12 +802,15 @@ SETTING_GROUPS.voice = { title: 'Voice', saved: 'Saved. The next voice note is s
     ['speed', 'Speed', 'from 0.5 to 2; 1 is the voice\'s own pace'],
     ['chance', 'Unasked', 'the chance, from 0 to 1, that a message a character starts on their own comes as a voice note']] };
 
-SETTING_GROUPS.notify = { title: 'Notifications', saved: 'Saved. Press Test to see one arrive.', numbers: [], needed: [], lists: () => ({}), fields: [
+SETTING_GROUPS.notify = { title: 'Notifications', saved: 'Saved. Press Test to see one arrive.', numbers: ['quiet_from', 'quiet_until'], needed: ['quiet_from', 'quiet_until'], lists: () => ({}), fields: [
     ['url', 'ntfy server', 'The ntfy server PACh sends through, like http://192.168.1.50:8090 for one of your own. What is sent is the character\'s name and their message, so use a server you trust with that. Empty for no notifications.', 'wide'],
     ['topic', 'Topic', 'The topic PACh publishes to. Subscribe to the same one in the ntfy app on your phone. Letters, numbers, - and _.', 'wide'],
     ['link', 'This PACh\'s address', 'As your phone reaches it, like http://192.168.1.229:8000, so that a tap on a notification opens the right page. Empty for notifications that open nothing.', 'wide'],
     ['first', 'When a character writes first', 'A notification with their name and what they wrote, each time one starts a message on their own.', 'check'],
-    ['paper', 'When the morning paper is out', 'A notification with the day\'s headline.', 'check']] };
+    ['paper', 'When the morning paper is out', 'A notification with the day\'s headline.', 'check'],
+    ['quiet', 'Quiet hours', 'No notifications between the two hours below, by ntfy or to a browser. What a character writes in them is told of when they end, and so is a paper that came out. It does not change when characters sleep or write.', 'check'],
+    ['quiet_from', 'Quiet from', 'the hour, 0 to 23, by the server\'s clock'],
+    ['quiet_until', 'Until', 'the hour, 0 to 23']] };
 
 /** Take what the server says the settings are. A note goes with the group that was just saved. */
 function takeSettings(answer, saved, note) {
@@ -2156,7 +2168,15 @@ function drawOwn(c) {
 
 /* ---- chat: a conversation kept by PACh itself ---- */
 let talk = null;         // the conversation on screen: { id, lines, rev, writing, can, earlier, failed, note, editing, posting }
-const drafts = {};       // character id -> what is typed and not sent
+// Character id (or group) -> what is typed and not sent. Kept in this browser, so a reload, a closed
+// tab or a phone that put the page to sleep does not lose it. A Proxy, so every place that sets one saves it.
+let draftsKept = {};
+try { draftsKept = JSON.parse(localStorage.getItem('pach.drafts') || '{}') || {}; } catch {}
+const drafts = new Proxy(draftsKept, { set(kept, key, value) {
+  if (value) kept[key] = String(value).slice(0, 20000); else delete kept[key];
+  try { localStorage.setItem('pach.drafts', JSON.stringify(kept)); } catch {}
+  return true;
+} });
 const TALK_MS = 4000;
 const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
 
@@ -2193,7 +2213,30 @@ function takeTalk(answer) {
   if (answer.failed) talk.failed = answer.failed;
   if (answer.same) return;
   talk.lines = answer.lines; talk.can = answer.can; talk.earlier = answer.earlier;
+  // Where what is new begins: the first of their lines since the user last looked. Worked out once,
+  // when the conversation is opened, and left there while it is open.
+  if (talk.newFrom === undefined) {
+    const first = answer.seen === null || answer.seen === undefined ? null
+      : talk.lines.find((l) => l.who === 'self' && l.id > answer.seen);
+    talk.newFrom = first ? first.id : null;
+  }
+  markSeen();
 }
+
+/** Tell PACh the conversation on screen has been read, once it really is on screen. */
+async function markSeen() {
+  const mine = talk;
+  if (!mine || !mine.lines.length || document.visibilityState !== 'visible' || tab !== 'chat') return;
+  const last = mine.lines[mine.lines.length - 1].id;
+  if (mine.seenTo === last) return;
+  mine.seenTo = last;
+  try {
+    await fetch(`api/characters/${mine.id}/chat/seen`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const me = state && state.characters.find((c) => c.id === mine.id);
+    if (me && me.unread) { me.unread = 0; drawSide(); }
+  } catch { mine.seenTo = null; }
+}
+document.addEventListener('visibilitychange', markSeen);
 
 async function loadTalk(c, toEnd) {
   const mine = talk;
@@ -2460,6 +2503,7 @@ function drawLines(toEnd) {
   let day = null;
   for (const l of talk.lines) {
     if (dayKey(l.ts) !== day) { day = dayKey(l.ts); out.push(el('div', { class: 'day' }, dayName(l.ts))); }
+    if (l.id === talk.newFrom) out.push(el('div', { class: 'day new' }, 'New since you last looked'));
     if (l.who === 'note') { out.push(el('div', { class: 'line note' }, l.text, picture(c, l))); continue; }
     const hers = l.who === 'self';
     if (hers && talk.reword && talk.reword.id === l.id) { out.push(rewordBox(c, l)); continue; }

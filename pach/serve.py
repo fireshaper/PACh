@@ -32,7 +32,7 @@ from .clock import SystemClock
 from .engine import TickEngine, _local
 from .models import (DemoModel, ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
-from .notify import NotifyError, check_notify, notify_from_start, publish
+from .notify import NotifyError, check_notify, is_quiet, notify_from_start, publish
 from . import habits, holidays, push, things, writer
 from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
@@ -163,6 +163,7 @@ class Notifier:
                  pusher: push.Pusher | None = None):
         self.store, self.started, self.token, self.log = store, started or notify_from_start(), token or None, log
         self.pusher = pusher        # the browsers that asked to be told as well, each by its own push service
+        self._held: list[dict] = []     # papers that came out in the quiet hours, told of when they end
 
     def settings(self) -> tuple[dict, list[str]]:
         return settings_in_force(self.store, "notify", self.started, check_notify)
@@ -183,12 +184,24 @@ class Notifier:
         Called on every pass of the scheduler. What could not be sent is let go, not saved up: a phone
         that was out of reach is not buried when it comes back. Returns how many went."""
         values, _ = self.settings()
+        if is_quiet(values, _local(self.store.clock.now()).hour):
+            # Nothing is sent, and nothing is let go either: what characters write in these hours is
+            # told of when they are over, and so is a paper that came out in them.
+            self._held = (self._held + list(papers or []))[-5:]
+            if (self.store.setting("notified") or {}).get("message") is None:
+                self.store.set_setting("notified", {"message": self.store.last_message_id()})
+            return 0
+        papers, self._held = self._held + list(papers or []), []
         ntfy = bool(values["url"] and values["topic"])
         browsers = bool(self.pusher and self.pusher.count())
         on = ntfy or browsers
         seen = (self.store.setting("notified") or {}).get("message")
         newest = self.store.last_message_id()
         due = self.store.initiated_after(seen) if on and values["first"] and seen is not None else []
+        # A character whose own Settings tab says not to: their messages wait on the chat page unannounced.
+        told = {}
+        due = [m for m in due if told.setdefault(
+            m["character_id"], self.store.get_character(m["character_id"])["config"].notify)]
         if seen != newest:
             self.store.set_setting("notified", {"message": newest})
         sent = 0
@@ -1797,16 +1810,23 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._remove(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "avatar":
                 return self._avatar(parts[3])
-            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "hide-pictures":
-                body = self._object()
+            if (len(parts) == 5 and parts[:3] == ["", "api", "characters"]
+                    and parts[4].replace("-", "_") in store.SWITCHES):       # one of their own on-or-off settings
+                body, name = self._object(), parts[4].replace("-", "_")
                 if body is None:
                     return
                 if not parts[3].isdigit() or int(parts[3]) not in {c["id"] for c in store.list_characters()}:
                     return self._error(404, "no such character")
                 if not isinstance(body.get("on"), bool):
                     return self._error(400, "on is true or false")
-                store.set_hide_pictures(int(parts[3]), body["on"])
-                return self._json(200, {"hide_pictures": body["on"]})
+                store.set_switch(int(parts[3]), name, body["on"])
+                return self._json(200, {name: body["on"]})
+            if len(parts) == 6 and parts[:3] == ["", "api", "characters"] and parts[4:] == ["chat", "seen"]:
+                # The chat page is open and looked at: everything said so far has been seen.
+                self._discard(int(self.headers.get("Content-Length") or 0))
+                if not parts[3].isdigit() or int(parts[3]) not in {c["id"] for c in store.list_characters()}:
+                    return self._error(404, "no such character")
+                return self._json(200, {"seen": store.mark_seen(int(parts[3]))["line"]})
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "startover":
                 return self._start_over(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "reimport":
