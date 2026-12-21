@@ -470,6 +470,8 @@ def _tidy(history: list[dict]) -> list[dict]:
     return out
 
 
+TOPIC_REST = 3      # replies that go by, after a thing to bring up was put in front of her, before the next
+
 # She did tell them, as against meaning to: "told Flynn", not "can't wait to tell Flynn".
 _TOLD = re.compile(r"(?i)\b(?:told|talked|spoke|shared|mentioned|confided|confessed|discussed|opened up|"
                    r"brought (?:it |this |that )?up)\b")
@@ -649,7 +651,8 @@ class TickEngine:
         self._sleeping: set[int] = set()
         self._night_event: dict[int, object] = {}    # the night (by its morning's date) that already had one
         self.dream_chance = 0.5            # each night asleep: whether she dreams something she remembers
-        self._dream_due: dict[int, tuple] = {}       # the night, and the hour drawn for its dream (None: no dream)
+        self._dream_due: dict[int, tuple] = {}
+        self._since_topic: dict[int, int] = {}      # character id -> chat replies since a topic was last offered       # the night, and the hour drawn for its dream (None: no dream)
         # Story arcs: each moves a step every so many days, drawn between these two. None turns them off.
         self.arc_days: tuple[float, float] | None = (2, 4)
         self._arcs_asked: dict[int, object] = {}     # the day the model was last asked to list her threads
@@ -1225,7 +1228,14 @@ class TickEngine:
                 self._look_ahead(cid, said)
             self._ripen(char)
 
-        topics = self.store.open_topics(cid)[-2:]
+        # One thing she wants to bring up, the one she has wanted longest, and not in reply after reply.
+        # These sit just ahead of the newest message, where a model weighs them most: shown two at a
+        # time on every reply, she ended each one with them. After one has been put in front of her,
+        # the next few replies are hers to answer what was said.
+        waited = self._since_topic.get(cid, TOPIC_REST)
+        if gap is None or gap >= 3600:      # a new conversation starts afresh
+            waited = TOPIC_REST
+        topics = self.store.open_topics(cid)[:1] if regen or waited >= TOPIC_REST else []
         unseen = self.store.take_undelivered_initiated(cid)
         # The client sends its whole transcript, yesterday's conversation included. Given all of it as
         # turns, a small model answers yesterday's questions again alongside today's. Only the
@@ -1370,6 +1380,7 @@ class TickEngine:
         else:
             said_in = self.store.add_event(cid, "chat", f"{char['name']}: {text}", tick_id, importance=0.5)
             self.store.offer_topics(cid, [t["id"] for t in topics], cfg.topic_offers)
+            self._since_topic[cid] = 0 if topics else waited + 1
         self._keep_told(char, said_in, text)
         self.store.add_message(cid, "out", "chat", text, read=True)
         self.store.upsert_relationship(cid, "user", touch=True)
@@ -1644,8 +1655,10 @@ class TickEngine:
                       "\n".join(f"- {m['text']}" for m in unseen)]
         if topics:
             late += ["## On your mind",
-                      f"You have been wanting to bring these up with {user}. Raise one naturally if the "
-                      "moment allows; do not force it and do not list them.",
+                      f"You have been wanting to bring this up with {user}. If the moment allows, work it "
+                      "into what you say, once, in your own words. If it does not fit what they have just said, "
+                      "leave it for another time. Do not tack it on to the end of your reply, and if you have "
+                      "already spoken of it in this conversation, say nothing more about it unless they ask.",
                       "\n".join(f"- {t['text']}" for t in topics)]
         # Older things said in conversation. Whatever is in the client's transcript is already in front of
         # the model, and life events and notes have their own sections.

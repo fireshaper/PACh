@@ -1093,12 +1093,22 @@ class ChatTests(Base):
     def test_topic_is_retired_after_being_offered_enough_times(self):
         cid = self.wren(topic_offers=2)
         self.store.add_topic(cid, "Ask how the interview went")
-        history = []
-        for i in range(2):
+        self.store.add_topic(cid, "Tell them the heron is back on the slip")
+        history, shown = [], []
+        for i in range(9):
             history.append({"role": "user", "content": f"message {i}"})
+            self.script(f"Reply number {i}, about nothing much.", purpose="chat")
             self.engine.chat(cid, list(history))
-            history.append({"role": "assistant", "content": "Mm."})
-        self.assertEqual(self.store.open_topics(cid), [])
+            history.append({"role": "assistant", "content": f"Reply number {i}, about nothing much."})
+            late = self.model.calls[-1][1].split("## On your mind")
+            shown.append("" if len(late) == 1 else "interview" if "interview" in late[1] else "heron")
+        # One at a time, the one waiting longest first, with replies of her own in between.
+        self.assertEqual(shown, ["interview", "", "", "", "interview", "", "", "", "heron"])
+        self.assertEqual([t["text"] for t in self.store.open_topics(cid)], ["Tell them the heron is back on the slip"])
+        # A new conversation does not wait: what is on her mind may come up in its first reply.
+        self.clock.advance(timedelta(hours=2))
+        self.engine.chat(cid, "Evening.")
+        self.assertIn("heron", self.model.calls[-1][1].split("## On your mind")[1])
 
     def test_what_came_out_over_a_conversation_is_no_longer_waiting_to_be_said(self):
         cid = self.wren(topic_offers=50)

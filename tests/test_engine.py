@@ -826,10 +826,11 @@ class RecallTests(Base):
         self.store.add_memory(cid, "The user's birthday is in March.", pinned=True, source="user")
         self.noon(2, 1)
         self.engine.chat(cid, "Morning.")
-        self.engine.chat(cid, "Still here.")
         month = "It is a month today since you and the user first spoke. Mention it if the moment allows."
-        self.assertEqual(self.topics(cid), [month])
         self.assertIn(month, self.model.calls[-1][1])
+        self.engine.chat(cid, "Still here.")
+        self.assertEqual(self.topics(cid), [month])
+        self.assertNotIn(month, self.model.calls[-1][1])         # put in front of her once, not in reply after reply
         # The next day it is no longer true, and is taken away.
         self.noon(2, 2)
         self.engine.chat(cid, "Hello.")
