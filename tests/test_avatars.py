@@ -100,3 +100,30 @@ class AvatarTests(Base):
         self.assertEqual(self.avatars.sweep(self.clock.now()), self.cid)
         self.talk.configure(None)
         self.assertIsNone(self.avatars.sweep(self.day(12, 20)))                              # no image server, no drawing
+
+    def test_drawing_can_be_turned_off_for_everyone_or_for_one_and_a_picture_sent_is_kept(self):
+        self.talk.portraits = False                                                          # the Settings page's switch
+        self.assertIsNone(self.avatars.sweep(self.day(7, 20)))
+        self.assertEqual(self.painter.asked, [])
+        self.assertTrue(self.avatars.draw(self.cid, date(2026, 7, 20), forced=True))         # asked for, so drawn
+        self.assertIsNone(self.avatars.sweep(self.day(12, 20)))                              # but not again unasked
+        self.talk.portraits = True
+        # One sent by the user is theirs, and is never drawn over.
+        with self.assertRaises(PictureError):
+            self.avatars.upload(self.cid, b"not a picture")
+        self.avatars.upload(self.cid, b"\xff\xd8\xff" + b"mine")
+        self.assertEqual(self.avatars.file(self.cid), (b"\xff\xd8\xff" + b"mine", "image/jpeg"))
+        self.assertFalse((self.root / "avatars" / f"{self.cid}.png").exists())               # the drawn one is gone
+        view = self.avatars.view(self.cid)
+        self.assertEqual((view["source"], view["auto"]), ("upload", False))
+        self.assertIsNone(self.avatars.sweep(self.day(12, 20)))
+        # None at all: nothing is drawn in its place, and the card's picture does not come back by itself.
+        card = self.root / "wren.png"
+        card.write_bytes(PNG + b"card")
+        self.avatars.forget(self.cid)
+        self.avatars._keep(self.cid, auto=False)
+        self.assertIsNone(self.avatars.sweep(self.day(12, 20), {self.cid: str(card)}))
+        self.assertIsNone(self.avatars.view(self.cid)["v"])
+        self.avatars._keep(self.cid, auto=True)                                              # the box ticked again
+        self.assertEqual(self.avatars.sweep(self.day(12, 20), {self.cid: str(card)}), self.cid)
+        self.assertEqual(len(self.painter.asked), 2)

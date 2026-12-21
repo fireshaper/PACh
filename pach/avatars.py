@@ -127,6 +127,11 @@ class Avatars:
             return False
         return True
 
+    def upload(self, cid: int, raw: bytes) -> dict:
+        """A picture the user sent is theirs from now on, and is left as it is. PictureError if it
+        is not a picture."""
+        return self._write(cid, raw, source="upload", key=None, prompt=None, wearing=[], occasion=None, auto=False)
+
     # -- a drawn one -----------------------------------------------------------
     def wanted(self, char: dict, today: date) -> dict:
         """What a drawing of them would show today, and the key it is known by. No model is asked."""
@@ -189,8 +194,8 @@ class Avatars:
         meta, cid = self.meta(char["id"]), char["id"]
         if not self.talk.painter or cid in self.making:
             return False
-        if meta.get("file") and not meta.get("auto", meta.get("source") == "drawn"):
-            return False                # a picture that is to be left as it is
+        if not meta.get("auto", meta.get("source") in (None, "drawn")):
+            return False                # a picture that is to be left as it is, or none wanted
         key = self.wanted(char, now.astimezone().date())["key"]
         if meta.get("file") and meta.get("key") == key:
             return False
@@ -205,9 +210,10 @@ class Avatars:
         most one drawing that is due. Returns the id of the character being drawn, if any."""
         for person in self.store.list_characters():
             cid = person["id"]
-            if not self.meta(cid).get("file") and card_files and self.from_card(cid, card_files.get(cid)):
-                continue
-            if self.talk.painter and not self.making:
+            meta = self.meta(cid)
+            if not meta.get("file") and "auto" not in meta and card_files and self.from_card(cid, card_files.get(cid)):
+                continue                # never asked about: the card's own picture, if it is one
+            if self.talk.painter and not self.making and getattr(self.talk, "portraits", True):
                 char = self.store.get_character(cid)
                 if self.due(char, now) and self.draw(cid, now.astimezone().date()):
                     return cid
@@ -218,7 +224,8 @@ class Avatars:
         meta = self.meta(cid)
         return {"v": meta.get("v") if meta.get("file") else None, "source": meta.get("source"),
                 "making": cid in self.making, "error": meta.get("error"),
-                "auto": bool(meta.get("auto", meta.get("source") != "card")),
+                "auto": bool(meta.get("auto", meta.get("source") in (None, "drawn"))),
+                "unasked": bool(getattr(self.talk, "portraits", True)),      # the Settings page's switch for all of them
                 "wearing": meta.get("wearing") or [], "occasion": meta.get("occasion"), "prompt": meta.get("prompt"),
                 "card": bool(card_file and str(card_file).lower().endswith(".png")),
                 "can_draw": bool(self.talk.painter)}

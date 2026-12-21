@@ -437,6 +437,16 @@ function face(c) {
 }
 
 let avatarNote = null;     // { id, text } for the Settings tab's picture of them
+async function avatarSend(c, file) {
+  if (!file) return;
+  avatarNote = null;
+  try {
+    const response = await fetch(`api/characters/${c.id}/avatar`, { method: 'POST', headers: { 'Content-Type': file.type || 'image/png' }, body: file });
+    if (!response.ok) avatarNote = { id: c.id, text: (await response.json()).error.message };
+  } catch { avatarNote = { id: c.id, text: 'PACh did not answer' }; }
+  await refresh();
+  drawBody();
+}
 async function avatarDo(c, body) {
   avatarNote = null;
   try {
@@ -449,13 +459,16 @@ async function avatarDo(c, body) {
 
 function drawAvatar(c) {
   const a = c.avatar;
-  if (!a || (!a.v && !a.can_draw && !a.card)) return [];
+  if (!a) return [];
+  const picker = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', style: 'display:none',
+    onchange: (ev) => avatarSend(c, ev.target.files[0]) });
   const src = avatarSrc(c);
   const shows = a.source === 'drawn' ? [a.wearing.length ? `wearing ${a.wearing.join(', ')}` : null, a.occasion ? `for ${a.occasion}` : null].filter(Boolean).join(', ') : '';
   const says = a.making ? 'Being drawn now. It takes as long as any picture.'
     : a.source === 'card' ? 'The picture on their card.'
-      : a.source === 'drawn' ? `Drawn by the image server${shows ? `, ${shows}` : ''}.`
-        : a.can_draw ? 'None yet. One is drawn within a minute or so.' : 'None yet.';
+      : a.source === 'upload' ? 'The picture you sent.'
+        : a.source === 'drawn' ? `Drawn by the image server${shows ? `, ${shows}` : ''}.`
+          : a.can_draw && a.auto && a.unasked ? 'None yet. One is drawn within a minute or so.' : 'None. Their initial stands in for it.';
   return [el('h2', {}, `A picture of ${c.name}`),
     el('div', { class: 'avatar' },
       src ? el('a', { href: src, target: '_blank', rel: 'noopener' }, el('img', { src, alt: `${c.name}` })) : el('span', { class: 'face' }, c.name.slice(0, 1).toUpperCase()),
@@ -464,13 +477,17 @@ function drawAvatar(c) {
         a.error && !a.making ? el('p', { class: 'hint bad' }, `The last drawing did not go: ${a.error}`) : null,
         el('div', { class: 'tools' },
           a.can_draw ? el('button', { class: 'chip', disabled: a.making ? '' : null, onclick: () => avatarDo(c, { do: 'draw' }) }, a.source === 'drawn' ? 'Draw another' : 'Draw one') : null,
+          el('button', { class: 'chip', onclick: () => picker.click() }, 'Send one of your own…'), picker,
           a.card && a.source !== 'card' ? el('button', { class: 'chip', onclick: () => avatarDo(c, { do: 'card' }) }, 'Use the card\'s picture') : null,
+          a.v ? el('button', { class: 'chip', onclick: () => avatarDo(c, { do: 'none' }) }, 'Have none') : null,
           avatarNote && avatarNote.id === c.id ? el('span', { class: 'hint bad' }, `${avatarNote.text[0].toUpperCase()}${avatarNote.text.slice(1)}.`) : null),
         a.can_draw ? el('label', { class: 'hint' }, el('input', { type: 'checkbox', ...(a.auto ? { checked: '' } : {}),
-          onchange: (ev) => avatarDo(c, { do: 'auto', on: ev.target.checked }) }), ' Draw it again when it would look different') : null)),
+          onchange: (ev) => avatarDo(c, { do: 'auto', on: ev.target.checked }) }),
+          a.source === 'drawn' ? ' Draw it again when it would look different' : ` Let PACh draw ${c.name}, and draw again when it would look different`) : null,
+        a.can_draw && a.auto && !a.unasked ? el('p', { class: 'hint' }, 'Drawing is turned off for every character on the Settings page, so nothing is drawn unless you press the button.') : null)),
     el('p', { class: 'hint' }, a.can_draw
       ? `A drawn picture is of ${c.name} as they are now: from how they look in pictures (above), anything among their belongings that would show on them (a scarf, a hat, glasses, a necklace), and the season or a holiday that is near. With the box ticked it is drawn again when one of those changes, and not otherwise. ${a.card ? 'Unticked, the picture stays as it is.' : ''}`
-      : 'With an image server linked on the Settings page, PACh can draw one, and draw it again as their belongings and the time of year change.')];
+      : 'A picture you send is kept as it is: a PNG, JPEG or WebP file, 8 MB at most. With an image server linked on the Settings page, PACh can also draw one, and draw it again as their belongings and the time of year change.')];
 }
 
 /** Light to dark or back, kept on this browser from then on in place of what the device asks for. */
@@ -736,6 +753,7 @@ const SETTING_GROUPS = {
       ['cfg_scale', 'CFG scale', 'empty for the image server\'s own'],
       ['sampler_name', 'Sampler', 'empty for the image server\'s own. Press Test for the list.'],
       ['chance', 'Unasked', 'the chance, from 0 to 1, that a message a character starts on their own comes with a picture'],
+      ['portraits', 'Draw a picture of each character', 'A portrait for any character with no picture of their own, drawn again when their belongings or the time of year would change it. Off, none is drawn unless you press Draw one on their Settings tab; pictures already drawn stay until you remove them there.', 'check'],
       ['extra', 'Other fields', 'sent with every picture request, as JSON, for anything not listed here: {"clip_skip": 2}', 'wide']] } };
 
 SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character lives by it from their next wake-up.',

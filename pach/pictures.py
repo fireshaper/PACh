@@ -90,7 +90,8 @@ class A1111:
 # The picture settings, as the dashboard's Settings page shows them. A number left empty is left to
 # the image server; `extra` is any other field of the request.
 BLANK = {"url": "", "style": "", "negative": NEGATIVE, "chance": 0.25, "steps": 25, "width": None, "height": None,
-         "cfg_scale": None, "sampler_name": "", "checkpoint": "", "extra": {}}
+         "cfg_scale": None, "sampler_name": "", "checkpoint": "", "extra": {},
+         "portraits": True}       # whether characters with no picture of their own are drawn one
 _NUMBERS = {"steps": (int, 1, 150), "width": (int, 64, 4096), "height": (int, 64, 4096), "cfg_scale": (float, 0, 30)}
 
 
@@ -129,6 +130,10 @@ def check_settings(given: dict) -> dict:
                     or not low <= value <= high:
                 raise ValueError(f"{key.replace('_', ' ')}: a {'whole ' if kind is int else ''}number from {low} to {high}, or empty")
             out[key] = kind(value)
+        elif key == "portraits":
+            if not isinstance(value, bool):
+                raise ValueError("drawing their pictures is on or off")
+            out[key] = value
         elif key == "chance":
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
                 raise ValueError("the chance is a number from 0 to 1")

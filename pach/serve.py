@@ -352,6 +352,7 @@ def apply_picture_settings(store: RecordStore, talk: Talk, started: dict) -> dic
     values, _ = picture_settings(store, started)
     painter = A1111(values["url"], to_params(values)) if values["url"] else None
     talk.configure(painter, values["style"], values["negative"], values["chance"])
+    talk.portraits = values["portraits"]       # read by the avatars: whether any are drawn unasked
     return values
 
 
@@ -1540,14 +1541,36 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
 
         def _avatar(self, cid: str) -> None:
             """The Settings tab's buttons for a character's own picture: draw one now, go back to the
-            card's, or say whether it is to change with what they have and the time of year."""
+            card's, have none, or say whether it is to change with what they have and the time of year.
+            A picture file sent in place of JSON becomes their picture, and is left as it is."""
+            kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            if kind.startswith("image/"):
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 8_000_000:
+                    self._discard(length)
+                    return self._error(413, "that picture is over 8 MB")
+                raw = self.rfile.read(length)
+                if not avatars or not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
+                    return self._error(404, "no such character")
+                try:
+                    avatars.upload(int(cid), raw)
+                except (PictureError, OSError):
+                    return self._error(400, "that is not a picture PACh can keep: a PNG, JPEG or WebP file, please")
+                print(f"[{time.strftime('%H:%M')}] dashboard  a picture of {store.get_character(int(cid))['name']} was sent",
+                      flush=True)
+                return self._json(200, {"avatar": avatars.view(int(cid), card_files.get(int(cid)))})
             body = self._object()
             if body is None:
                 return
             if not avatars or not cid.isdigit() or int(cid) not in {c["id"] for c in store.list_characters()}:
                 return self._error(404, "no such character")
             cid, do = int(cid), body.get("do")
-            if do == "draw":
+            if do == "upload":
+                return self._error(400, "send the picture itself, as a PNG, JPEG or WebP file")
+            if do == "none":            # no picture at all: their initial, and none drawn in its place
+                avatars.forget(cid)
+                avatars._keep(cid, auto=False)
+            elif do == "draw":
                 if not talk.painter:
                     return self._error(409, "no image server is linked: give one on the Settings page")
                 if not avatars.draw(cid, _local(store.clock.now()).date(), forced=True):
