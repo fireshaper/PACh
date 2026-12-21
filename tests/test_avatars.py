@@ -127,3 +127,10 @@ class AvatarTests(Base):
         self.avatars._keep(self.cid, auto=True)                                              # the box ticked again
         self.assertEqual(self.avatars.sweep(self.day(12, 20), {self.cid: str(card)}), self.cid)
         self.assertEqual(len(self.painter.asked), 2)
+
+    def test_a_characters_pictures_can_start_covered_in_the_chat(self):
+        self.assertFalse(self.store.overview(self.cid)["hide_pictures"])
+        self.store.set_hide_pictures(self.cid, True)
+        self.assertTrue(self.store.overview(self.cid)["hide_pictures"])
+        self.assertTrue(self.store.get_character(self.cid)["config"].hide_pictures)          # kept with their settings
+        self.assertFalse(self.store.overview(1)["hide_pictures"])                            # theirs alone

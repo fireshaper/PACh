@@ -1797,6 +1797,16 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._remove(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "avatar":
                 return self._avatar(parts[3])
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "hide-pictures":
+                body = self._object()
+                if body is None:
+                    return
+                if not parts[3].isdigit() or int(parts[3]) not in {c["id"] for c in store.list_characters()}:
+                    return self._error(404, "no such character")
+                if not isinstance(body.get("on"), bool):
+                    return self._error(400, "on is true or false")
+                store.set_hide_pictures(int(parts[3]), body["on"])
+                return self._json(200, {"hide_pictures": body["on"]})
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "startover":
                 return self._start_over(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "reimport":

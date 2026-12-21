@@ -487,7 +487,14 @@ function drawAvatar(c) {
         a.can_draw && a.auto && !a.unasked ? el('p', { class: 'hint' }, 'Drawing is turned off for every character on the Settings page, so nothing is drawn unless you press the button.') : null)),
     el('p', { class: 'hint' }, a.can_draw
       ? `A drawn picture is of ${c.name} as they are now: from how they look in pictures (above), anything among their belongings that would show on them (a scarf, a hat, glasses, a necklace), and the season or a holiday that is near. With the box ticked it is drawn again when one of those changes, and not otherwise. ${a.card ? 'Unticked, the picture stays as it is.' : ''}`
-      : 'A picture you send is kept as it is: a PNG, JPEG or WebP file, 8 MB at most. With an image server linked on the Settings page, PACh can also draw one, and draw it again as their belongings and the time of year change.')];
+      : 'A picture you send is kept as it is: a PNG, JPEG or WebP file, 8 MB at most. With an image server linked on the Settings page, PACh can also draw one, and draw it again as their belongings and the time of year change.'),
+    el('h2', {}, 'Pictures in the chat'),
+    el('label', { class: 'hint' }, el('input', { type: 'checkbox', ...(c.hide_pictures ? { checked: '' } : {}),
+      onchange: async (ev) => {
+        try { await fetch(`api/characters/${c.id}/hide-pictures`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: ev.target.checked }) }); } catch {}
+        await refresh(); drawBody();
+      } }), ` Keep the pictures ${c.name} sends covered until I press Show picture`),
+    el('p', { class: 'hint' }, `Covered, a picture is not loaded at all until you ask for it, on any device. One you have shown stays shown on that browser; Hide picture covers it again. It does not change what ${c.name} sends, and their own picture above is not covered.`)];
 }
 
 /** Light to dark or back, kept on this browser from then on in place of what the device asks for. */
@@ -2267,9 +2274,18 @@ const openPrompts = new Set();   // picture ids whose prompt is showing
 let foldedPictures = new Set();  // picture ids the user has put away, remembered in this browser
 try { foldedPictures = new Set(JSON.parse(localStorage.getItem('pach.folded') || '[]')); } catch {}
 
+// For a character whose pictures start covered, it is the other way round: the ones asked to be shown.
+let uncoveredPictures = new Set();
+try { uncoveredPictures = new Set(JSON.parse(localStorage.getItem('pach.uncovered') || '[]')); } catch {}
+const putAway = (c, p) => (c.hide_pictures ? !uncoveredPictures.has(p.id) : foldedPictures.has(p.id));
+
 function fold(p, away) {
   away ? foldedPictures.add(p.id) : foldedPictures.delete(p.id);
-  try { localStorage.setItem('pach.folded', JSON.stringify([...foldedPictures].slice(-2000))); } catch {}
+  away ? uncoveredPictures.delete(p.id) : uncoveredPictures.add(p.id);
+  try {
+    localStorage.setItem('pach.folded', JSON.stringify([...foldedPictures].slice(-2000)));
+    localStorage.setItem('pach.uncovered', JSON.stringify([...uncoveredPictures].slice(-2000)));
+  } catch {}
   drawLines();
 }
 
@@ -2358,8 +2374,8 @@ function picture(c, l) {
         onclick: () => { promptEdit = { id: p.id }; drawLines(); promptEdit.box.focus(); } }, 'Edit prompt') : null,
       editing ? promptBox(c, p) : null);
   }
-  if (foldedPictures.has(p.id)) {
-    return el('div', { class: 'pic folded' }, el('span', { class: 'hint' }, 'A picture, put away.'),
+  if (putAway(c, p)) {
+    return el('div', { class: 'pic folded' }, el('span', { class: 'hint' }, c.hide_pictures && !foldedPictures.has(p.id) ? `A picture from ${c.name}, covered.` : 'A picture, put away.'),
       el('button', { class: 'mark', 'aria-expanded': 'false', onclick: () => fold(p, false) }, 'Show picture'));
   }
   if (!shownPictures[p.id]) {

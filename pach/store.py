@@ -290,6 +290,7 @@ class CharacterConfig:
     daily_message_cap: int | None = 10
     daily_picture_cap: int | None = 6    # pictures she sends in a day, asked for or her own idea
     daily_voice_cap: int | None = 10     # voice notes she sends in a day, asked for or her own idea
+    hide_pictures: bool = False          # the chat page keeps her pictures covered until the user asks to see one
     reflect_every: int = 12              # ticks
     loop_repeat_limit: int = 3           # an identical action is refused on this occurrence...
     loop_window: int = 6                 # ...within this many recent actions
@@ -395,6 +396,12 @@ class RecordStore:
     LIMITS = {"daily_tokens_chat": "chat tokens a day", "daily_tokens_auto": "own-time tokens a day",
               "daily_message_cap": "messages started a day", "daily_picture_cap": "pictures a day",
               "daily_voice_cap": "voice notes a day"}
+
+    def set_hide_pictures(self, cid: int, on: bool) -> None:
+        """Whether the chat page covers the pictures this character sends until asked to show one."""
+        cfg = self.get_character(cid)["config"]
+        cfg.hide_pictures = bool(on)
+        self._exec("UPDATE characters SET config=? WHERE id=?", (cfg.to_json(), cid))
 
     def set_limits(self, cid: int, values: dict) -> list[str]:
         """Change a character's daily limits. Returns the names of those that changed; the feed says what to what."""
@@ -1293,6 +1300,7 @@ class RecordStore:
             "id": cid, "name": char["name"], "status": char["status"], "user": cfg.user_name,
             "created_at": char["created_at"],
             "neighbours": [n["name"] for n in self.neighbours(cid)],
+            "hide_pictures": cfg.hide_pictures,
             "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example",
                                                        "world", "looks", "picture_tags", "calendar", "voice",
                                                        "habits")},
