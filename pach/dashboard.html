@@ -1530,7 +1530,6 @@ function drawWall() {
 
 function drawEveryone() {
   arrive();
-  if (alone() && everyTab === 'feed') everyTab = 'wall';      // one feed is on the character's own Feed tab
   document.documentElement.style.setProperty('--hue', 220);
   document.title = `${everyName()} · PACh`;
   const typing = document.activeElement && document.activeElement.id === 'find';
@@ -1539,7 +1538,7 @@ function drawEveryone() {
   const top = [el('div', { class: 'head' }, el('span', { class: 'face' }, String(state.characters.length)),
     el('div', {}, el('h1', {}, everyName()),
       el('div', { class: 'sub' }, `${state.characters.map((c) => c.name).join(', ')} · ${alone() ? 'how things are' : 'how they all are'}, and what is going on`))),
-    el('div', { class: 'tabs' }, [['wall', 'Overview'], ['paper', 'The paper'], ['feed', 'All feeds']].filter(([id]) => id !== 'feed' || !alone()).map(([id, label]) =>
+    el('div', { class: 'tabs' }, [['wall', 'Overview'], ['paper', 'The paper'], ['feed', alone() ? 'Feed' : 'All feeds']].map(([id, label]) =>
       el('button', { class: `tab${everyTab === id ? ' on' : ''}`, onclick: () => { everyTab = id; drawMain(); window.scrollTo(0, 0); } }, label,
         id === 'paper' && (state.papers || []).some((p) => isNew(p.made_at)) ? el('span', { class: 'fresh' }, 'new') : null)))];
   main.replaceChildren(el('div', { id: 'top' }, top), ...(everyTab === 'feed' ? [drawTools()] : []), el('div', { id: 'body' }));
