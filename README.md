@@ -53,6 +53,24 @@ If PACh does not start, `docker compose logs pach` shows why. An error about ope
 permission denied usually means the data folder has the wrong owner: repeat step 2, then
 `docker compose restart pach`.
 
+## Running a second PACh on the same machine
+
+Each one needs its own `PACH_NAME`, `PACH_PORT`, `KOKORO_PORT` and `PACH_DATA`, for example:
+
+```
+PACH_NAME=pach-new
+PACH_PORT=8500
+KOKORO_PORT=8881
+PACH_DATA=/srv/pach-new-data
+```
+
+`KOKORO_PORT` is easy to miss. Each PACh starts a voice server beside it, in a container of its own
+(`pach-kokoro`), on port 8880 unless you change it. This matters even if the first PACh is stopped:
+stopping only the `pach` container leaves its voice server running and holding the port, and the new
+one fails to start with "port is already allocated".
+
+Make the new data folder first, as in step 2. Two PACh must never share one.
+
 ## Connecting SillyTavern (optional)
 
 API type Chat Completion, source Custom (OpenAI-compatible), Custom Endpoint
