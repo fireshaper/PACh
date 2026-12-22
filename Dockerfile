@@ -5,7 +5,8 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY pach ./pach
-COPY cards ./cards
+# Card files are not part of the image: compose.yaml mounts a folder of them here.
+RUN mkdir cards
 
 EXPOSE 8000
 # Healthy if the server answers at all: with a password set it answers 401, which is still an answer.

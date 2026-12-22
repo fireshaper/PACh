@@ -1,4 +1,5 @@
 data/
+cards/
 tests/
 **/__pycache__/
 *.pyc

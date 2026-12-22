@@ -14,7 +14,7 @@ from pach.serve import import_cards, make_server
 from pach.store import CharacterConfig
 from tests.test_engine import Base, act
 
-WREN = Path(__file__).parent.parent / "cards" / "wren.json"
+WREN = Path(__file__).parent / "samples" / "wren.json"
 
 
 class CardTests(Base):
@@ -692,7 +692,7 @@ class StartUpTests(Base):
         self.assertEqual(card_paths(["cards/wren.json, cards/teo.json,", "cards/nkechi.json"]),
                          ["cards/wren.json", "cards/teo.json", "cards/nkechi.json"])
         self.assertEqual(card_paths([]), [])
-        cards = Path(__file__).parent.parent / "cards"
+        cards = Path(__file__).parent / "samples"
         import_cards(self.store, card_paths([f"{cards / 'teo.json'},{cards / 'nkechi.json'}"]), "Flynn")
         self.assertEqual([c["name"] for c in self.store.list_characters()], ["Teo", "Nkechi"])
         self.assertEqual([n["name"] for n in self.store.neighbours(self.store.find_character("Teo"))], ["Nkechi"])
@@ -1974,7 +1974,7 @@ class AloneForDaysTests(Base):
 
     def setUp(self):
         super().setUp()
-        teo = Path(__file__).parent.parent / "cards" / "teo.json"
+        teo = Path(__file__).parent / "samples" / "teo.json"
         self.cid = self.store.create_character("Teo", load_card(teo, user_name="Flynn"),
                                                CharacterConfig(user_name="Flynn"))
         self.at(2, 14)
@@ -2042,7 +2042,7 @@ class AloneForDaysTests(Base):
     def test_there_is_no_weather_aboard_a_ship(self):
         from pach.tools import sealed
         text = lambda path: " ".join(str(v) for v in load_card(path, user_name="Flynn").values())
-        self.assertTrue(sealed(text(Path(__file__).parent.parent / "cards" / "teo.json")))
+        self.assertTrue(sealed(text(Path(__file__).parent / "samples" / "teo.json")))
         self.assertFalse(sealed(text(WREN)))
         stood, told = self.note("Rain was pelting the hull, so I went up to the bridge to look at the plating.")
         self.assertFalse(stood)

@@ -1,9 +1,10 @@
 __pycache__/
 *.pyc
 data/
-# Character cards are personal and edited freely. The three already in the repository stay there
-# as samples (the tests and the Docker image use them); new ones are not picked up.
-cards/
+# Character cards are personal and are not kept in git. Only the empty folder is, for compose.yaml
+# to mount. The tests use the made-up ones in tests/samples.
+cards/*
+!cards/.gitkeep
 *.egg-info/
 .env
 password.txt

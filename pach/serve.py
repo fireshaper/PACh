@@ -1,6 +1,6 @@
 """Run PACh as a service: an OpenAI-compatible chat endpoint plus the background scheduler.
 
-    python -m pach.serve --card cards/wren.json --base-url http://localhost:5001/v1
+    python -m pach.serve --card path/to/card.json --base-url http://localhost:5001/v1
 
 In SillyTavern: API = Chat Completion, source = Custom (OpenAI-compatible),
 endpoint = http://<this machine>:8000/v1, then pick the character as the model.
@@ -2066,7 +2066,7 @@ def import_cards(store: RecordStore, paths: list[str], user_name: str, refresh: 
 
 def card_paths(given: list[str]) -> list[str]:
     """The card files named at start-up. Each --card may hold several, separated by commas, because a
-    compose file can only pass one value per setting: --card cards/wren.json,cards/teo.json"""
+    compose file can only pass one value per setting: --card cards/first.json,cards/second.json"""
     return [p.strip() for value in given for p in value.split(",") if p.strip()]
 
 
