@@ -27,6 +27,7 @@ class Base(unittest.TestCase):
         self.engine = TickEngine(self.store, self.clock, self.model, self.model, self.root / "ws", self.tools)
         self.engine.holidays = False      # the test clock starts on New Year's Day; TimeOfYearTests turns it on
         self.engine.sleep_hours = None     # the test clock's hour depends on the machine's zone; see NightTests
+        self.engine.reach = False          # nor is anyone prompted to write first; see ReachTests
         self.engine.arc_days = None        # story arcs change what a wake-up is about; see ArcTests
         self.engine.moods = self.engine.rhythm = False    # each adds model calls; see MoodTests and RhythmTests
         self.sched = Scheduler(self.store, self.engine, self.clock)

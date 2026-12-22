@@ -1914,6 +1914,16 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     return self._error(400, "on is true or false")
                 store.set_switch(int(parts[3]), name, body["on"])
                 return self._json(200, {name: body["on"]})
+            if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "reach":
+                body = self._object()           # how often they are prompted to write first
+                if body is None:
+                    return
+                if not parts[3].isdigit() or int(parts[3]) not in {c["id"] for c in store.list_characters()}:
+                    return self._error(404, "no such character")
+                if body.get("how") not in store.REACHES:
+                    return self._error(400, f"how is one of: {', '.join(store.REACHES)}")
+                store.set_reach(int(parts[3]), body["how"])
+                return self._json(200, {"reach": body["how"]})
             if len(parts) == 6 and parts[:3] == ["", "api", "characters"] and parts[4:] == ["chat", "seen"]:
                 # The chat page is open and looked at: everything said so far has been seen.
                 self._discard(int(self.headers.get("Content-Length") or 0))
@@ -2218,6 +2228,7 @@ def main() -> None:
                             lambda line: print(line, flush=True), push.Pusher(store, root / "push.key"))
     except ValueError as e:
         raise SystemExit(f"--ntfy-url, --ntfy-topic or --public-url will not do: {e}")
+    engine.hush = lambda hour: is_quiet(notifier.settings()[0], hour)     # nobody is prompted to write in the quiet hours
     # A copy of the record every night, kept beside it: the last three, and one from the week before.
     snapshot_folder = root / "snapshots"
     nightly = lambda: backup.nightly(store, snapshot_folder, clock.now(), engine.workspace_root, root / "avatars")

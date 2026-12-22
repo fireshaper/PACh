@@ -498,6 +498,14 @@ function drawAvatar(c) {
     el('p', { class: 'hint' }, a.can_draw
       ? `A drawn picture is of ${c.name} as they are now: from how they look in pictures (above), anything among their belongings that would show on them (a scarf, a hat, glasses, a necklace), and the season or a holiday that is near. With the box ticked it is drawn again when one of those changes, and not otherwise. ${a.card ? 'Unticked, the picture stays as it is.' : ''}`
       : 'A picture you send is kept as it is: a PNG, JPEG or WebP file, 8 MB at most. With an image server linked on the Settings page, PACh can also draw one, and draw it again as their belongings and the time of year change.'),
+    el('h2', {}, 'Writing to you first'),
+    el('label', { class: 'hint' }, `How often ${c.name} is prompted to write first `,
+      el('select', { id: 'reach', class: 'find', onchange: async (ev) => {
+        try { await fetch(`api/characters/${c.id}/reach`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ how: ev.target.value }) }); } catch {}
+        await refresh(); drawBody();
+      } }, [['off', 'Never prompted'], ['rarely', 'Rarely: every few days'], ['sometimes', 'Sometimes: most days'], ['often', 'Often: once or twice a day']]
+        .map(([v, t]) => el('option', { value: v, ...(c.reach === v ? { selected: '' } : {}) }, t)))),
+    el('p', { class: 'hint' }, `When ${c.name} has not written first in that long, one wake-up is spent on writing to you, about something from their list, their day or a dream. They can still decide they have nothing to say. It waits while you are talking, in the quiet hours on the Settings page, and until you have answered the last message they started. The daily limit of messages started still counts. Never prompted leaves it to ${c.name}, who may still write now and then.`),
     el('h2', {}, 'Notifications'),
     el('label', { class: 'hint' }, el('input', { type: 'checkbox', ...(c.notify ? { checked: '' } : {}),
       onchange: async (ev) => {

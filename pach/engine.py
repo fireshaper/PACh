@@ -84,6 +84,18 @@ LULL_ASK = ("\n\n{user} is here with you, and it has been quiet between you for 
             "with message_user: a sentence or two as you would speak it, something you have not said already.{topics} "
             "Say only your own part: not what {user} answers or does. If the quiet is a comfortable one, sleep.")
 
+# Left to herself a small model seldom writes first: it notes things, and saves them for next time. So
+# once she has not started a message for a while, one wake-up is about writing to the user. How long a
+# while, in days, is drawn between these two, by the character's own setting.
+REACH = {"rarely": (3.0, 5.0), "sometimes": (0.8, 1.4), "often": (0.35, 0.75)}
+REACH_REST = timedelta(hours=2)        # not this soon after the two of them last talked
+REACH_FRESH = timedelta(hours=36)      # what happened to her is news for this long
+REACH_ASK = ("\n\n{since} This wake-up is for that: send {user} one message now with message_user. {seed} "
+             "Write one to three sentences, in your own voice, the way you would really write to them, and leave "
+             "them something to answer. Only what is true from what is written above, and nothing you have told "
+             "them already. Do not remark on how long it has been, and do not ask why they have been quiet. Only "
+             "if there is truly nothing you would say to them, sleep.")
+
 # What can wake her in the night. One is drawn; she decides what exactly it was.
 NIGHT_CAUSES = ["a noise you could not place", "the weather turning", "a dream that would not let go",
                 "something in the place breaking or failing", "someone arriving, calling or knocking",
@@ -656,6 +668,8 @@ class TickEngine:
         # number here the time between is a third more or less than it, the look itself is a few
         # rules in code, and the model is asked only when they find something for her to do.
         self.beat_minutes: int | None = None
+        self.reach = True                  # prompt those who have not written first in a while, each by their own setting
+        self.hush = None                   # hour -> whether it is one of the user's quiet hours; set where there are any
         self.stir_minutes = 120            # left to chance alone, she does something within about this long
         self.night_event_chance = 0.02     # per hourly wake-up slept through: about one night in seven
         self.night_serious_chance = 0.2    # share of night events worth messaging the user about
@@ -709,7 +723,7 @@ class TickEngine:
             shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
             self._sleeping.discard(cid)
             self._night_owed.discard(cid)
-            for key in ("recalled", "seen"):
+            for key in ("recalled", "seen", "reach"):
                 self.store.set_setting(f"{key}:{cid}", None)
             for kept in (self._night_event, self._dream_due, self._dream_tries, self._arcs_asked, self._rhythm_asked, self._dayoff_asked,
                          self._since_topic, self._last_topics):
@@ -723,7 +737,7 @@ class TickEngine:
             shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
             self._sleeping.discard(cid)
             self._night_owed.discard(cid)
-            for key in ("recalled", "seen"):
+            for key in ("recalled", "seen", "reach"):
                 self.store.set_setting(f"{key}:{cid}", None)
             for kept in (self._night_event, self._dream_due, self._dream_tries, self._arcs_asked, self._rhythm_asked, self._dayoff_asked,
                          self._since_topic, self._last_topics):
@@ -2033,6 +2047,73 @@ class TickEngine:
             self._move(char, to, due, tick_id)
         return reply.tokens
 
+    def _reach_when(self, when: datetime) -> datetime:
+        """The time drawn for writing first, moved out of the night and the user's quiet hours. It
+        lands somewhere in the hours after them, so that they do not all write as the clock strikes."""
+        def resting(t: datetime) -> bool:
+            hour, night = _local(t).hour, self.sleep_hours
+            asleep = bool(night) and (night[0] <= hour < night[1] if night[0] <= night[1]
+                                      else hour >= night[0] or hour < night[1])
+            return asleep or bool(self.hush and self.hush(hour))
+        if not resting(when):
+            return when
+        for _ in range(24):
+            when += timedelta(hours=1)
+            if not resting(when):
+                break
+        return when.replace(minute=0, second=0, microsecond=0) + timedelta(hours=4 * self.rng.random())
+
+    def _reach_due(self, char: dict) -> bool:
+        """Whether it is time she wrote to the user first. Never while they are with her or on their
+        way, soon after they talked, in their quiet hours, over her daily limit, before they have ever
+        talked, or while the last message she started has had no answer."""
+        cid, cfg, now = char["id"], char["config"], self.clock.now()
+        if not self.reach or cfg.reach not in REACH or self.where(cid)["state"] in ("here", "coming"):
+            return False
+        heard = [e["ts"] for e in self.store.events_of_types(cid, ("chat",), 8) if e["provenance"] == "user"]
+        sent = self.store.last_started(cid)
+        if not heard or (sent and sent["kind"] == "initiated" and parse(sent["ts"]) > parse(heard[-1])):
+            return False
+        cap = cfg.daily_message_cap
+        if cap is not None and self.store.initiated_messages_today(cid) >= cap:
+            return False
+        after = sent["ts"] if sent else None
+        kept = self.store.setting(f"reach:{cid}") or {}
+        if kept.get("how") != cfg.reach or kept.get("after") != after:
+            low, high = REACH[cfg.reach]
+            due = parse(after or char["created_at"]) + timedelta(days=low + (high - low) * self.rng.random())
+            if due <= now:      # long overdue, as they all are when this is new: not all of them at once
+                due = now + timedelta(hours=0.5 + 7.5 * self.rng.random())
+            kept = {"how": cfg.reach, "after": after, "due": iso(self._reach_when(due))}
+            self.store.set_setting(f"reach:{cid}", kept)
+        talked = self.store.last_event_of_type(cid, "chat")
+        return (now >= parse(kept["due"]) and now - parse(talked["ts"]) >= REACH_REST
+                and not (self.hush and self.hush(_local(now).hour)))
+
+    def _reach_ask(self, char: dict) -> str:
+        """What she is asked at a wake-up for writing first, with one real thing to begin from."""
+        cid, user, now = char["id"], char["config"].user_name, self.clock.now()
+        sent = self.store.last_started(cid)
+        since = (f"You have not been the one to write first to {user} for {_ago((now - parse(sent['ts'])).total_seconds())}."
+                 if sent else f"You have never yet been the one to write first to {user}.")
+        topics = self._to_raise(cid)
+        news = [e for e in self.store.events_of_types(cid, ("life", "dream"), 8)
+                if now - parse(e["ts"]) < REACH_FRESH and (not sent or parse(e["ts"]) > parse(sent["ts"]))]
+        if topics:
+            seed = f"You have been meaning to bring this up: {topics[0]['text'][:300]}"
+        elif news:
+            seed = (f"This is something they have not heard from you: "
+                    f"{'you dreamt: ' if news[-1]['type'] == 'dream' else ''}{news[-1]['text'][:300]}")
+        else:
+            seed = "Tell them what you are doing at this hour, or ask after something they told you."
+        return REACH_ASK.format(since=since, user=user, seed=seed)
+
+    def _reach_later(self, cid: int) -> None:
+        """She was asked to write first and did not. She is asked again in a few hours."""
+        kept = self.store.setting(f"reach:{cid}") or {}
+        later = self.clock.now() + timedelta(hours=3 + 3 * self.rng.random())
+        self.store.set_setting(f"reach:{cid}", {**kept, "due": iso(self._reach_when(later))})
+
     def _lull(self, cid: int) -> tuple[bool, timedelta | None]:
         """Whether the user is here, and how long it has been quiet since they last spoke.
 
@@ -2246,10 +2327,12 @@ class TickEngine:
             if self.store.mood(cid):
                 self.store.set_mood(cid, "")     # slept on
 
+        reach = trigger == "heartbeat" and self._reach_due(char)
+
         # Most looks find nothing, and cost nothing: no model is asked and nothing goes on the record.
         stirred = False
         if trigger == "heartbeat" and self.beat_minutes is not None:
-            if not (risen or (here and quiet is not None) or self._stirs(cid, now)):
+            if not (risen or reach or (here and quiet is not None) or self._stirs(cid, now)):
                 self.store.replace_heartbeat(cid, now + self._beat(cfg))
                 return TickResult(None, "idle")
             stirred = True
@@ -2275,12 +2358,13 @@ class TickEngine:
         # A quiet spell in a visit: this wake-up is about whether to say something to them.
         lull = (here and quiet is not None and quiet >= VISIT_QUIET and not arc
                 and trigger in ("heartbeat", "timer"))
+        reach = reach and not arc       # the story moves first; she writes at the next look
 
         if self.recall and trigger != "night":
             self._ripen(char)
 
         # Triage: a cheap model decides whether a low-signal wake is worth the main model.
-        if trigger in TRIAGED_TRIGGERS and not arc and not lull and not stirred:
+        if trigger in TRIAGED_TRIGGERS and not arc and not lull and not reach and not stirred:
             text, used = self._call(self.triage, "triage", TRIAGE_SYSTEM, self._summary(char, trigger, payload),
                                     cid, cfg.triage_weight, tick_id, audit)
             tokens += used
@@ -2316,6 +2400,8 @@ class TickEngine:
             focus_ask = LULL_ASK.format(
                 user=cfg.user_name, quiet=_ago(quiet.total_seconds()),
                 topics=" One of the things you plan to bring up would do." if topics else "")
+        if reach:
+            focus, focus_ask = None, self._reach_ask(char)
         if asked:
             focus, focus_ask = None, (PEER_ASK if owed else PEER_MAY).format(other=asked)
             if invited:
@@ -2345,7 +2431,8 @@ class TickEngine:
                       and not (n == "message_character" and (not others or lull or trigger == "night"))
                       and not (n == "meet_character" and (not others or not self.meet_cap or lull
                                                            or trigger == "night" or (asked and not invited)))
-                      and not (asked and n not in ("message_character", "meet_character"))}
+                      and not (asked and n not in ("message_character", "meet_character"))
+                      and not (reach and n != "message_user")}
             system = self._decide_system(char, usable, cfg)
             user = (context + "\n\nSteps so far this tick: " + ("\n" + "\n".join(steps) if steps else "(none)")
                     + focus_ask + DECIDE_ASK.format(name=char["name"]))
@@ -2383,13 +2470,15 @@ class TickEngine:
                     continue
                 break
 
-            tool = usable.get(action) or (None if trigger == "night" or asked else self.tools.get(action))
+            tool = usable.get(action) or (None if trigger == "night" or asked or reach else self.tools.get(action))
             sig = json.dumps([action, args], sort_keys=True)
             once = (f"{action}:{tool.tick_limit_key(args)}"
                     if tool is not None and tool.tick_limit_key else None)
             if own and action == "set_wakeup":
                 outcome = ("error: this is the wake-up you set, and its time has come. Do not put it off again: "
                            "if it happened, say so with note_event, in the past tense; otherwise sleep")
+            elif tool is None and reach:
+                outcome = f"error: this wake-up is for writing to {cfg.user_name}. Use message_user, or sleep"
             elif tool is None:
                 outcome = f"error: unknown action '{action}'"
             elif tainted and tool.blocked_after_taint:
@@ -2441,10 +2530,14 @@ class TickEngine:
                         outcome += f" Write about this instead: {focus}"
             audit.append({"tool": action, "args": args, "result": outcome[:2000]})
             steps.append(f"- {action}({json.dumps(args)[:200]}) -> {outcome[:1000]}")
+            if reach and "message_user" in result.actions:
+                break       # that was what this one was for
             # A model that has been refused twice is going round in circles; more tries only cost time.
             if sum(" -> error: " in s for s in steps) >= 2:
                 break
 
+        if reach and "message_user" not in result.actions:
+            self._reach_later(cid)
         noted = [e["text"] for e in self.store.events_of_types(cid, ("life",), 4) if e["tick_id"] == tick_id]
         if trigger == "night":
             # What woke her is something to tell: it goes on the list of things to bring up.

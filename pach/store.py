@@ -292,6 +292,7 @@ class CharacterConfig:
     daily_voice_cap: int | None = 10     # voice notes she sends in a day, asked for or her own idea
     hide_pictures: bool = False          # the chat page keeps her pictures covered until the user asks to see one
     notify: bool = True                  # the user is told (phone, browser) when she writes first
+    reach: str = "sometimes"             # how often she is prompted to write first: off, rarely, sometimes, often
     reflect_every: int = 12              # ticks
     loop_repeat_limit: int = 3           # an identical action is refused on this occurrence...
     loop_window: int = 6                 # ...within this many recent actions
@@ -407,6 +408,21 @@ class RecordStore:
         cfg = self.get_character(cid)["config"]
         setattr(cfg, name, bool(on))
         self._exec("UPDATE characters SET config=? WHERE id=?", (cfg.to_json(), cid))
+
+    REACHES = ("off", "rarely", "sometimes", "often")
+
+    def set_reach(self, cid: int, how: str) -> None:
+        """How often this character is prompted to write to the user first."""
+        if how not in self.REACHES:
+            raise ValueError(f"one of: {', '.join(self.REACHES)}")
+        cfg = self.get_character(cid)["config"]
+        cfg.reach = how
+        self._exec("UPDATE characters SET config=? WHERE id=?", (cfg.to_json(), cid))
+
+    def last_started(self, cid: int) -> dict | None:
+        """The last message she started herself, whether or not the user has taken it back since."""
+        return self._one("SELECT id, ts, kind FROM messages WHERE character_id=? AND direction='out'"
+                         " AND kind IN ('initiated','removed') ORDER BY id DESC LIMIT 1", (cid,))
 
     def set_hide_pictures(self, cid: int, on: bool) -> None:
         """Whether the chat page covers the pictures this character sends until asked to show one."""
@@ -1354,6 +1370,7 @@ class RecordStore:
             "neighbours": [n["name"] for n in self.neighbours(cid)],
             "hide_pictures": cfg.hide_pictures,
             "notify": cfg.notify,
+            "reach": cfg.reach,
             "unread": self.unread(cid),
             "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example",
                                                        "world", "looks", "picture_tags", "calendar", "voice",
