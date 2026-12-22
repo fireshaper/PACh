@@ -413,6 +413,8 @@ function until(iso) {
 
 const SETTINGS = '!settings';      // the page for every character; no name makes this slug
 const WIZARD = '!setup';           // getting started: the servers PACh talks to, one at a time
+const alone = () => state.characters.length === 1;
+const everyName = () => (alone() ? 'Overview' : 'Everyone');      // what that page is called
 const EVERYONE = '!everyone';      // every character's feed, joined into one
 const GROUP = '!group-', GROUP_NEW = '!group-new';      // a group conversation's page, and the page that makes one
 /** Where a character is, after the #: their name in plain letters. One whose name has none, or comes out
@@ -536,11 +538,11 @@ function drawSide() {
   // Filtered: replaceChildren writes a part that is left out as the word "null".
   side.replaceChildren(...[
     el('div', { class: 'brand' }, 'PACh'),
-    state.characters.length > 1 ? el('button', { class: `who${sel === EVERYONE ? ' on' : ''}`, style: '--hue:220',
+    state.characters.length ? el('button', { class: `who${sel === EVERYONE ? ' on' : ''}`, style: '--hue:220',
       onclick: () => { location.hash = EVERYONE; } },
       el('span', { class: 'face' }, String(state.characters.length)),
-      el('span', {}, el('b', {}, 'Everyone', sel !== EVERYONE && freshCount(state.looked) ? el('span', { class: 'fresh' }, `${freshCount(state.looked)} new`) : null),
-        el('small', {}, 'how they all are'))) : null,
+      el('span', {}, el('b', {}, everyName(), sel !== EVERYONE && freshCount(state.looked) ? el('span', { class: 'fresh' }, `${freshCount(state.looked)} new`) : null),
+        el('small', {}, alone() ? 'how things are' : 'how they all are'))) : null,
     ...state.characters.map((c) => {
       const last = c.events[c.events.length - 1];
       return el('button', { class: `who${c === me ? ' on' : ''}`, style: `--hue:${hue(c.name)}`,
@@ -837,7 +839,7 @@ SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character l
     ['moods', 'Moods', 'Ask characters how they feel after something has happened, and let it colour what they say.', 'check'],
     ['rhythm', 'An ordinary day', 'Give each character a usual day, and a day off for the days they do not work, so they know what they would be doing at this hour.', 'check'],
     ['visits', 'Visits', 'Work out from what you say whether you are with a character in person, on your way, or gone.', 'check'],
-    ['paper', 'The morning paper', 'Each morning, write up what the characters of each world did the day before as a short newspaper, on the Everyone page. It costs one request to the model a day for each world.', 'check'],
+    ['paper', 'The morning paper', 'Each morning, write up what the characters of each world did the day before as a short newspaper, on the Overview or Everyone page. It costs one request to the model a day for each world.', 'check'],
     ['holidays', 'The time of year', 'Tell characters the part of the month, the season, and the holidays coming up in the next three weeks (those widely kept in the United States), and have them wish you well on the day. A character whose card has a calendar of its own is not told.', 'check'],
     ['south', 'Southern hemisphere', 'The seasons the other way round: December is summer.', 'check'],
     ['own_days', 'Days of your own', 'Birthdays, and holidays that are not on the list, kept every year: "2 May: my birthday; 5 November: Bonfire Night". A day and a month, a colon, its name; a ; between one and the next.', 'wide']] };
@@ -1504,13 +1506,13 @@ function drawWall() {
     el('div', { class: 'stats' },
       stat('Up and about', `${up} of ${all.length}`, [asleep ? `${asleep} asleep` : '', paused ? `${paused} paused` : ''].filter(Boolean).join(', ')),
       stat('Their days today', String(count((e) => e.type === 'life')), 'notes written'),
-      stat('Said today', String(count((e) => e.type === 'chat')), `with you · ${count((e) => e.type === 'peer')} to each other`),
+      stat('Said today', String(count((e) => e.type === 'chat')), alone() ? 'with you' : `with you · ${count((e) => e.type === 'peer')} to each other`),
       stat('Wrote to you first', String(started), 'today'),
       stat('Next to stir', next ? next.name : 'nobody', next ? until(next.next_wakeup.due_at) : ''),
       stat('Model use today', cap ? `${Math.round(spent / cap * 100)}%` : num(spent), `${num(spent)} tokens`, cap ? spent / cap : undefined)),
-    el('h2', { class: 'band' }, 'Characters'),
+    el('h2', { class: 'band' }, alone() ? 'Your character' : 'Characters'),
     el('div', { class: 'wall' }, all.map(widgetFor)),
-    el('h2', { class: 'band' }, 'Across all of them'),
+    el('h2', { class: 'band' }, alone() ? 'What is going on' : 'Across all of them'),
     el('div', { class: 'wall' },
       paper ? el('button', { class: 'widget news', onclick: () => { everyTab = 'paper'; paperPick = paper.id; drawMain(); window.scrollTo(0, 0); } },
         el('h3', {}, mastOf(paper), isNew(paper.made_at) ? el('span', { class: 'fresh' }, 'new') : el('span', {}, dayName(`${paper.day}T12:00:00`))),
@@ -1521,22 +1523,23 @@ function drawWall() {
       listWidget('Want to bring up', topics, 'Nobody has anything saved up to tell you.'),
       listWidget('Latest from their days', days, 'Nothing written yet.'),
       listWidget('Stories in motion', stories, 'No stories are running.'),
-      listWidget('Met lately', met, 'Nobody has met up.'),
+      alone() && !met.length ? null : listWidget('Met lately', met, 'Nobody has met up.'),
       listWidget('Promised', promises, 'Nothing is promised.')),
   ].filter(Boolean);
 }
 
 function drawEveryone() {
   arrive();
+  if (alone() && everyTab === 'feed') everyTab = 'wall';      // one feed is on the character's own Feed tab
   document.documentElement.style.setProperty('--hue', 220);
-  document.title = 'Everyone · PACh';
+  document.title = `${everyName()} · PACh`;
   const typing = document.activeElement && document.activeElement.id === 'find';
   const main = document.getElementById('main');
   main.dataset.chat = ''; main.classList.remove('chatting');
   const top = [el('div', { class: 'head' }, el('span', { class: 'face' }, String(state.characters.length)),
-    el('div', {}, el('h1', {}, 'Everyone'),
-      el('div', { class: 'sub' }, `${state.characters.map((c) => c.name).join(', ')} · how they all are, and what is going on`))),
-    el('div', { class: 'tabs' }, [['wall', 'Overview'], ['paper', 'The paper'], ['feed', 'All feeds']].map(([id, label]) =>
+    el('div', {}, el('h1', {}, everyName()),
+      el('div', { class: 'sub' }, `${state.characters.map((c) => c.name).join(', ')} · ${alone() ? 'how things are' : 'how they all are'}, and what is going on`))),
+    el('div', { class: 'tabs' }, [['wall', 'Overview'], ['paper', 'The paper'], ['feed', 'All feeds']].filter(([id]) => id !== 'feed' || !alone()).map(([id, label]) =>
       el('button', { class: `tab${everyTab === id ? ' on' : ''}`, onclick: () => { everyTab = id; drawMain(); window.scrollTo(0, 0); } }, label,
         id === 'paper' && (state.papers || []).some((p) => isNew(p.made_at)) ? el('span', { class: 'fresh' }, 'new') : null)))];
   main.replaceChildren(el('div', { id: 'top' }, top), ...(everyTab === 'feed' ? [drawTools()] : []), el('div', { id: 'body' }));
@@ -3123,7 +3126,7 @@ function draw() {
   if (state.setup) return drawSetup();
   if (state.wizard && sel === null) sel = WIZARD;       // new, with nothing set: the servers first
   if (!state.characters.length && sel !== SETTINGS && sel !== WIZARD) sel = '+';       // nobody yet: only the pages that need nobody
-  if (sel === null && state.characters.length > 1) sel = EVERYONE;      // several of them: open on what they have all been doing
+  if (sel === null) sel = EVERYONE;      // open on what they have all been doing
   if (sel !== EVERYONE) everyOpen = false;
   drawSide();
   if (sel === SETTINGS) {       // drawn once, then only when something on it is pressed: nothing is rebuilt under typing
