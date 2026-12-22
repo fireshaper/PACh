@@ -46,8 +46,20 @@ from .tools import default_tools
 def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
     """Replace a character's lore with what their card file holds now. Returns (entries before, after)."""
     # Fill {{user}} with the name she already knows you by, not this run's --user-name.
-    lore = load_card(path, store.get_character(cid)["config"].user_name)["lore"]
-    return store.replace_lore(cid, lore), len(lore)
+    char = store.get_character(cid)
+    card = load_card(path, char["config"].user_name)
+    if card["name"].lower() != char["name"].lower():
+        raise ValueError(f"it is now a card for {card['name']}, not {char['name']}")
+    return store.replace_lore(cid, card["lore"]), len(card["lore"])
+
+
+def address(store: RecordStore, cid: int, name: str) -> str:
+    """Where a character is on the dashboard, after the #: their name in plain letters. One whose name
+    has none, or comes out the same as another's, has their number added, as the page does it."""
+    plain = lambda s: re.sub(r"[^a-z0-9]+", "-", s.lower())
+    mine = plain(name)
+    shared = sum(plain(c["name"]) == mine for c in store.list_characters()) > 1
+    return f"{mine}~{cid}" if shared or not mine.strip("-") else mine
 
 
 # What the dashboard may set a daily limit to. The token pools must leave room for a reply and
@@ -134,6 +146,9 @@ class Sessions:
                     os.chmod(path, 0o600)
                 except OSError:
                     pass
+        # A browser sends a cookie to every port of a machine. With a name of its own, signing in to one
+        # PACh does not sign the browser out of another beside it.
+        self.name = f"{self.NAME}_{hashlib.sha256(self.key).hexdigest()[:8]}"
 
     def _seal(self, body: str, secret: str) -> str:
         return hmac.new(self.key + hashlib.sha256(secret.encode()).digest(), body.encode(), hashlib.sha256).hexdigest()
@@ -150,8 +165,30 @@ class Sessions:
 
     def cookie(self, token: str | None) -> str:
         """The Set-Cookie line that signs a browser in, or out with no token."""
-        return (f"{self.NAME}={token or ''}; Path=/; HttpOnly; SameSite=Strict; "
+        return (f"{self.name}={token or ''}; Path=/; HttpOnly; SameSite=Strict; "
                 f"Max-Age={self.DAYS * 86400 if token else 0}")
+
+
+class Body:
+    """The body of a request, and no more of the connection than that."""
+
+    def __init__(self, stream, length: int):
+        self.stream, self.left = stream, length
+
+    def read(self, size: int = -1) -> bytes:
+        got = self.stream.read(self.left if size is None or size < 0 else min(size, self.left)) if self.left else b""
+        self.left -= len(got)
+        return got
+
+    def drain(self) -> bool:
+        """Read what is left and drop it. False if the connection broke off first."""
+        try:
+            while self.left:
+                if not self.read(1 << 20):
+                    return False
+            return True
+        except OSError:
+            return False
 
 
 class Notifier:
@@ -163,7 +200,6 @@ class Notifier:
                  pusher: push.Pusher | None = None):
         self.store, self.started, self.token, self.log = store, started or notify_from_start(), token or None, log
         self.pusher = pusher        # the browsers that asked to be told as well, each by its own push service
-        self._held: list[dict] = []     # papers that came out in the quiet hours, told of when they end
 
     def settings(self) -> tuple[dict, list[str]]:
         return settings_in_force(self.store, "notify", self.started, check_notify)
@@ -184,28 +220,35 @@ class Notifier:
         Called on every pass of the scheduler. What could not be sent is let go, not saved up: a phone
         that was out of reach is not buried when it comes back. Returns how many went."""
         values, _ = self.settings()
+        kept = self.store.setting("notified") or {}
         if is_quiet(values, _local(self.store.clock.now()).hour):
             # Nothing is sent, and nothing is let go either: what characters write in these hours is
             # told of when they are over, and so is a paper that came out in them.
-            self._held = (self._held + list(papers or []))[-5:]
-            if (self.store.setting("notified") or {}).get("message") is None:
-                self.store.set_setting("notified", {"message": self.store.last_message_id()})
+            now = {"message": kept.get("message", self.store.last_message_id()), "quiet": True,
+                   "papers": (kept.get("papers", []) + [{k: p.get(k) for k in ("place", "headline", "solo")}
+                                                        for p in papers or []])[-5:]}
+            # Numbers are given out again when the newest messages are deleted (Start over, Remove).
+            now["message"] = min(now["message"], self.store.last_message_id())
+            if now != kept:
+                self.store.set_setting("notified", now)
             return 0
-        papers, self._held = self._held + list(papers or []), []
+        papers = kept.get("papers", []) + list(papers or [])
         ntfy = bool(values["url"] and values["topic"])
         browsers = bool(self.pusher and self.pusher.count())
         on = ntfy or browsers
-        seen = (self.store.setting("notified") or {}).get("message")
+        seen = kept.get("message")
         newest = self.store.last_message_id()
         due = self.store.initiated_after(seen) if on and values["first"] and seen is not None else []
         # A character whose own Settings tab says not to: their messages wait on the chat page unannounced.
         told = {}
         due = [m for m in due if told.setdefault(
             m["character_id"], self.store.get_character(m["character_id"])["config"].notify)]
-        if seen != newest:
+        if kept.get("quiet"):       # held since the night: what has been read on the page meanwhile is not news
+            due = [m for m in due if (self.store.seen(m["character_id"]) or {}).get("at", "") < m["ts"]]
+        if kept != {"message": newest}:
             self.store.set_setting("notified", {"message": newest})
         sent = 0
-        notes = [(m["name"], m["text"], f"{re.sub(r'[^a-z0-9]+', '-', m['name'].lower())}/chat", ["speech_balloon"]) for m in due]
+        notes = [(m["name"], m["text"], f"{address(self.store, m['character_id'], m['name'])}/chat", ["speech_balloon"]) for m in due]
         for p in (papers or []) if on and values["paper"] else []:
             notes.append((f"News of {p['place']}" if p.get("solo") else f"The {p['place']} Morning Paper",
                           p["headline"], "!everyone", ["newspaper"]))
@@ -480,6 +523,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 120       # seconds a connection may sit with nothing sent: a phone that has gone out of range
 
         def log_message(self, fmt, *args):  # keep the console for tick output
             pass
@@ -491,7 +535,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 try:
                     held = backup.write_backup(store, made, store.clock.now(), talk.folder if talk else None,
                                                engine.workspace_root if engine else None,
-                                               talk.voice_folder if talk else None)
+                                               talk.voice_folder if talk else None,
+                                               avatars.folder if avatars else None)
                 except Exception as e:      # a full disk, a locked file: say so, and stay up
                     return self._error(500, f"the backup could not be made: {type(e).__name__}: {e}")
                 size = made.tell()
@@ -541,6 +586,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             # Nothing here is worth a browser keeping: the page changes with every update of PACh
             # and the rest is live. Without this a phone goes on showing last week's dashboard.
             self.send_header("Cache-Control", cache)
+            if self.close_connection:       # said, so that the next request is not sent into a closed door
+                self.send_header("Connection", "close")
             try:
                 self.end_headers()
                 self.wfile.write(body)
@@ -572,7 +619,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             """Whether this browser carries the cookie a sign-in gave it."""
             for part in self.headers.get("Cookie", "").split(";"):
                 name, _, value = part.strip().partition("=")
-                if name == Sessions.NAME and value and sessions.valid(value, secret()):
+                if name == sessions.name and value and sessions.valid(value, secret()):
                     return True
             return False
 
@@ -628,6 +675,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Set-Cookie", sessions.cookie(token))
+            if self.close_connection:
+                self.send_header("Connection", "close")
             try:
                 self.end_headers()
                 self.wfile.write(body)
@@ -1620,7 +1669,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             except Exception as e:
                 incoming.unlink(missing_ok=True)
                 return self._error(400, f"that is not a character card PACh can read: {type(e).__name__}: {e}"[:300])
-            target = folder / ((re.sub(r"[^a-z0-9]+", "-", card["name"].lower()).strip("-") or "card") + ext)
+            stem = re.sub(r"[^a-z0-9]+", "-", card["name"].lower()).strip("-") or "card"
+            if any(self._holds_another(folder / (stem + kind), card["name"]) for kind in CARD_KINDS):
+                stem += "-" + hashlib.sha1(card["name"].lower().encode()).hexdigest()[:8]
+            target = folder / (stem + ext)
             for other in CARD_KINDS:        # one file per character: a .png replaces their .json
                 target.with_suffix(other).unlink(missing_ok=True)
             incoming.replace(target)
@@ -1629,6 +1681,14 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 card_files[cid] = str(target)       # theirs from now on, for reading the card again
             print(f"[{time.strftime('%H:%M')}] dashboard  Card uploaded for {card['name']}: {target}", flush=True)
             self._json(200, {"file": target.name, "name": card["name"], "exists": cid is not None})
+
+        @staticmethod
+        def _holds_another(path: Path, name: str) -> bool:
+            """Whether this file is somebody else's card: two names can come out as one file name."""
+            try:
+                return path.is_file() and load_card(path)["name"].lower() != name.lower()
+            except Exception:       # broken, so nobody's: it can be written over
+                return False
 
         def _remove(self, cid: str) -> None:
             """The dashboard's Remove. It cannot be undone, so the request has to say the character's
@@ -1744,6 +1804,39 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             self._json(200, {"mark": None if mark == "none" else mark})
 
         def do_POST(self):
+            """Answer a request, and leave nothing of it unread: on a connection that is kept, what is
+            left would be taken for the start of the next one."""
+            given = self.headers.get("Content-Length") or "0"
+            if not given.isdigit():
+                self.close_connection = True
+                return self._error(400, "how long is it?")
+            whole, self.rfile = self.rfile, Body(self.rfile, int(given))
+            try:
+                if self._from_elsewhere():
+                    self._error(403, "that came from another website")
+                else:
+                    self._post()
+            finally:
+                left, self.rfile = self.rfile, whole
+                if left.left > 64_000_000 or not left.drain():
+                    self.close_connection = True
+
+        def _from_elsewhere(self) -> bool:
+            """Whether another website, open in the user's browser, is reaching for this PACh. Browsers say
+            so themselves on https; on plain http they only name the site. Chat clients say neither."""
+            site = self.headers.get("Sec-Fetch-Site", "").lower()
+            if site:
+                return site == "cross-site"
+            origin = self.headers.get("Origin")
+            if not origin or secret():      # with a password, the sign-in cookie is not sent for other sites
+                return False
+            host = lambda s: (urllib.parse.urlsplit(s if "//" in s else "//" + s).hostname or "").lower()
+            try:
+                return host(origin) not in {host(self.headers.get(h) or "") for h in ("Host", "X-Forwarded-Host")} - {""}
+            except ValueError:
+                return True
+
+        def _post(self):
             path = self.path.split("?")[0].rstrip("/")
             if path == "/api/login":        # the one thing that may be asked without being signed in
                 return self._login()
@@ -2127,7 +2220,7 @@ def main() -> None:
         raise SystemExit(f"--ntfy-url, --ntfy-topic or --public-url will not do: {e}")
     # A copy of the record every night, kept beside it: the last three, and one from the week before.
     snapshot_folder = root / "snapshots"
-    nightly = lambda: backup.nightly(store, snapshot_folder, clock.now(), engine.workspace_root)
+    nightly = lambda: backup.nightly(store, snapshot_folder, clock.now(), engine.workspace_root, root / "avatars")
     try:
         image_params = json.loads(args.image_params) if args.image_params else {}
         if not isinstance(image_params, dict):

@@ -22,6 +22,7 @@ async function show() {
   }
   for (const note of notes) {
     await self.registration.showNotification(note.title, { body: note.body, tag: note.tag || undefined,
+      renotify: Boolean(note.tag),        // a second message from someone sounds again; it takes the first one's place
       icon: 'icon-192.png', badge: 'icon-192.png', data: { where: note.where || '' } });
   }
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import threading
@@ -236,9 +237,14 @@ class OpenAICompatBackend:
             except ModelError as e:
                 if "HTTP Error 4" not in str(e) or not late or self._late_first:
                     raise
-        # A server that will not have instructions anywhere but first: from now on they all go there.
+        # A server that will not have instructions anywhere but first: from now on they all go there. Only
+        # if it takes them so: one that was refusing everything just then has said nothing about it.
         self._late_first = True
-        return self._post(turns(), max_tokens, None, temperature, self.chat_params)
+        try:
+            return self._post(turns(), max_tokens, None, temperature, self.chat_params)
+        except ModelError:
+            self._late_first = False
+            raise
 
     def busy(self) -> bool:
         """Whether the model server is at work on something or has a queue, as KoboldCpp reports it.
@@ -276,7 +282,8 @@ class OpenAICompatBackend:
             with line_for(self.url).turn(own_time), urllib.request.urlopen(req, timeout=wait) as resp:
                 data = json.load(resp)
             said = data["choices"][0]["message"]["content"] or ""
-        except (OSError, ValueError, KeyError, IndexError, TypeError) as e:  # OSError covers timeouts and URLError
+        except (OSError, ValueError, KeyError, IndexError, TypeError,      # OSError covers timeouts and URLError
+                http.client.HTTPException) as e:                           # an answer cut off part-way
             raise ModelError(f"{type(e).__name__}: {e}") from e
         text = without_thinking(said) if "<" in said else said
         if said.strip() and not text:
@@ -567,6 +574,6 @@ def ask_model_server(url: str, api_key: str | None = None, timeout: float = 8) -
         found = data["data"] if isinstance(data, dict) else data
         if not isinstance(found, list):
             raise ValueError("it answered, but not with a list of models")
-    except (OSError, ValueError, KeyError) as e:
+    except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
         raise ModelError(f"{type(e).__name__}: {e}"[:300]) from e
     return {"models": [str(m["id"]) for m in found if isinstance(m, dict) and m.get("id")]}

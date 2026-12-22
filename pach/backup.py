@@ -33,9 +33,11 @@ README = """PACh backup, made {when}.
 
 To put it back:
 1. Stop PACh.
-2. Copy pach.db, and the pictures, voice and workspaces folders if they are here, into PACh's data folder,
-   in place of what is there.
-3. Start PACh.
+2. In PACh's data folder, delete pach.db-wal and pach.db-shm if they are there. They belong to the old
+   pach.db, and left in place they would put what was in it back over this one.
+3. Copy pach.db, and the avatars, pictures, voice and workspaces folders if they are here, into PACh's
+   data folder, in place of what is there.
+4. Start PACh.
 
 The cards folder holds each character's card as it stood when the backup was made, as a JSON
 character card (V2). They are for reading, for SillyTavern, or for adding the character to another
@@ -87,7 +89,7 @@ def _add_folder(z: zipfile.ZipFile, folder: Path | None, under: str) -> int:
 
 
 def write_backup(store, out, now: datetime, pictures: Path | None = None, workspaces: Path | None = None,
-                 voice: Path | None = None) -> dict:
+                 voice: Path | None = None, avatars: Path | None = None) -> dict:
     """Write the backup zip to the open binary file `out`. Returns what went into it."""
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         copy = Path(tmp) / "pach.db"
@@ -104,6 +106,7 @@ def write_backup(store, out, now: datetime, pictures: Path | None = None, worksp
             z.writestr(f"cards/{name}.json", card_bytes(char))
         z.writestr("README.txt", README.format(when=f"{now.astimezone():%d %B %Y, %H:%M}"))
         _add_folder(z, voice, "voice")
+        _add_folder(z, avatars, "avatars")
         return {"characters": len(people), "pictures": _add_folder(z, pictures, "pictures"),
                 "files": _add_folder(z, workspaces, "workspaces")}
 
@@ -137,12 +140,13 @@ def to_keep(days: list[date], daily: int = 3) -> set[date]:
     return keep | set(older[-1:])
 
 
-def nightly(store, folder: Path, now: datetime, workspaces: Path | None = None) -> dict | None:
+def nightly(store, folder: Path, now: datetime, workspaces: Path | None = None,
+            avatars: Path | None = None) -> dict | None:
     """Make today's snapshot if it is due and not made yet, and let go of those no longer kept.
     Returns what was made, or None when there was nothing to do.
 
-    A snapshot is the record, the cards and the characters' files. Pictures and voice notes are left
-    out: they are large, never change once made, and four copies of them would fill the disk. The
+    A snapshot is the record, the cards, and the characters' files and their own pictures (one each).
+    The pictures and voice notes of the chat are left out: they are large, never change once made, and four copies of them would fill the disk. The
     backup downloaded from the Settings page has them."""
     folder, today = Path(folder), now.astimezone().date()
     if now.astimezone().hour < SNAPSHOT_HOUR:
@@ -154,7 +158,7 @@ def nightly(store, folder: Path, now: datetime, workspaces: Path | None = None) 
     part = path.with_suffix(".part")
     try:
         with open(part, "wb") as out:
-            held = write_backup(store, out, now, workspaces=workspaces)
+            held = write_backup(store, out, now, workspaces=workspaces, avatars=avatars)
         part.replace(path)       # whole, or not there at all
     finally:
         part.unlink(missing_ok=True)

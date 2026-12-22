@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import struct
 import zlib
 from pathlib import Path
@@ -87,7 +88,7 @@ def fill_macros(text, name: str, user_name: str) -> str:
     """Put the two names in where a card says {{char}} and {{user}}."""
     text = str(text or "")
     for macro, value in (("{{char}}", name), ("<BOT>", name), ("{{user}}", user_name), ("<USER>", user_name)):
-        text = text.replace(macro, value).replace(macro.lower(), value).replace(macro.upper(), value)
+        text = re.sub(re.escape(macro), lambda _, value=value: value, text, flags=re.I)     # {{User}} as well
     return text.strip()
 
 
@@ -149,12 +150,17 @@ def card_block(card: dict, limit: int = 6000) -> str:
 
 
 def match_lore(card: dict, text: str, limit: int = 1500) -> str:
-    """Lore entries whose keys appear in the text (plus any marked constant)."""
+    """Lore entries whose keys appear in the text (plus any marked constant). One there is no room
+    left for is passed over and the next is tried; one too long for the whole is cut to fit."""
     text, out, used = text.lower(), [], 0
     for e in card.get("lore", []):
         if e["constant"] or any(k in text for k in e["keys"]):
-            if used + len(e["content"]) > limit:
-                break
-            out.append("- " + e["content"])
-            used += len(e["content"])
+            said, room = e["content"], limit - used
+            if len(said) > room:
+                if len(said) <= limit or room < 200:
+                    continue
+                ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", said[:room])]
+                said = said[:ends[-1]] if ends and ends[-1] > room // 2 else said[:room].rsplit(" ", 1)[0]
+            out.append("- " + said)
+            used += len(said)
     return "\n".join(out)

@@ -8,6 +8,7 @@ draws, and the file is kept in the record's own folder.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import re
 import urllib.request
@@ -82,7 +83,7 @@ class A1111:
                 data = json.loads(resp.read(MAX_BYTES * 2))
             image = data["images"][0]
             raw = base64.b64decode(image.split(",", 1)[-1])       # some servers send a data: address
-        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, http.client.HTTPException) as e:
             raise PictureError(f"{type(e).__name__}: {e}"[:300]) from e
         return raw, kind_of(raw)[0]
 
@@ -177,7 +178,7 @@ def ask_server(url: str, timeout: float = 8) -> dict:
         models = get("sd-models")
         if not isinstance(models, list):
             raise ValueError("it answered, but not with a list of models")
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
         raise PictureError(f"{type(e).__name__}: {e}"[:300]) from e
     out = {"checkpoints": [str(m.get("title") or m.get("model_name")) for m in models
                            if isinstance(m, dict) and (m.get("title") or m.get("model_name"))],

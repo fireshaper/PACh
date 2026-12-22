@@ -7,6 +7,7 @@ record's own folder.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.request
@@ -75,7 +76,7 @@ class Kokoro:
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as resp:
                 raw = resp.read(MAX_BYTES)
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:
             if hasattr(e, "read"):          # the server's own words on what was wrong: an unknown voice, say
                 try:
                     told = e.read(2_000).decode("utf-8", "replace")
@@ -131,7 +132,7 @@ def ask_server(url: str, timeout: float = 8) -> dict:
         listed = told["voices"] if isinstance(told, dict) else told
         if not isinstance(listed, list):
             raise ValueError("it answered, but not with a list of voices")
-    except (OSError, ValueError, KeyError) as e:
+    except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
         raise VoiceError(f"{type(e).__name__}: {e}"[:300]) from e
     names = [str(v.get("id") or v.get("name") or "") if isinstance(v, dict) else str(v) for v in listed]
     return {"voices": sorted(n for n in names if n)}

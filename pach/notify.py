@@ -6,6 +6,7 @@ and a line of text, so the server it goes to should be one the user trusts with 
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -94,5 +95,5 @@ def publish(url: str, topic: str, title: str, text: str, token: str | None = Non
                403: "the token may not publish to that topic",
                404: "nothing there takes notifications; check the address"}.get(e.code, e.reason)
         raise NotifyError(f"the ntfy server answered {e.code}: {why}") from e
-    except (OSError, ValueError) as e:      # OSError covers refused connections and timeouts
+    except (OSError, ValueError, http.client.HTTPException) as e:      # OSError covers refused connections and timeouts
         raise NotifyError(f"the ntfy server could not be reached ({getattr(e, 'reason', None) or e})") from e

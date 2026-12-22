@@ -799,7 +799,7 @@ class RecallTests(Base):
         self.noon(1, 20)
         self.engine.chat(cid, "Hello!")
         self.assertEqual(self.store.ahead(cid), [])
-        self.assertEqual(len(self.topics(cid)), 1)
+        self.assertEqual(self.topics(cid), [])          # nor does "that was yesterday" stay on her list
 
     def test_the_user_can_take_one_off_the_list(self):
         cid = self.make()
@@ -1031,7 +1031,7 @@ class TimeOfYearTests(Base):
         # On the day it is something to bring up, once, and gone the day after.
         self.engine.own_days = holidays.parse_own("25 December: Rory's birthday")
         self.at(2026, 12, 25)
-        self.script("Happy Christmas.", purpose="chat")
+        self.script("It's a good day today, the soup is on.", purpose="chat")      # not a word about Christmas
         self.engine.chat(cid, "Morning.")
         self.engine.chat(cid, "Still here.")
         topics = [t["text"] for t in self.store.open_topics(cid)]

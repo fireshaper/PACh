@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -413,7 +413,7 @@ def message_character(ctx: ToolContext, args: dict) -> str:
                         meta={"with": other, **kind})
     ctx.store.add_event(other, "peer", f"{ctx.name}: {text}", importance=0.5, provenance="peer",
                         meta={"with": ctx.character_id, **kind})
-    ctx.store.replace_pending(other, "peer", ctx.clock.now() + PEER_DELAY, {"from": ctx.character_id})
+    ctx.store.replace_peer(other, ctx.character_id, ctx.clock.now() + PEER_DELAY)
     asked = ctx.store.open_meeting(ctx.character_id, other)
     if asked and asked["status"] == "asked" and asked["character_id"] == other:
         ctx.store.set_meeting(asked["id"], status="lapsed")     # they asked to meet, and this is the answer
@@ -481,7 +481,7 @@ def meet_character(ctx: ToolContext, args: dict) -> str:
                         meta={"with": other, "meeting": mid})
     ctx.store.add_event(other, "peer", f"{ctx.name}: {text}", importance=0.5, provenance="peer",
                         meta={"with": ctx.character_id, "meeting": mid})
-    ctx.store.replace_pending(other, "peer", now + PEER_DELAY, {"from": ctx.character_id})
+    ctx.store.replace_peer(other, ctx.character_id, now + PEER_DELAY)
     return f"asked {name} to meet at {place}. They will answer in their own time; do not wait up for it"
 
 
@@ -611,14 +611,20 @@ def _when(ctx: ToolContext, args: dict, at_key: str, in_key: str):
     if args.get(in_key) is not None:
         try:
             return ctx.clock.now() + timedelta(minutes=float(args[in_key]))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ToolError(f"{in_key} must be a number")
     if args.get(at_key):
         try:
-            return parse(str(args[at_key]))
-        except ValueError:
+            # She is told the time by the clock on the wall, so that is what a time of hers means.
+            return datetime.fromisoformat(str(args[at_key]).strip()).astimezone()
+        except (ValueError, OverflowError, OSError):
             raise ToolError(f"{at_key} must be an ISO 8601 time")
     return None
+
+
+def _clock(when: datetime) -> str:
+    """A time as she is told it: by the clock on the wall, in the shape she gives one in."""
+    return when.astimezone().strftime("%Y-%m-%dT%H:%M")
 
 
 def commitment_add(ctx: ToolContext, args: dict) -> str:
@@ -629,7 +635,7 @@ def commitment_add(ctx: ToolContext, args: dict) -> str:
     cid = ctx.store.add_commitment(ctx.character_id, text, str(args.get("to", "self")), due)
     if due:
         ctx.store.add_wakeup(ctx.character_id, max(due, ctx.clock.now()), "commitment", {"commitment_id": cid})
-    return f"commitment c{cid} added" + (f", due {iso(due)}" if due else "")
+    return f"commitment c{cid} added" + (f", due {_clock(due)}" if due else "")
 
 
 def _close(status: str):
@@ -654,10 +660,10 @@ def set_wakeup(ctx: ToolContext, args: dict) -> str:
         raise ToolError("give 'in_minutes' or 'at'")
     earliest = ctx.clock.now() + timedelta(minutes=ctx.config.min_wake_minutes)
     if when < earliest:
-        raise ToolError(f"earliest allowed wake-up is {iso(earliest)}")
+        raise ToolError(f"earliest allowed wake-up is {_clock(earliest)}")
     routine = ctx.clock.now() + timedelta(minutes=ctx.config.heartbeat_minutes)
     if abs(when - routine) <= timedelta(minutes=10):
-        raise ToolError(f"you are woken around {iso(routine)} anyway; only set a wake-up for a different time")
+        raise ToolError(f"you are woken around {_clock(routine)} anyway; only set a wake-up for a different time")
     note = str(args.get("note", ""))[:200]
     # A wake-up for what an earlier one was already for only puts the same thing off again.
     mine = memory.stems(note)
@@ -668,7 +674,7 @@ def set_wakeup(ctx: ToolContext, args: dict) -> str:
                             "gone. Do not put it off again: if it happened, say so with note_event, in the past "
                             "tense; otherwise sleep")
     ctx.store.replace_timer(ctx.character_id, when, {"note": note})
-    return f"wake-up set for {iso(when)} (replaces any earlier one)"
+    return f"wake-up set for {_clock(when)} (replaces any earlier one)"
 
 
 def default_tools(workspace: bool = True) -> dict[str, Tool]:

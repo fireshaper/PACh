@@ -340,6 +340,7 @@ h2.band { margin-top: 30px; }
     padding: 8px 12px; display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden; align-items: center; scrollbar-width: none; }
   .side::-webkit-scrollbar { display: none; }
   .brand, .foot { display: none; }
+  .side .foot.bad { display: block; order: -1; position: sticky; left: 0; z-index: 1; flex: none; padding: 6px 10px; border-radius: 8px; background: var(--bg); }
   .who { width: auto; flex: none; padding: 5px 12px 5px 5px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
   .who.on { background: var(--tint); border-color: var(--accent); box-shadow: none; }
   .who .face { width: 30px; height: 30px; font-size: 14px; }
@@ -414,7 +415,15 @@ const SETTINGS = '!settings';      // the page for every character; no name make
 const WIZARD = '!setup';           // getting started: the servers PACh talks to, one at a time
 const EVERYONE = '!everyone';      // every character's feed, joined into one
 const GROUP = '!group-', GROUP_NEW = '!group-new';      // a group conversation's page, and the page that makes one
-const current = () => (sel === '+' || (sel && sel[0] === '!') ? null : state.characters.find((c) => slug(c.name) === sel) || state.characters[0]);
+/** Where a character is, after the #: their name in plain letters. One whose name has none, or comes out
+    the same as another's, has their number added. PACh's notifications say it the same way. */
+function addr(c) {
+  const mine = slug(c.name);
+  return !mine.replace(/-/g, '') || state.characters.filter((o) => slug(o.name) === mine).length > 1 ? `${mine}~${c.id}` : mine;
+}
+const current = () => (sel === '+' || (sel && sel[0] === '!') ? null
+  : state.characters.find((c) => addr(c) === sel) || state.characters.find((c) => sel && sel.endsWith(`~${c.id}`))
+    || state.characters.find((c) => slug(c.name) === sel) || state.characters[0]);
 
 /** What kind of feed line an event is, for the filter and for how it is drawn. */
 function kindOf(e) {
@@ -527,7 +536,7 @@ function drawSide() {
     ...state.characters.map((c) => {
       const last = c.events[c.events.length - 1];
       return el('button', { class: `who${c === me ? ' on' : ''}`, style: `--hue:${hue(c.name)}`,
-        onclick: () => { location.hash = `${slug(c.name)}/${tab}`; } },
+        onclick: () => { location.hash = `${addr(c)}/${tab}`; } },
         face(c),
         el('span', {}, el('b', {}, c.name, c.unread && !(c === me && tab === 'chat') ? el('span', { class: 'fresh', title: 'Not yet read on the Chat tab' }, `${c.unread} new`) : null),
           el('small', {}, last ? `${ago(last.ts)} · ${last.text}` : 'nothing yet')),
@@ -601,7 +610,8 @@ async function addCard(card) {
     if (!response.ok) { addNote = { text: answer.error.message, bad: true }; return draw(); }
     addNote = null;
     await refresh();
-    location.hash = `${slug(answer.name)}/card`;
+    const made = state.characters.find((c) => c.id === answer.id);
+    if (made) location.hash = `${addr(made)}/card`;
   } catch { addNote = { text: 'PACh did not answer. Nothing was added.', bad: true }; draw(); }
 }
 
@@ -632,11 +642,24 @@ const CARD_PARTS = [
 let draft = { name: '', idea: '', parts: {}, busy: null, note: null, bad: false, all: false };
 const draftParts = () => CARD_PARTS.filter(([p]) => p !== 'looks' || state.pictures);
 
+/** Redraw the card writer without taking the box being typed in away from under the typing. */
+function keepTyping(redraw) {
+  const boxes = () => [...document.querySelectorAll('#writer input, #writer textarea')];
+  const at = boxes().indexOf(document.activeElement), box = document.activeElement;
+  const caret = at < 0 ? null : [box.selectionStart, box.selectionEnd, box.scrollTop];
+  redraw();
+  const now = at < 0 ? null : boxes()[at];
+  if (!now || now.disabled) return;
+  now.focus({ preventScroll: true });
+  now.setSelectionRange(caret[0], caret[1]);
+  now.scrollTop = caret[2];
+}
+
 async function writePart(part) {
   if (draft.busy) return false;
   if (!draft.name.trim()) { Object.assign(draft, { note: 'A name for them first, please.', bad: true }); drawAdd(); return false; }
   Object.assign(draft, { busy: part, note: null, bad: false });
-  drawAdd();
+  keepTyping(drawAdd);
   let ok = false;
   try {
     const response = await fetch('api/cards/write', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -647,7 +670,7 @@ async function writePart(part) {
     ok = true;
   } catch (e) { Object.assign(draft, { note: `${e.message[0].toUpperCase()}${e.message.slice(1)}.`, bad: true }); }
   draft.busy = null;
-  if (sel === '+') drawAdd();
+  keepTyping(drawAdd);
   return ok;
 }
 
@@ -660,7 +683,7 @@ async function writeRest() {
     if (!await writePart(part)) break;
   }
   draft.all = false;
-  if (sel === '+') drawAdd();
+  keepTyping(drawAdd);
 }
 
 async function saveDraft() {
@@ -715,6 +738,7 @@ function drawWriter() {
 
 /** The page behind "+ Add a character": card files nobody has been made from yet, and a way to send one. */
 function drawAdd() {
+  if (sel !== '+') return;      // an answer that came after the page was left
   document.documentElement.style.removeProperty('--hue');
   document.title = 'Add a character · PACh';
   const picker = el('input', { type: 'file', accept: '.json,.png,application/json,image/png', style: 'display:none',
@@ -1118,6 +1142,7 @@ function drawPush() {
 
 /** The page for what is the same for every character. Typed values are kept in each group's form across redraws. */
 function drawSettings() {
+  if (sel !== SETTINGS) return;      // an answer that came after the page was left
   document.documentElement.style.removeProperty('--hue');
   document.title = 'Settings · PACh';
   const head = el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'Settings'),
@@ -1182,7 +1207,7 @@ function drawTabs(c) {
   const tabs = [['chat', 'Chat', null], ['feed', 'Feed', c.events.length], ['memories', 'Memories', c.memories.length],
     ['mind', `On ${c.name}'s mind`, c.topics.length + c.commitments.length + (c.ahead || []).length + c.arcs.filter((a) => a.status === 'open').length], ['card', 'Card', null], ['own', 'Settings', null]];
   return el('div', { class: 'tabs' }, tabs.map(([id, label, n]) =>
-    el('button', { class: `tab${tab === id ? ' on' : ''}`, onclick: () => { location.hash = `${slug(c.name)}/${id}`; } },
+    el('button', { class: `tab${tab === id ? ' on' : ''}`, onclick: () => { location.hash = `${addr(c)}/${id}`; } },
       label, n === null ? null : el('span', {}, String(n)))));
 }
 
@@ -1305,7 +1330,7 @@ function drawEveryoneFeed() {
     if (c !== who) {
       who = c;
       out.push(el('button', { class: 'whose', style: `--hue:${hue(c.name)}`, title: `Open ${c.name}'s feed`,
-        onclick: () => { location.hash = `${slug(c.name)}/feed`; } }, face(c), c.name));
+        onclick: () => { location.hash = `${addr(c)}/feed`; } }, face(c), c.name));
     }
     const row = drawEvent(e, c);
     row.classList.add('toned');
@@ -1376,7 +1401,7 @@ const statusOf = (c) => (c.asleep_until && c.status === 'active' ? `Asleep until
   : { active: 'Awake', paused: 'Paused', out_of_budget: 'Out of budget until the reset' }[c.status] || c.status);
 const unnamed = (text) => text.replace(/^[^:\n]{1,40}:\s?/, '');
 const isToday = (iso) => dayKey(iso) === new Date().toDateString();
-const go = (c, where) => () => { location.hash = `${slug(c.name)}/${where}`; };
+const go = (c, where) => () => { location.hash = `${addr(c)}/${where}`; };
 
 /** One character, at a glance. */
 function widgetFor(c) {
@@ -1753,21 +1778,23 @@ async function reimport(c) {
   drawBody();
 }
 
-let removeNote = null;   // why the last Remove did not happen
-let overNote = null;     // what the last Start over did, or why it did not happen
+let removeNote = null;   // { id, text }: why the last Remove did not happen
+let overNote = null;     // { id, text }: what the last Start over did, or why it did not happen
 let overKeep = true;     // whether pinned memories are kept when starting over
 
 async function startOver(c) {
   const kept = overKeep ? 'The card, the settings and the memories you pinned are kept.' : 'The card and the settings are kept. Pinned memories are deleted too.';
   const typed = prompt(`Start ${c.name} over?\n\nEvery conversation, memory, note, picture and voice note of theirs is deleted, along with what other characters remember of them. ${kept} This cannot be undone.\n\nType their name to go ahead:`);
   if (typed === null) return;
-  if (typed.trim() !== c.name) { overNote = `Nothing was changed: that was not "${c.name}".`; return drawBody(); }
+  if (typed.trim() !== c.name) { overNote = { id: c.id, text: `Nothing was changed: that was not "${c.name}".` }; return drawBody(); }
   try {
     const response = await fetch(`api/characters/${c.id}/startover`, { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: c.name, keep_pinned: overKeep }) });
-    if (!response.ok) { overNote = (await response.json()).error.message; return drawBody(); }
-  } catch { overNote = 'PACh did not answer. Nothing was changed.'; return drawBody(); }
-  overNote = `${c.name} has started over.`; editing = null;
+    if (!response.ok) { overNote = { id: c.id, text: (await response.json()).error.message }; return drawBody(); }
+  } catch { overNote = { id: c.id, text: 'PACh did not answer. Nothing was changed.' }; return drawBody(); }
+  overNote = { id: c.id, text: `${c.name} has started over.` }; editing = null;
+  drafts[c.id] = '';
+  if (talk && talk.id === c.id) talk = null;
   await refresh();
   drawMain();
 }
@@ -1775,13 +1802,15 @@ async function startOver(c) {
 async function removeCharacter(c) {
   const typed = prompt(`Remove ${c.name} for good?\n\nTheir memories, notes, conversations, card and everything else PACh holds on them are deleted. This cannot be undone, and there is no copy.\n\nType their name to go ahead:`);
   if (typed === null) return;
-  if (typed.trim() !== c.name) { removeNote = `Nothing was removed: that was not "${c.name}".`; return drawBody(); }
+  if (typed.trim() !== c.name) { removeNote = { id: c.id, text: `Nothing was removed: that was not "${c.name}".` }; return drawBody(); }
   try {
     const response = await fetch(`api/characters/${c.id}/remove`, { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: c.name }) });
-    if (!response.ok) { removeNote = (await response.json()).error.message; return drawBody(); }
-  } catch { removeNote = 'PACh did not answer. Nothing was removed.'; return drawBody(); }
+    if (!response.ok) { removeNote = { id: c.id, text: (await response.json()).error.message }; return drawBody(); }
+  } catch { removeNote = { id: c.id, text: 'PACh did not answer. Nothing was removed.' }; return drawBody(); }
   removeNote = null; editing = null; sel = null;
+  drafts[c.id] = '';        // the next character added may be given the same number
+  if (talk && talk.id === c.id) talk = null;
   history.replaceState(null, '', location.pathname);
   await refresh();
 }
@@ -2154,12 +2183,12 @@ function drawOwn(c) {
       el('button', { class: 'chip danger', onclick: () => startOver(c) }, `Start ${c.name} over…`),
       el('label', { class: 'hint' }, el('input', { type: 'checkbox', ...(overKeep ? { checked: '' } : {}),
         onchange: (ev) => { overKeep = ev.target.checked; } }), ' Keep the memories I pinned'),
-      overNote ? el('span', { class: `hint${overNote.endsWith('started over.') ? '' : ' bad'}` }, overNote) : null),
+      overNote && overNote.id === c.id ? el('span', { class: `hint${overNote.text.endsWith('started over.') ? '' : ' bad'}` }, overNote.text) : null),
     el('p', { class: 'hint' }, `Puts ${c.name} back to the day they were added: conversations, memories, notes, belongings, plans, pictures and voice notes are deleted, and other characters forget their exchanges with ${c.name}. The card as it stands now, everything on this Settings page and the group conversations ${c.name} is in are kept. A paused character stays paused.`),
     el('h2', {}, `Remove ${c.name}`),
     el('div', { class: 'tools' },
       el('button', { class: 'chip danger', onclick: () => removeCharacter(c) }, `Remove ${c.name} for good…`),
-      removeNote ? el('span', { class: 'hint bad' }, removeNote) : null),
+      removeNote && removeNote.id === c.id ? el('span', { class: 'hint bad' }, removeNote.text) : null),
     el('p', { class: 'hint' }, c.card_file
       ? `Deletes everything PACh holds on ${c.name}. Their card file, ${c.card_file}, is kept: to start them over, change it if you wish and add them again from "+ Add a character". A card named in the start command is imported again at the next restart.`
       : `Deletes everything PACh holds on ${c.name}. To start them over, add them again from "+ Add a character" with their card file.`),
@@ -2220,8 +2249,25 @@ function takeTalk(answer) {
       : talk.lines.find((l) => l.who === 'self' && l.id > answer.seen);
     talk.newFrom = first ? first.id : null;
   }
+  settle(talk, drafts, talk.id, grow);
   markSeen();
 }
+
+/** A message was on its way when the connection dropped, and was put back in its box. Once PACh answers
+    again: if the message had arrived after all, it is taken out of the box, so it is not sent twice. */
+function settle(chat, kept, key, resize) {
+  const d = chat.dropped;
+  if (!d) return;
+  const last = chat.lines.filter((l) => l.who === 'user').pop();
+  const arrived = d.text === undefined ? true : last && last.text === d.text && (d.editing || last.id > d.after);
+  if (!arrived) { chat.note = d.editing ? 'The connection dropped before your change arrived. It is still in the box.' : 'The connection dropped before your message arrived. It is still in the box.'; return; }
+  chat.dropped = null; chat.note = null;
+  if (d.text === undefined || chat.box.value.trim() !== d.text) return;
+  if (d.editing) { chat.editing = false; chat.box.value = kept[key] || ''; }
+  else { chat.box.value = ''; kept[key] = ''; }
+  resize();
+}
+const lastId = (lines) => lines.reduce((most, l) => (l.id !== Infinity && l.id > most ? l.id : most), 0);
 
 /** Tell PACh the conversation on screen has been read, once it really is on screen. */
 async function markSeen() {
@@ -2231,7 +2277,8 @@ async function markSeen() {
   if (mine.seenTo === last) return;
   mine.seenTo = last;
   try {
-    await fetch(`api/characters/${mine.id}/chat/seen`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const response = await fetch(`api/characters/${mine.id}/chat/seen`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (!response.ok) throw new Error(response.status);
     const me = state && state.characters.find((c) => c.id === mine.id);
     if (me && me.unread) { me.unread = 0; drawSide(); }
   } catch { mine.seenTo = null; }
@@ -2248,12 +2295,19 @@ async function loadTalk(c, toEnd) {
     if (talk !== mine || mine.posting) return;
     const before = `${mine.rev}/${mine.writing}`;
     takeTalk(answer);
-    if (before !== `${mine.rev}/${mine.writing}` || toEnd) { if (!answer.same) mine.note = null; drawLines(toEnd); }
-  } catch { /* the side bar says when PACh is not answering */ }
+    if (before !== `${mine.rev}/${mine.writing}` || toEnd) drawLines(toEnd);
+  } catch { if (talk === mine && toEnd && (mine.lines.length || mine.note)) drawLines(true); }   // the side bar says when PACh is not answering
 }
 
-async function talkPost(c, path, body, typed) {
-  const mine = talk;
+async function talkPost(c, path, body, typed, editing) {
+  const mine = talk, after = lastId(mine.lines);
+  const giveBack = () => {      // what was typed goes back where it can be sent from again
+    if (!typed) return;
+    if (!editing && !drafts[c.id]) drafts[c.id] = typed;
+    if (talk !== mine) return;
+    if (editing) { mine.editing = true; mine.box.value = typed; } else if (!mine.box.value) mine.box.value = typed;
+    grow();
+  };
   mine.posting = true;
   try {
     const response = await fetch(`api/characters/${c.id}/${path}`, { method: 'POST',
@@ -2262,18 +2316,23 @@ async function talkPost(c, path, body, typed) {
     mine.posting = false;
     if (!response.ok) {
       mine.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.';
-      if (typed && !mine.box.value) { mine.box.value = typed; drafts[c.id] = typed; }
+      giveBack();
       mine.rev = null;
-      return loadTalk(c, true);
+      return talk === mine ? loadTalk(c, true) : refresh();
     }
+    if (talk !== mine) return refresh();        // another conversation is on screen now
     mine.note = null;
     takeTalk(answer);
   } catch {
     // The line dropped (a phone gone to sleep). PACh carries on writing; the reply turns up when the page asks again.
     mine.posting = false;
     mine.note = 'The connection dropped. If your message arrived, the reply will appear here by itself.';
+    mine.dropped = { text: typed, editing, after };
+    mine.lines = mine.lines.filter((l) => !l.wait);
+    mine.writing = false;
+    giveBack();
     mine.rev = null;
-    return loadTalk(c, true);
+    return talk === mine ? loadTalk(c, true) : refresh();
   }
   if (talk === mine) drawLines(true);
   refresh();
@@ -2283,8 +2342,9 @@ function say(c) {
   const text = talk.box.value.trim();
   if (!text || talk.writing || talk.posting) return;
   const editing = talk.editing;
-  talk.box.value = ''; drafts[c.id] = ''; grow();
-  talk.editing = false; talk.failed = null; talk.note = null;
+  if (!editing) drafts[c.id] = '';
+  talk.box.value = drafts[c.id] || ''; grow();        // what was being written before the change is still there
+  talk.editing = false; talk.failed = null; talk.note = null; talk.dropped = null;
   const spoken = talk.lines.filter((l) => l.who !== 'note');
   if (editing) {
     const at = spoken.map((l) => l.who).lastIndexOf('user');
@@ -2294,14 +2354,14 @@ function say(c) {
   talk.writing = !/^\s*![a-z]/i.test(text);
   talk.can = { again: false, edit: false };
   drawLines(true);
-  talkPost(c, editing ? 'chat/edit' : 'chat', { text }, text);
+  talkPost(c, editing ? 'chat/edit' : 'chat', { text }, text, editing);
 }
 
 function again(c) {
   if (talk.writing || talk.posting) return;
   const last = talk.lines.filter((l) => l.who !== 'note').pop();
   if (last && last.who === 'self') talk.lines = talk.lines.filter((l) => l.id < last.id);
-  talk.failed = null; talk.note = null; talk.writing = true; talk.can = { again: false, edit: false };
+  talk.failed = null; talk.note = null; talk.dropped = null; talk.writing = true; talk.can = { again: false, edit: false };
   drawLines(true);
   talkPost(c, 'chat/again');
 }
@@ -2377,13 +2437,15 @@ const shownVoices = {};       // voice note id -> its player, kept so a redraw o
 
 /** Have one of her lines said aloud, or a voice note that failed tried again. */
 async function sayAloud(c, l) {
+  const mine = talk;
   try {
     const response = await fetch(`api/characters/${c.id}/chat/voice/${l.id}`, { method: 'POST' });
     const answer = await response.json();
+    if (talk !== mine) return;
     if (!response.ok) talk.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.';
     else { talk.note = null; takeTalk(answer); }
-  } catch { talk.note = 'PACh did not answer. Nothing was said aloud.'; }
-  drawLines();
+  } catch { mine.note = 'PACh did not answer. Nothing was said aloud.'; }
+  if (talk === mine) drawLines();
 }
 
 /** The voice note that goes with a line: on its way, here, or why it never came. */
@@ -2547,7 +2609,7 @@ function drawLines(toEnd) {
   if (typing && talk.reword) talk.reword.box.focus();
   if (prompting && promptEdit) promptEdit.box.focus();
   talk.banner.replaceChildren(...(talk.editing ? ['Changing your last message. ', el('button', { class: 'mark',
-    onclick: () => { talk.editing = false; talk.box.value = ''; grow(); drawLines(); } }, 'Cancel')] : []));
+    onclick: () => { talk.editing = false; talk.dropped = null; talk.note = null; talk.box.value = drafts[c.id] || ''; grow(); drawLines(); } }, 'Cancel')] : []));
   talk.banner.style.display = talk.editing ? '' : 'none';
   talk.send.disabled = talk.writing || talk.posting;
   talk.send.textContent = talk.editing ? 'Save' : 'Send';
@@ -2560,12 +2622,13 @@ function drawChat(c) {
   talk.banner = el('div', { class: 'hint', style: 'display:none' });
   talk.box = el('textarea', { id: 'say', rows: '1', 'aria-label': `Write to ${c.name}`, placeholder: `Write to ${c.name}`,
     enterkeyhint: touch ? 'enter' : 'send',
-    oninput: (ev) => { drafts[c.id] = ev.target.value; grow(); },
+    oninput: (ev) => { if (!talk.editing) drafts[c.id] = ev.target.value; grow(); },
     onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && returnSends()) { ev.preventDefault(); say(c); } } },
     drafts[c.id] || '');
   talk.send = el('button', { class: 'chip on', onclick: () => { say(c); talk.box.focus(); } }, 'Send');
   talk.rev = null;
-  setTimeout(() => { grow(); loadTalk(c, true); }, 0);
+  talk.editing = false; talk.newFrom = undefined;       // opened afresh: what is new is worked out again
+  setTimeout(() => { grow(); if (talk && talk.lines.length) drawLines(true); loadTalk(c, true); }, 0);
   return [el('div', { id: 'talk' }, talk.list, el('div', { class: 'compose' }, talk.banner,
     el('div', { class: 'composer' }, talk.box, talk.send)))];
 }
@@ -2588,6 +2651,7 @@ function takeBand(answer) {
   band.failed = answer.failed || null;
   if (answer.same) return;
   band.lines = answer.lines; band.can = answer.can; band.earlier = answer.earlier; band.members = answer.members;
+  settle(band, drafts, GROUP + band.id, bandGrow);
 }
 
 async function loadBand(toEnd) {
@@ -2601,11 +2665,16 @@ async function loadBand(toEnd) {
     const before = `${mine.rev}/${mine.writing}`;
     takeBand(answer);
     if (before !== `${mine.rev}/${mine.writing}` || toEnd) drawBandLines(toEnd);
-  } catch { /* the side bar says when PACh is not answering */ }
+  } catch { if (band === mine && toEnd && (mine.lines.length || mine.note)) drawBandLines(true); }
 }
 
 async function bandPost(path, body, typed) {
-  const mine = band;
+  const mine = band, after = lastId(mine.lines);
+  const giveBack = () => {
+    if (!typed) return;
+    if (!drafts[GROUP + mine.id]) drafts[GROUP + mine.id] = typed;
+    if (band === mine && !mine.box.value) { mine.box.value = typed; bandGrow(); }
+  };
   mine.posting = true;
   try {
     const response = await fetch(`api/groups/${mine.id}${path}`, { method: 'POST',
@@ -2614,17 +2683,22 @@ async function bandPost(path, body, typed) {
     mine.posting = false;
     if (!response.ok) {
       mine.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.';
-      if (typed && !mine.box.value) { mine.box.value = typed; drafts[GROUP + mine.id] = typed; }
+      giveBack();
       mine.rev = null;
-      return loadBand(true);
+      return band === mine ? loadBand(true) : refresh();
     }
+    if (band !== mine) return refresh();        // another conversation is on screen now
     mine.note = null;
     takeBand(answer);
   } catch {
     mine.posting = false;
     mine.note = 'The connection dropped. If your message arrived, the replies will appear here by themselves.';
+    mine.dropped = { text: typed, after };
+    mine.lines = mine.lines.filter((l) => !l.wait);
+    mine.writing = null;
+    giveBack();
     mine.rev = null;
-    return loadBand(true);
+    return band === mine ? loadBand(true) : refresh();
   }
   if (band === mine) drawBandLines(true);
   refresh();
@@ -2634,7 +2708,7 @@ function bandSay() {
   const text = band.box.value.trim();
   if (!text || band.writing || band.posting) return;
   band.box.value = ''; drafts[GROUP + band.id] = ''; bandGrow();
-  band.note = null;
+  band.note = null; band.dropped = null;
   band.lines.push({ id: Infinity, who: 'user', text, ts: new Date().toISOString(), wait: true });
   band.writing = true;
   drawBandLines(true);
@@ -2643,7 +2717,7 @@ function bandSay() {
 
 function bandAsk(path, body) {
   if (band.writing || band.posting) return;
-  band.note = null; band.writing = body ? body.character : true;
+  band.note = null; band.dropped = null; band.writing = body ? body.character : true;
   drawBandLines(true);
   bandPost(path, body);
 }
@@ -2830,7 +2904,8 @@ function drawMain() {
   const c = current();
   document.documentElement.style.setProperty('--hue', hue(c.name));
   document.title = `${c.name} · PACh`;
-  const typing = document.activeElement && document.activeElement.id === 'find';
+  const box = document.activeElement;
+  const typing = box && ['find', 'findtold'].includes(box.id) ? [box.id, box.selectionStart, box.selectionEnd] : null;
   const main = document.getElementById('main');
   // In a chat the statistics make way for the conversation, and nothing is rebuilt under the box
   // being typed in: only the heading is brought up to date.
@@ -2846,8 +2921,8 @@ function drawMain() {
   fitHead();
   drawBody();
   if (typing) {
-    const find = document.getElementById('find');
-    if (find) { find.focus(); find.setSelectionRange(find.value.length, find.value.length); }
+    const find = document.getElementById(typing[0]);
+    if (find) { find.focus({ preventScroll: true }); find.setSelectionRange(typing[1], typing[2]); }
   }
 }
 
@@ -2914,19 +2989,19 @@ const WIZ_STEPS = [
     eg: 'http://192.168.1.50:8880', skip: 'No voice notes for now',
     found: (t) => `It answers, with ${count(t.voices.length, 'voice')}.` },
 ];
-let wiz = null;      // { step, url: { model, pictures, voice }, pick, test, note, bad, busy }
+let wiz = null;      // { step, url: { model, pictures, voice }, pick, test, note, bad, busy, asked }: `asked` is the request being waited for
 
 async function wizStart() {
-  wiz = { step: 0, url: {}, pick: '', test: null, note: null, bad: false, busy: false };
+  const mine = wiz = { step: 0, url: {}, pick: '', test: null, note: null, bad: false, busy: false, asked: null };
   try {
     const now = await (await fetch('api/settings', { cache: 'no-store' })).json();
-    for (const { g } of WIZ_STEPS) wiz.url[g] = (now[g] && now[g].values.url) || '';
-    wiz.pick = (now.model && now.model.values.url && now.model.values.model) || '';
+    for (const { g } of WIZ_STEPS) mine.url[g] = (now[g] && now[g].values.url) || '';
+    mine.pick = (now.model && now.model.values.url && now.model.values.model) || '';
   } catch { /* the boxes start empty */ }
-  drawWizard();
+  if (wiz === mine) drawWizard();
 }
 
-function wizGo(step) { Object.assign(wiz, { step, test: null, note: null, bad: false, busy: false }); drawWizard(); }
+function wizGo(step) { Object.assign(wiz, { step, test: null, note: null, bad: false, busy: false, asked: null }); drawWizard(); }
 
 async function wizAsk(path, body) {
   const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -2936,25 +3011,32 @@ async function wizAsk(path, body) {
 }
 
 async function wizTest() {
-  const { g } = WIZ_STEPS[wiz.step];
-  Object.assign(wiz, { busy: true, note: 'Asking the server…', bad: false, test: null });
+  if (wiz.busy) return;
+  const { g } = WIZ_STEPS[wiz.step], mine = wiz, asked = {};
+  const late = () => wiz !== mine || mine.asked !== asked;      // gone on to another step, or the address was changed
+  Object.assign(wiz, { busy: true, note: 'Asking the server…', bad: false, test: null, asked });
   drawWizard();
   try {
     const t = await wizAsk(`api/settings/${g}/test`, { url: wiz.url[g].trim() });
+    if (late()) return;
     if (!t.ok) throw new Error(t.error);
     Object.assign(wiz, { test: t, note: null });
     if (g === 'model' && t.models.length && !t.models.includes(wiz.pick)) wiz.pick = t.models[0];
-  } catch (e) { Object.assign(wiz, { note: `That address did not answer as it should: ${e.message}.${g === 'model' && !/\/v1\/?$/.test(wiz.url[g].trim()) ? ' A model server\'s address usually ends in /v1.' : ''}`, bad: true }); }
+  } catch (e) { if (late()) return; Object.assign(wiz, { note: `That address did not answer as it should: ${e.message}.${g === 'model' && !/\/v1\/?$/.test(wiz.url[g].trim()) ? ' A model server\'s address usually ends in /v1.' : ''}`, bad: true }); }
   wiz.busy = false;
   drawWizard();
 }
 
 async function wizSave() {
-  const { g } = WIZ_STEPS[wiz.step];
+  if (wiz.busy) return;
+  const { g } = WIZ_STEPS[wiz.step], mine = wiz, asked = {};
+  const late = () => wiz !== mine || mine.asked !== asked;
+  Object.assign(wiz, { busy: true, note: null, bad: false, asked });
+  drawWizard();
   try {
     await wizAsk(`api/settings/${g}`, g === 'model' ? { url: wiz.url[g].trim(), model: wiz.pick || 'local' } : { url: wiz.url[g].trim() });
-  } catch (e) { Object.assign(wiz, { note: `${e.message[0].toUpperCase()}${e.message.slice(1)}.`, bad: true }); return drawWizard(); }
-  wizGo(wiz.step + 1);
+  } catch (e) { if (late()) return; Object.assign(wiz, { busy: false, note: `${e.message[0].toUpperCase()}${e.message.slice(1)}.`, bad: true }); return drawWizard(); }
+  if (!late()) wizGo(wiz.step + 1);
 }
 
 async function wizDone(to) {
@@ -2965,6 +3047,7 @@ async function wizDone(to) {
 }
 
 function drawWizard() {
+  if (sel !== WIZARD) return;      // an answer that came after the page was left
   document.documentElement.style.removeProperty('--hue');
   document.title = 'Getting started · PACh';
   const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting');
@@ -2980,7 +3063,15 @@ function drawWizard() {
       el('p', { class: 'hint' }, 'Everything here can be changed later on the Settings page, which also has the rest: how often characters are looked in on, when they sleep, notifications, your password, backups.')));
   }
   const input = el('input', { class: 'find', type: 'url', placeholder: S.eg, value: wiz.url[S.g] || '',
-    oninput: (ev) => { wiz.url[S.g] = ev.target.value; wiz.test = null; },
+    oninput: (ev) => {
+      wiz.url[S.g] = ev.target.value;
+      if (!wiz.test && !wiz.busy && !wiz.note) return;
+      Object.assign(wiz, { test: null, busy: false, note: null, asked: null });      // what was found was found at another address
+      const caret = ev.target.selectionStart;
+      drawWizard();
+      const box = document.querySelector('#wizard input');
+      box.focus(); box.setSelectionRange(caret, caret);
+    },
     onkeydown: (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); wizTest(); } } });
   const models = S.g === 'model' && wiz.test && wiz.test.models.length > 1
     ? el('div', { class: 'field' }, el('label', {}, 'Model'),
@@ -2996,7 +3087,7 @@ function drawWizard() {
     models,
     wiz.note ? el('p', { class: wiz.bad ? 'hint bad' : 'hint' }, wiz.note) : null,
     el('div', { class: 'tools' },
-      wiz.test ? el('button', { class: 'chip on', onclick: wizSave }, 'Use it and go on')
+      wiz.test ? el('button', { class: 'chip on', disabled: wiz.busy ? '' : null, onclick: wizSave }, 'Use it and go on')
         : el('button', { class: 'chip on', disabled: wiz.busy ? '' : null, onclick: wizTest }, 'Test it'),
       back,
       el('button', { class: 'chip', onclick: () => wizGo(wiz.step + 1) }, S.skip)),
@@ -3030,9 +3121,23 @@ function draw() {
 function readHash() {
   const [who, what] = location.hash.replace(/^#/, '').split('/');
   const before = `${sel}/${tab}`;
+  const old = tab;
   sel = who || sel;
   tab = ['chat', 'feed', 'memories', 'mind', 'card', 'own'].includes(what) && !(sel && sel[0] === '!') ? what : 'feed';
-  if (`${sel}/${tab}` !== before) query = '';
+  if (`${sel}/${tab}` === before) return;
+  query = '';
+  if (editing && !editing.tab) editing.tab = old;       // left unfinished: it is there to come back to
+}
+/** Whether something half rewritten is on screen, so that nothing may be redrawn under it. */
+function editingHere() {
+  const c = editing && state && current();
+  return Boolean(c && c.id === editing.id && (!editing.tab || editing.tab === tab));
+}
+
+/** Drop what was typed to characters and groups that are gone: their numbers are given out again. */
+function forgetDrafts() {
+  const here = new Set([...state.characters.map((c) => String(c.id)), ...(state.groups || []).map((g) => GROUP + g.id)]);
+  for (const key of Object.keys(drafts)) if (!here.has(key)) drafts[key] = '';
 }
 
 async function refresh() {
@@ -3043,10 +3148,14 @@ async function refresh() {
     const body = await response.text();
     failed = false;
     const same = body.replace(/"now": ?"[^"]*"/, '');     // the time alone is no reason to redraw
-    const typing = document.activeElement && (document.activeElement.classList.contains('calls') || document.activeElement.closest('#writer'));
-    if (same !== lastBody && !editing && !typing) {     // nothing is redrawn under a box being typed in
-      lastBody = same;
+    const box = document.activeElement;
+    const typing = box && box.matches('input, textarea, select') && (box.classList.contains('calls') || box.closest('#writer'));
+    if (same !== lastBody) {
       state = JSON.parse(body);
+      if (!state.setup) forgetDrafts();
+    }
+    if (same !== lastBody && !editingHere() && !typing) {     // nothing is redrawn under a box being typed in
+      lastBody = same;
       const y = window.scrollY;
       draw();
       window.scrollTo(0, y);

@@ -71,7 +71,8 @@ class Avatars:
         self.store, self.talk, self.folder = store, talk, Path(folder)
         self.log = log or (lambda line: None)
         self.making: set[int] = set()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._chosen: dict[int, int] = {}      # goes up each time the user settles it: a drawing begun before is too late
 
     # -- what is kept -------------------------------------------------------
     def meta(self, cid: int) -> dict:
@@ -79,7 +80,8 @@ class Avatars:
         backup without it) counts as none, so it is found or drawn again."""
         meta = self.store.setting(f"avatar:{cid}") or {}
         if meta.get("file") and not (self.folder / meta["file"]).is_file():
-            meta = {k: v for k, v in meta.items() if k == "auto"}
+            # Left alone because it was the user's own, or the card's: that went with the picture.
+            meta = {k: v for k, v in meta.items() if k == "auto" and meta.get("source") == "drawn"}
         return meta
 
     def _keep(self, cid: int, **changes) -> dict:
@@ -107,9 +109,11 @@ class Avatars:
                           made_at=self.store._now(), error=None, **meta)
 
     def forget(self, cid: int) -> None:
-        for path in self.folder.glob(f"{cid}.*") if self.folder.is_dir() else []:
-            path.unlink(missing_ok=True)
-        self.store.set_setting(f"avatar:{cid}", None)
+        with self._lock:
+            self._chosen[cid] = self._chosen.get(cid, 0) + 1
+            for path in self.folder.glob(f"{cid}.*") if self.folder.is_dir() else []:
+                path.unlink(missing_ok=True)
+            self.store.set_setting(f"avatar:{cid}", None)
 
     # -- the card's own picture ----------------------------------------------
     def from_card(self, cid: int, card_path: str | None) -> bool:
@@ -121,8 +125,10 @@ class Avatars:
         if not raw.startswith(PNG_SIGNATURE):
             return False
         try:
-            self._write(cid, raw, source="card", key=None, prompt=None, wearing=[], occasion=None,
-                        auto=self.meta(cid).get("auto", False))
+            with self._lock:
+                self._write(cid, raw, source="card", key=None, prompt=None, wearing=[], occasion=None,
+                            auto=self.meta(cid).get("auto", False))
+                self._chosen[cid] = self._chosen.get(cid, 0) + 1
         except (PictureError, OSError):
             return False
         return True
@@ -130,7 +136,10 @@ class Avatars:
     def upload(self, cid: int, raw: bytes) -> dict:
         """A picture the user sent is theirs from now on, and is left as it is. PictureError if it
         is not a picture."""
-        return self._write(cid, raw, source="upload", key=None, prompt=None, wearing=[], occasion=None, auto=False)
+        with self._lock:
+            meta = self._write(cid, raw, source="upload", key=None, prompt=None, wearing=[], occasion=None, auto=False)
+            self._chosen[cid] = self._chosen.get(cid, 0) + 1
+            return meta
 
     # -- a drawn one -----------------------------------------------------------
     def wanted(self, char: dict, today: date) -> dict:
@@ -160,7 +169,13 @@ class Avatars:
             if cid in self.making:
                 return False
             self.making.add(cid)
+            chosen = self._chosen.get(cid, 0)
         self.talk._touch()
+
+        def wanted_still() -> bool:
+            """Whether nothing has been settled about it since: a picture sent, none wanted, the
+            character removed. Asked with the lock held, along with what is then kept."""
+            return self._chosen.get(cid, 0) == chosen and any(c["id"] == cid for c in self.store.list_characters())
 
         def work():
             try:
@@ -171,12 +186,17 @@ class Avatars:
                     # Looks worked out just now are part of the key: read it again so it is not drawn twice.
                     want = self.wanted(self.store.get_character(cid), today)
                     raw, _ = self.talk.painter.make(prompt, self.talk.negative)
-                    self._write(cid, raw, source="drawn", key=want["key"], prompt=prompt, wearing=want["wearing"],
-                                occasion=want["occasion"], auto=True if forced else self.meta(cid).get("auto", True))
+                    with self._lock:
+                        if not wanted_still():
+                            return
+                        self._write(cid, raw, source="drawn", key=want["key"], prompt=prompt, wearing=want["wearing"],
+                                    occasion=want["occasion"], auto=True if forced else self.meta(cid).get("auto", True))
                     self.log(f"avatar     {char['name']}: {prompt[:110]!r}")
             except (PictureError, ModelError, OSError) as e:
-                self._keep(cid, error=str(e)[:300], tried=self.wanted(self.store.get_character(cid), today)["key"],
-                           tried_at=self.store._now())
+                with self._lock:
+                    if wanted_still():
+                        self._keep(cid, error=str(e)[:300], tried_at=self.store._now(),
+                                   tried=self.wanted(self.store.get_character(cid), today)["key"])
                 self.log(f"avatar     FAILED: {e}")
             except KeyError:
                 pass                    # the character was removed meanwhile

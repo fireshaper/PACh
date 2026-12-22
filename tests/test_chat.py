@@ -3989,12 +3989,12 @@ class SignInTests(Base):
         status, _, state = self.ask("/api/state", cookie=mine)
         self.assertEqual((status, json.loads(state)["locked"]), (200, True))
         # One made up, or tampered with, opens nothing.
-        self.assertEqual(self.ask("/api/state", cookie="pach_session=9999999999.abcd.abcd")[0], 401)
+        self.assertEqual(self.ask("/api/state", cookie=mine.split("=")[0] + "=9999999999.abcd.abcd")[0], 401)
         self.assertEqual(self.ask("/api/state", cookie=mine[:-1] + ("0" if mine[-1] != "0" else "1"))[0], 401)
         # Signing out takes the cookie back off the browser.
         status, cookie, _ = self.ask("/api/logout", {}, cookie=mine)
         self.assertEqual(status, 200)
-        self.assertIn("pach_session=;", cookie)
+        self.assertRegex(cookie, r"pach_session_[0-9a-f]{8}=;")
         self.assertIn("Max-Age=0", cookie)
 
     def test_a_sign_in_outlasts_a_restart_but_not_a_new_password(self):

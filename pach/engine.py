@@ -477,6 +477,12 @@ _TOLD = re.compile(r"(?i)\b(?:told|talked|spoke|shared|mentioned|confided|confes
                    r"brought (?:it |this |that )?up)\b")
 
 
+# ... and not "I still haven't told Flynn", "I should have told Flynn", "if I told Flynn".
+_UNTOLD = re.compile(r"(?i)(?:\b(?:never|not|should|could|would|might|ought|wish|wished|want|wanted|meant|if|almost|nearly)"
+                     r"|n't)\b(?:\W+\w+){0,3}?\W+(?:told|talked|spoke|spoken|shared|mentioned|confided|confessed|"
+                     r"discussed|opened up|brought)\b")
+
+
 def _recent(turns: list[dict], most: int = 12_000, step: int = 4_000) -> list[dict]:
     """The latest of a conversation, by length. Older messages are let go a stretch at a time and
     not one with every reply: a model server that keeps what it has read can only do so while the
@@ -522,6 +528,10 @@ _HAS = re.compile(r"(?i)(?:\b(?:has|have|had|his|her|their|my|owns?)|'s)((?:[ ,]
 _HAS_NOT = re.compile(r"(?i)\b(?:(?:do not|don't|dont|did not|didn't|never|haven't|have not) (?:have|had|got|get)"
                       r"|(?:have|had|got|there is|there's|there are) (?:no|never had)|(?:am|was|i'm) not|ain't got)\b"
                       r"((?:[ ,]+[\w'-]+){1,5})")
+# "I haven't got round to calling my sister", "I didn't get to see my father": what is not had is the
+# doing of something, and the relative is there all along.
+_SOMETHING_ELSE = re.compile(r"(?i)(?:[ ,]+[\w'-]+)*?[ ,]+(?:my|our|to|round|around|time|chance|"
+                             r"(?!(?:any|no|every|some)thing\b)[a-z]+ing)\b[ ,]+[\w'-]*[a-z]")
 _NEGATED = re.compile(r"(?i)\b(?:no|not|never|none|without)\b|n't\b")
 # Ways of naming the same tie: a man with a son who says he has no kids, or is nobody's father, denies him.
 _KIN = [{"son", "daughter", "kid", "child", "children", "baby", "boy", "girl", "father", "dad", "mother", "mom", "mum",
@@ -559,6 +569,8 @@ def _denied(text: str, has: dict[str, str]) -> list[tuple[str, str, str]]:
         if not _FIRST_PERSON.search(sentence):
             continue
         for m in _HAS_NOT.finditer(sentence):
+            if _SOMETHING_ELSE.match(m.group(1)):
+                continue
             thing = next((w for w in re.findall(r"[a-z']{3,}", m.group(1).lower())
                           for w in ([w] + sorted(memory.stems(w))) if w in has), None)
             if thing:
@@ -651,8 +663,9 @@ class TickEngine:
         self._sleeping: set[int] = set()
         self._night_event: dict[int, object] = {}    # the night (by its morning's date) that already had one
         self.dream_chance = 0.5            # each night asleep: whether she dreams something she remembers
-        self._dream_due: dict[int, tuple] = {}
-        self._since_topic: dict[int, int] = {}      # character id -> chat replies since a topic was last offered       # the night, and the hour drawn for its dream (None: no dream)
+        self._dream_due: dict[int, tuple] = {}      # the night, and the hour drawn for its dream (None: no dream)
+        self._since_topic: dict[int, int] = {}      # character id -> chat replies since a topic was last offered
+        self._last_topics: dict[int, dict] = {}     # character id -> what the last reply was shown, and what it closed
         # Story arcs: each moves a step every so many days, drawn between these two. None turns them off.
         self.arc_days: tuple[float, float] | None = (2, 4)
         self._arcs_asked: dict[int, object] = {}     # the day the model was last asked to list her threads
@@ -692,8 +705,10 @@ class TickEngine:
             self.store.delete_character(cid)
             shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
             self._sleeping.discard(cid)
-            self.store.set_setting(f"recalled:{cid}", None)
-            for kept in (self._night_event, self._dream_due, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
+            for key in ("recalled", "seen"):
+                self.store.set_setting(f"{key}:{cid}", None)
+            for kept in (self._night_event, self._dream_due, self._arcs_asked, self._rhythm_asked, self._dayoff_asked,
+                         self._since_topic, self._last_topics):
                 kept.pop(cid, None)
 
     def start_over(self, cid: int, keep_pinned: bool = True) -> None:
@@ -703,8 +718,10 @@ class TickEngine:
             self.store.start_over(cid, keep_pinned)
             shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
             self._sleeping.discard(cid)
-            self.store.set_setting(f"recalled:{cid}", None)
-            for kept in (self._night_event, self._dream_due, self._arcs_asked, self._rhythm_asked, self._dayoff_asked):
+            for key in ("recalled", "seen"):
+                self.store.set_setting(f"{key}:{cid}", None)
+            for kept in (self._night_event, self._dream_due, self._arcs_asked, self._rhythm_asked, self._dayoff_asked,
+                         self._since_topic, self._last_topics):
                 kept.pop(cid, None)
 
     def _beat(self, cfg: CharacterConfig) -> timedelta:
@@ -736,9 +753,11 @@ class TickEngine:
 
     def tick(self, character_id: int, trigger: str, payload: dict | None = None) -> TickResult:
         """Run one wake-up. Work for one character never overlaps; callers queue on the lock."""
+        payload = dict(payload or {})
+        tries = payload.pop("tries", 0)         # how often this one has come to nothing already
         with self._locks[character_id]:
             try:
-                return self._tick(character_id, trigger, payload or {})
+                return self._tick(character_id, trigger, payload)
             except Exception as e:
                 # The model server is down or slow, or something here went wrong. Close the tick and try
                 # again at the next heartbeat: a wake-up that ends without one leaves her silent for good.
@@ -748,8 +767,21 @@ class TickEngine:
                 except KeyError:
                     return TickResult(None, "idle")      # removed meanwhile
                 tick_id = self.store.close_open_tick(character_id, "error", {"error": said})
-                self.store.replace_heartbeat(character_id, self.clock.now() + self._beat(cfg))
+                again = self.clock.now() + self._beat(cfg)
+                self.store.replace_heartbeat(character_id, again)
+                # What this one was for is still to be done. A model server can be off all night, so that
+                # is waited out for a day or so; anything else is something wrong here, and is given up sooner.
+                if tries < (24 if isinstance(e, ModelError) else 2):
+                    self._keep_wakeup(character_id, trigger, {**payload, "tries": tries + 1}, again)
                 return TickResult(tick_id, "error", error=said)
+
+    def _keep_wakeup(self, cid: int, trigger: str, payload: dict, when: datetime) -> None:
+        """Put a wake-up that could not be used back for later. Not a heartbeat, which there always is
+        one of, nor one of a kind she has a newer one of already."""
+        if trigger in ("heartbeat", "night") or (trigger in ("after_chat", "timer", "group_note", "expected")
+                                                 and self.store.has_pending(cid, trigger)):
+            return
+        self.store.add_wakeup(cid, when, trigger, payload or None)
 
     def chat(self, character_id: int, messages: str | list[dict], replace: bool | None = None) -> TickResult:
         """Reply to the user. `messages` is the conversation so far, ending with their message.
@@ -866,7 +898,7 @@ class TickEngine:
                       "You said these, so they are how things are. Do not contradict them, and do not say them "
                       "again word for word."]
         parts += self._things_block(char, recent)
-        memories = [e for e in self.store.important_events(cid, 20) if e["type"] == "chat"][:5]
+        memories = self._remembered(char, recent)
         if memories:
             parts += [f"## Things you remember from talking with {user} alone",
                       "\n".join(f"- {e['text'][:300]}" for e in memories),
@@ -1205,9 +1237,15 @@ class TickEngine:
             return TickResult(None, "replied", reply="")
         # Earlier commands and their answers stay in the client's transcript; she never sees them.
         history = [m for m in history if not re.match(r"\s*(![a-z]+\b|\(PACh:)", m["content"], re.I)]
-        if self.remaining(cid, "chat", cfg) <= 0:
-            return TickResult(None, "out_of_budget")
         said = history[-1]["content"]
+        if self.remaining(cid, "chat", cfg) <= 0:
+            if replace is False:
+                # The page keeps the message, and so does the record: asked again tomorrow, it is this
+                # message that is answered. Left out, the exchange before it would be written over.
+                self.store.add_message(cid, "in", "chat", said, read=True)
+                self.store.add_event(cid, "chat", f"{cfg.user_name}: {said}", None, importance=0.5,
+                                     provenance="user", meta={"n": len(history)})
+            return TickResult(None, "out_of_budget")
 
         woken = self.asleep_until(cid) is not None      # before this message is on record
         self._sleeping.discard(cid)
@@ -1232,6 +1270,13 @@ class TickEngine:
             self.store.add_event(cid, "chat", f"{cfg.user_name}: {said}", tick_id, importance=0.5,
                                  provenance="user", meta={"n": len(history)})
 
+        # A reply written again is given what the one it replaces was given to bring up, no more: and
+        # what that one did bring up is still to be said, since it is gone.
+        given = self._last_topics.get(cid) or {"shown": [], "closed": []}
+        if regen:
+            for tid in given["closed"]:
+                self.store.reopen_topic(cid, tid)
+
         noticed: list = []
         noticing = 0
         if self.visits:
@@ -1250,7 +1295,10 @@ class TickEngine:
         waited = self._since_topic.get(cid, TOPIC_REST)
         if gap is None or gap >= 3600:      # a new conversation starts afresh
             waited = TOPIC_REST
-        topics = self.store.open_topics(cid)[:1] if regen or waited >= TOPIC_REST else []
+        if regen:
+            topics = [t for t in self.store.open_topics(cid) if t["id"] in given["shown"]]
+        else:
+            topics = self._to_raise(cid)[:1] if waited >= TOPIC_REST else []
         unseen = self.store.take_undelivered_initiated(cid)
         # The client sends its whole transcript, yesterday's conversation included. Given all of it as
         # turns, a small model answers yesterday's questions again alongside today's. Only the
@@ -1387,8 +1435,12 @@ class TickEngine:
             return TickResult(tick_id, "error", tokens, error=why)
         habits.rest(self.store, cid, text, own_turns, (char["name"], cfg.user_name),
                     " ".join(m["content"] for m in window[-3:] if m["role"] == "user"), counts=not regen)
+        open_before = {t["id"] for t in self.store.open_topics(cid)}
         self._mark_raised(char, text, talk=" ".join(m["content"] for m in window))
         if regen:
+            for t in topics:                    # counted when it was first shown; that may have been its last time
+                if t["offered"] >= cfg.topic_offers:
+                    self.store.close_topic(cid, t["id"], "raised")
             said_in = chats[-1]["id"]
             self.store.update_event_text(said_in, f"{char['name']}: {text}")
             self.store.delete_told(cid, event_id=said_in)       # the reply it came from is gone
@@ -1396,6 +1448,8 @@ class TickEngine:
             said_in = self.store.add_event(cid, "chat", f"{char['name']}: {text}", tick_id, importance=0.5)
             self.store.offer_topics(cid, [t["id"] for t in topics], cfg.topic_offers)
             self._since_topic[cid] = 0 if topics else waited + 1
+        self._last_topics[cid] = {"shown": [t["id"] for t in topics],
+                                  "closed": sorted(open_before - {t["id"] for t in self.store.open_topics(cid)})}
         self._keep_told(char, said_in, text)
         self.store.add_message(cid, "out", "chat", text, read=True)
         self.store.upsert_relationship(cid, "user", touch=True)
@@ -1473,6 +1527,21 @@ class TickEngine:
                 out.append(t)
                 used += len(t["text"])
         return sorted(out, key=lambda t: t["id"])
+
+    def _remembered(self, char: dict, text: str, in_view: set[int] = frozenset(), most: int = 5) -> list[dict]:
+        """Older things said between her and the user that bear on `text`, in the order they were said."""
+        cid = char["id"]
+        skip = memory.names(char["name"], char["config"].user_name)
+        heard = memory.stems(text, skip)
+        kept = [(e, memory.stems(e["text"], skip)) for e in self.store.events_of_types(cid, ("chat",), 1000)
+                if e["id"] not in in_view] if heard else []
+        used_in = defaultdict(int)
+        for _, words in kept:
+            for w in words:
+                used_in[w] += 1
+        scored = [(sum(1 / used_in[w] for w in words & heard), e["id"], e) for e, words in kept]
+        best = sorted((s for s in scored if s[0] > 0), key=lambda s: s[:2], reverse=True)[:most]
+        return [e for *_, e in sorted(best, key=lambda s: s[1])]
 
     def _arcs_block(self, cid: int) -> list[str]:
         """Where the unfinished things in her life stand now, which the card cannot say."""
@@ -1680,8 +1749,7 @@ class TickEngine:
         # Older things said in conversation. Whatever is in the client's transcript is already in front of
         # the model, and life events and notes have their own sections.
         in_view = {e["id"] for e in self.store.events_of_types(cid, ("chat",), len(history) + 2)}
-        memories = [e for e in self.store.important_events(cid, 20)
-                    if e["type"] == "chat" and e["id"] not in in_view][:5]
+        memories = self._remembered(char, " ".join(m["content"] for m in history[-2:]), in_view)
         if memories:
             late += ["## Things you remember", "\n".join(f"- {e['text'][:300]}" for e in memories)]
         if self.pictures and history and _PICTURE_ASKED.search(history[-1]["content"]):
@@ -1724,6 +1792,7 @@ class TickEngine:
         midnight = iso(datetime.combine(today, datetime.min.time()).astimezone())
         # "That is today" and "a month ago today" are only true for the day.
         self.store.drop_stale_topics(cid, ("the day itself", "it comes round today"), midnight)
+        self.store.drop_stale_topics(cid, ("they said it was coming up",), iso(now - AHEAD_ASK))
         # A present that has been hers a few days is something to come back to, once.
         for h in self.store.belongings(cid):
             had = now - parse(h["got_at"])
@@ -1770,6 +1839,24 @@ class TickEngine:
                                           "something you remember.", "it comes round today")
                 return
 
+    def _to_raise(self, cid: int) -> list[dict]:
+        """Her list in the order it should come up: what is only true today, then how something of
+        the user's went, then what has waited longest."""
+        rank = {"the day itself": 0, "it comes round today": 0, "they said it was coming up": 1}
+        return sorted(self.store.open_topics(cid), key=lambda t: (rank.get(t["why"], 2), t["id"]))
+
+    @staticmethod
+    def _about(text: str, skip: frozenset[str]) -> set[str]:
+        """The words a thing to bring up is known by. For those PACh words itself, only what it is
+        about: "Today is Christmas Day. Wish Flynn a good one" is about Christmas, not a good day."""
+        for pattern in (r"Today is (.+?)\. Wish ", r"You still have the (.+?) that .+? gave you ",
+                        r".+? ago today: (.+) Bring it up if it fits"):
+            m = re.match(pattern, text, re.S)
+            if m:
+                words = memory.stems(m.group(1), skip)
+                return words - {"day", "eve"} or words
+        return memory.subject(text, skip)
+
     def _mark_raised(self, char: dict, said: str, among: list[dict] | None = None, first: bool = False,
                      talk: str = "") -> None:
         """Take off her list what she has just brought up with the user. Without this a thing stays
@@ -1790,10 +1877,12 @@ class TickEngine:
         nearest, most = None, 0
         for t in self.store.open_topics(cid) if among is None else among:
             quoted = re.findall(r'"([^"]+)"', t["text"])
-            key = memory.stems(" ".join(quoted), skip) if quoted else memory.subject(t["text"], skip)
+            key = memory.stems(" ".join(quoted), skip) if quoted else self._about(t["text"], skip)
             shared = len(key & mine)
             over = len(key & whole) if not quoted else 0      # their own sentence, quoted, is not her raising it
-            if key and (shared >= 3 or shared / len(key) >= (0.3 if quoted else 0.5)
+            # Three words in common are something only when they are a fair part of it: of a long one, "wall",
+            # "bed" and "kitchen" are three words anybody says.
+            if key and (shared / len(key) >= (0.3 if quoted or shared >= 3 else 0.5)
                         or (over >= 3 and over / len(key) >= 0.6)):
                 self.store.close_topic(cid, t["id"], "raised")
             elif shared > most:
@@ -1807,8 +1896,10 @@ class TickEngine:
         user = char["config"].user_name.split()
         if not user:
             return
+        called = " ".join(user) if user[0].lower() in ("the", "a", "my") else user[0]
         for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
-            if re.search(rf"(?i)\b{re.escape(user[0])}\b", sentence) and _TOLD.search(sentence):
+            if (re.search(rf"(?i)\b{re.escape(called)}\b", sentence) and _TOLD.search(sentence)
+                    and not _UNTOLD.search(sentence)):
                 self._mark_raised(char, sentence)
 
     def forget_ahead(self, cid: int, aid: int) -> dict | None:
@@ -2111,6 +2202,7 @@ class TickEngine:
                                      importance=0.2, provenance="system")
             midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
             self.store.replace_heartbeat(cid, midnight)
+            self._keep_wakeup(cid, trigger, payload, midnight)
             return TickResult(None, "out_of_budget")
         if char["status"] == "out_of_budget":
             self.store.set_status(cid, "active")
@@ -2381,7 +2473,7 @@ class TickEngine:
         with self._locks[m["other_id"]]:
             ticks = {x: self.store.start_tick(x, "meeting") for x in pair}
             try:
-                return self._hold(m, chars, ticks)
+                return self._hold(m, chars, ticks) or later(now + timedelta(minutes=30))
             except ModelError as e:
                 for x in pair:
                     self.store.end_tick(ticks[x], "error", 0, {"error": str(e)})
@@ -2410,9 +2502,10 @@ class TickEngine:
                                         else "You: " + e["text"].partition(": ")[2][:300]) for e in thread)]
         return "\n".join(parts)
 
-    def _hold(self, m: dict, chars: dict, ticks: dict) -> TickResult:
+    def _hold(self, m: dict, chars: dict, ticks: dict) -> TickResult | None:
         """Play the meeting: the two take turns, each from their own card and memory, so neither knows
-        more than they would. Then each keeps a note of it in their own words."""
+        more than they would. Then each keeps a note of it in their own words. None if the user
+        spoke to one of them before it had begun."""
         a, b = m["character_id"], m["other_id"]
         lines, tokens, audit = [], {a: 0, b: 0}, []
         interrupted = lambda: self._chat_waiting[a] or self._chat_waiting[b]     # the user comes first
@@ -2440,6 +2533,10 @@ class TickEngine:
                     or any(text.lower() == l["text"].lower() for l in lines):
                 break
             lines.append({"who": who, "text": text})
+        if len(lines) < 2 and interrupted():      # hardly begun, and the user wants one of them: another time
+            for x in (a, b):
+                self.store.end_tick(ticks[x], "idle", tokens[x], audit)
+            return None
         if len(lines) < 2:
             self.store.set_meeting(m["id"], status="lapsed")
             for x in (a, b):
@@ -2756,7 +2853,7 @@ class TickEngine:
         now = self.clock.now()
         return "\n".join([
             f"Character: {char['name']}",
-            f"Now: {now.isoformat(timespec='minutes')}",
+            f"Now: {self.now_line(char)}",
             f"Trigger: {trigger}",
             "Last did something: " + (f"{_ago((now - parse(done[-1]['ts'])).total_seconds())} ago" if done else "never"),
             "Last conversation: " + (f"{_ago((now - parse(chats[-1]['ts'])).total_seconds())} ago" if chats else "none yet"),
@@ -2820,11 +2917,12 @@ class TickEngine:
                      + ("\n".join(f"[t{t['id']}] {t['text']}" for t in topics) or "(none)"))
         commitments = self.store.open_commitments(cid)
         parts.append("## Open commitments\n" + ("\n".join(
-            f"[c{c['id']}] {c['text']} (to {c['to_party']}, due {c['due_at'] or 'whenever'})"
+            f"[c{c['id']}] {c['text']} (to {c['to_party']}, due "
+            f"{self._stamp(char, c['due_at'], '%a %d %b, %H:%M') if c['due_at'] else 'whenever'})"
             for c in commitments) or "(none)"))
         parts += self._things_block(char, " ".join(e["text"] for e in chats[-4:] + life[-3:]), recent=True)
         timer = self.store.pending_timer(cid)
-        parts.append(f"## Next wake-up you have set\n{timer or '(none; you will still be woken about hourly)'}")
+        parts.append(f"## Next wake-up you have set\n{self._stamp(char, timer, '%a %d %b, %H:%M') if timer else '(none; you will still be woken about hourly)'}")
         inbox = self.store.take_unread_inbox(cid)
         if inbox:
             parts.append(f"## New messages from {user}\n" + "\n".join(f"- {m['text']}" for m in inbox))

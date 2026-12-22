@@ -800,6 +800,11 @@ class RecordStore:
             self._exec("UPDATE topics SET status=?, closed_at=? WHERE id=?", (status, self._now(), topic_id))
         return bool(row)
 
+    def reopen_topic(self, cid: int, topic_id: int) -> None:
+        """Put back what a reply had brought up: the reply is being written again."""
+        self._exec("UPDATE topics SET status='open', closed_at=NULL WHERE id=? AND character_id=? AND status='raised'",
+                   (topic_id, cid))
+
     def offer_topics(self, cid: int, topic_ids: list[int], retire_after: int) -> None:
         """Count a chat reply in which these topics were put in front of the character."""
         for tid in topic_ids:
@@ -1106,6 +1111,18 @@ class RecordStore:
         """Keep at most one pending wake-up of this kind for the character."""
         self._exec("DELETE FROM wakeups WHERE character_id=? AND trigger=? AND fired_at IS NULL", (cid, trigger))
         self.add_wakeup(cid, due_at, trigger, payload)
+
+    def has_pending(self, cid: int, trigger: str) -> bool:
+        return bool(self._one("SELECT id FROM wakeups WHERE character_id=? AND trigger=? AND fired_at IS NULL LIMIT 1",
+                              (cid, trigger)))
+
+    def replace_peer(self, cid: int, sender: int, due_at: datetime) -> None:
+        """Wake a character for what another has said to them: once for each who has."""
+        for w in self._all("SELECT id, payload FROM wakeups WHERE character_id=? AND trigger='peer' AND fired_at IS NULL",
+                           (cid,)):
+            if (json.loads(w["payload"]) if w["payload"] else {}).get("from") == sender:
+                self._exec("DELETE FROM wakeups WHERE id=?", (w["id"],))
+        self.add_wakeup(cid, due_at, "peer", {"from": sender})
 
     def clear_pending(self, cid: int, trigger: str) -> None:
         self._exec("DELETE FROM wakeups WHERE character_id=? AND trigger=? AND fired_at IS NULL", (cid, trigger))
