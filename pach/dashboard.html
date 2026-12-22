@@ -623,6 +623,20 @@ async function addCard(card) {
   } catch { addNote = { text: 'PACh did not answer. Nothing was added.', bad: true }; draw(); }
 }
 
+/** Delete a card file sent from the browser that no character is using. */
+async function removeCard(card) {
+  if (!confirm(`Remove ${card.name ? `${card.name}'s card` : card.file}?\n\nThe file ${card.file} is deleted from the server. No character is using it. This cannot be undone.`)) return;
+  try {
+    const response = await fetch('api/cards/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: card.file }) });
+    const answer = await response.json();
+    addNote = response.ok ? { text: `${card.file} is removed.` } : { text: answer.error.message, bad: true };
+    if (response.ok) delete callsYou[card.file];
+  } catch { addNote = { text: 'PACh did not answer. Nothing was removed.', bad: true }; }
+  await refresh();
+  draw();
+}
+
 async function uploadCard(file) {
   if (!file) return;
   const kind = /\.png$/i.test(file.name) ? 'image/png' : 'application/json';
@@ -751,20 +765,21 @@ function drawAdd() {
   document.title = 'Add a character · PACh';
   const picker = el('input', { type: 'file', accept: '.json,.png,application/json,image/png', style: 'display:none',
     onchange: (ev) => uploadCard(ev.target.files[0]) });
+  const remove = (card) => (card.sent ? el('button', { class: 'chip', onclick: () => removeCard(card) }, 'Remove') : null);
   const row = (card) => (card.error
-    ? el('div', { class: 'row' }, el('b', {}, card.file), el('small', { class: 'hint bad' }, `Cannot be read: ${card.error}`))
+    ? el('div', { class: 'row' }, el('b', {}, card.file), el('small', { class: 'hint bad' }, `Cannot be read: ${card.error}`), remove(card))
     : el('div', { class: 'row cardfile' },
       el('div', {}, el('b', {}, card.name), el('small', {}, `${card.file} · ${card.lore} lorebook entr${card.lore === 1 ? 'y' : 'ies'}`)),
       el('span', { class: 'hint' }, 'calls you'),
       el('input', { class: 'find calls', 'aria-label': `What ${card.name} calls you`, value: callsYou[card.file] ?? state.user_name,
         oninput: (ev) => { callsYou[card.file] = ev.target.value; } }),
-      el('button', { class: 'chip on', onclick: () => addCard(card) }, 'Add')));
+      el('button', { class: 'chip on', onclick: () => addCard(card) }, 'Add'), remove(card)));
   document.getElementById('main').replaceChildren(
     el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'Add a character'),
       el('div', { class: 'sub' }, 'A character is made from a card file: SillyTavern\'s .json or .png export.'))),
     el('h2', {}, `Card files waiting (${state.cards.length})`),
     rows(state.cards.map(row), 'None. Every card file PACh can see already has its character.'),
-    el('p', { class: 'hint' }, 'The name a character calls you is fixed once they are added. Card files copied into the cards folder on the server show up here within a few seconds; nothing is added until you press Add.'),
+    el('p', { class: 'hint' }, 'The name a character calls you is fixed once they are added. Card files copied into the cards folder on the server show up here within a few seconds; nothing is added until you press Add. Remove deletes a card you sent from a browser; one in the cards folder is deleted there.'),
     el('h2', {}, 'Send a card file from this computer'),
     el('div', { class: 'tools' },
       state.can_upload ? el('button', { class: 'chip', onclick: () => picker.click() }, 'Choose a .json or .png card…')

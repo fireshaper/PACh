@@ -631,6 +631,26 @@ class AddCardTests(Base):
         self.assertEqual(self.post(f"/api/characters/{bo}/reimport", b"")[1]["changed"], ["description"])
         self.assertEqual(self.store.get_character(bo)["seed_card"]["description"], "Bo mends clocks and is 60.")
 
+    def test_a_card_sent_from_the_browser_can_be_removed_until_somebody_is_made_from_it(self):
+        remove = lambda body, kind="application/json": self.post("/api/cards/remove", json.dumps(body).encode(), kind)
+        for name in ("Dee", "Eve"):
+            self.assertEqual(self.post("/api/cards/upload", self.card(name, "Sails."))[0], 200)
+        self.assertEqual({c["file"]: c["sent"] for c in self.state()["cards"]},
+                         {"dee.json": True, "eve.json": True, "ada.json": False, "broken.json": False})
+        self.assertEqual(remove({"file": "dee.json"}, "text/plain")[0], 415)
+        self.assertEqual(remove({"file": "../pach.db"})[0], 404)
+        self.assertEqual(remove({})[0], 404)
+        status, answer = remove({"file": "ada.json"})               # the user's own file, in the cards folder
+        self.assertEqual(status, 400)
+        self.assertIn("delete it there", answer["error"]["message"])
+        self.assertTrue((self.folder / "ada.json").exists())
+        self.assertEqual(remove({"file": "dee.json"}), (200, {"removed": "dee.json"}))
+        self.assertEqual([p.name for p in self.uploads.iterdir()], ["eve.json"])
+        self.assertEqual(remove({"file": "dee.json"})[0], 404)
+        self.assertEqual(self.post("/api/cards/add", json.dumps({"file": "eve.json"}).encode())[0], 200)
+        self.assertEqual(remove({"file": "eve.json"})[0], 404)      # somebody's card now
+        self.assertTrue((self.uploads / "eve.json").exists())
+
     def test_the_model_writes_a_card_a_part_at_a_time_and_it_is_added_like_any_other(self):
         write = lambda **body: self.post("/api/cards/write", json.dumps(body).encode())
         self.assertEqual(write(name="", part="description")[0], 400)

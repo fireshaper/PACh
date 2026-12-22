@@ -507,6 +507,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                          else "chosen" if account.locked else "none")
     # Where card files are looked for, uploaded ones first, so a newer upload stands in for an older file.
     card_folders = ([uploads] if uploads else []) + list(card_folders or [])
+
+    def was_sent(card: dict) -> bool:
+        """Whether a card file was sent from the browser, and so is PACh's to delete. One in the cards
+        folder is the user's own, and Docker mounts that folder read-only."""
+        return bool(uploads) and Path(card["path"]).parent == Path(uploads)
     # The chat page's conversations.
     say = lambda line: print(f"[{time.strftime('%H:%M')}] {line}", flush=True)
     talk = talk or (Talk(store, engine, say) if engine else None)
@@ -758,7 +763,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                                  "locked": locked(),      # a password is in force: the page offers to sign out
                                  "password": word_from(),
                                  "papers": store.papers(8),
-                                 "cards": [{k: v for k, v in card.items() if k != "path"} for card in waiting]})
+                                 "cards": [{**{k: v for k, v in card.items() if k != "path"}, "sent": was_sent(card)}
+                                           for card in waiting]})
             elif path == "/api/settings":
                 self._json(200, self._settings())
             elif path.startswith("/api/characters/") and path.endswith("/chat"):
@@ -1571,6 +1577,24 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                   f"({len(loaded['lore'])} lore entries)", flush=True)
             self._json(200, {"id": cid, "name": loaded["name"]})
 
+        def _remove_card(self) -> None:
+            """The Add page's Remove: delete a card file that was sent from the browser and that no
+            character has been made from. The request names one of the files that are waiting."""
+            body = self._object()
+            if body is None:
+                return
+            card = next((c for c in waiting_cards(store, card_folders, card_files) if c["file"] == body.get("file")), None)
+            if not card:
+                return self._error(404, "no such card file waiting to be added")
+            if not was_sent(card):
+                return self._error(400, f"{card['file']} is in the cards folder on the server: delete it there")
+            try:
+                Path(card["path"]).unlink(missing_ok=True)
+            except OSError as e:
+                return self._error(500, f"{card['file']} could not be deleted: {e.strerror or e}")
+            print(f"[{time.strftime('%H:%M')}] dashboard  Card file removed: {card['path']}", flush=True)
+            self._json(200, {"removed": card["file"]})
+
         def _write_card(self) -> None:
             """The Add page's "have the model write one": one part of a new card, written by the model
             from the user's few words and the parts written so far. Nothing is kept here: the page
@@ -1897,6 +1921,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._add_card()
             if path == "/api/cards/upload":
                 return self._upload_card()
+            if path == "/api/cards/remove":
+                return self._remove_card()
             if path == "/api/cards/write":
                 return self._write_card()
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "remove":
