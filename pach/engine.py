@@ -664,6 +664,9 @@ class TickEngine:
         self._night_event: dict[int, object] = {}    # the night (by its morning's date) that already had one
         self.dream_chance = 0.5            # each night asleep: whether she dreams something she remembers
         self._dream_due: dict[int, tuple] = {}      # the night, and the hour drawn for its dream (None: no dream)
+        self._dream_tries: dict[int, tuple] = {}    # the night, and how often the model was asked for its dream in vain
+        self._stirred: set[int] = set()             # woken in the night, by the wake-up being run now
+        self._night_owed: set[int] = set()          # woken in the night, but the model server did not answer
         self._since_topic: dict[int, int] = {}      # character id -> chat replies since a topic was last offered
         self._last_topics: dict[int, dict] = {}     # character id -> what the last reply was shown, and what it closed
         # Story arcs: each moves a step every so many days, drawn between these two. None turns them off.
@@ -705,9 +708,10 @@ class TickEngine:
             self.store.delete_character(cid)
             shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
             self._sleeping.discard(cid)
+            self._night_owed.discard(cid)
             for key in ("recalled", "seen"):
                 self.store.set_setting(f"{key}:{cid}", None)
-            for kept in (self._night_event, self._dream_due, self._arcs_asked, self._rhythm_asked, self._dayoff_asked,
+            for kept in (self._night_event, self._dream_due, self._dream_tries, self._arcs_asked, self._rhythm_asked, self._dayoff_asked,
                          self._since_topic, self._last_topics):
                 kept.pop(cid, None)
 
@@ -718,9 +722,10 @@ class TickEngine:
             self.store.start_over(cid, keep_pinned)
             shutil.rmtree(self.workspace_root / str(cid), ignore_errors=True)
             self._sleeping.discard(cid)
+            self._night_owed.discard(cid)
             for key in ("recalled", "seen"):
                 self.store.set_setting(f"{key}:{cid}", None)
-            for kept in (self._night_event, self._dream_due, self._arcs_asked, self._rhythm_asked, self._dayoff_asked,
+            for kept in (self._night_event, self._dream_due, self._dream_tries, self._arcs_asked, self._rhythm_asked, self._dayoff_asked,
                          self._since_topic, self._last_topics):
                 kept.pop(cid, None)
 
@@ -756,9 +761,12 @@ class TickEngine:
         payload = dict(payload or {})
         tries = payload.pop("tries", 0)         # how often this one has come to nothing already
         with self._locks[character_id]:
+            self._stirred.discard(character_id)
             try:
                 return self._tick(character_id, trigger, payload)
             except Exception as e:
+                if isinstance(e, ModelError) and character_id in self._stirred:
+                    self._night_owed.add(character_id)      # it comes to her at the next look instead
                 # The model server is down or slow, or something here went wrong. Close the tick and try
                 # again at the next heartbeat: a wake-up that ends without one leaves her silent for good.
                 said = str(e) if isinstance(e, ModelError) else f"{type(e).__name__}: {e}"
@@ -1116,9 +1124,11 @@ class TickEngine:
         if trigger != "heartbeat":
             self.store.add_wakeup(cid, wake, trigger, payload or None)    # timers and promises keep until morning
             return False
-        if (self.night_event_chance and self._night_event.get(cid) != wake.date()
-                and self.rng.random() < self.night_event_chance):
+        if self.night_event_chance and (cid in self._night_owed or (self._night_event.get(cid) != wake.date()
+                                        and self.rng.random() < self.night_event_chance)):
+            self._night_owed.discard(cid)
             self._night_event[cid] = wake.date()
+            self._stirred.add(cid)
             return True
         self.store.replace_heartbeat(cid, min(self.clock.now() + timedelta(minutes=cfg.heartbeat_minutes), wake))
         return False
@@ -1135,9 +1145,12 @@ class TickEngine:
                       for e in self.store.events_of_types(cid, ("dream",), 1))
             when = None
             if not had and self.rng.random() < self.dream_chance:
-                when = now + (wake - now) * self.rng.random()
+                when = (now + (wake - now) * self.rng.random()).replace(microsecond=0)
             self._dream_due[cid] = (night, when)
         when = self._dream_due[cid][1]
+        # She is looked in on then, and not only at the next round: that may be in the morning.
+        if when and now < when < now + timedelta(minutes=cfg.heartbeat_minutes):
+            self.store.replace_heartbeat(cid, when.astimezone(UTC))
         if when is None or now < when or self.talking or self._available(cid, cfg) <= 0:
             return
         self._dream_due[cid] = (night, None)
@@ -1161,13 +1174,24 @@ class TickEngine:
             text, _ = self._call(self.main, "dream", DREAM_SYSTEM.format(name=name),
                                  "\n".join(parts) + "\n\nNow write tonight's dream.", cid, 1.0, None, audit)
         except ModelError:
-            return                        # a night without one
+            return self._dream_lost(cid, night, when, "the model server did not answer")
         text = habits.own_words(text, name, [user], keep=True) or text
         text = re.sub(r"(?i)^\s*(?:(?:tonight'?s |the |my )?dream\s*[:\-]\s*)", "", text.strip().strip("\"*_ ")).strip("\"*_ ")
         text = " ".join(re.split(r"(?<=[.!?])\s+", " ".join(text.split()))[:5])[:700].strip()
         if len(text) < 30 or text[0] in "{[":
-            return
+            return self._dream_lost(cid, night, when, "what the model wrote was not one")
         self.store.add_event(cid, "dream", text, importance=0.3, meta={"night": night.isoformat(), "audit": audit})
+
+    def _dream_lost(self, cid: int, night, when: datetime, why: str) -> None:
+        """A dream was due and did not come: tried again at the next looks, three times in all. Said in
+        the feed once a night, or nobody could tell it from a night without one."""
+        tries = self._dream_tries.get(cid, (None, 0))
+        tries = tries[1] + 1 if tries[0] == night else 1
+        self._dream_tries[cid] = (night, tries)
+        if tries < 3:
+            self._dream_due[cid] = (night, when)
+        if tries == 1:
+            self.store.add_event(cid, "observation", f"A dream was due, but {why}.", importance=0.1, provenance="system")
 
     def _dream_block(self, char: dict, said: str | None = None) -> list[str]:
         """The dream of the night just gone. In conversation it is put in front of her for the first
@@ -2218,6 +2242,7 @@ class TickEngine:
         risen = wake is None and trigger != "after_chat" and cid in self._sleeping
         if risen:
             self._sleeping.discard(cid)
+            self._night_owed.discard(cid)
             if self.store.mood(cid):
                 self.store.set_mood(cid, "")     # slept on
 

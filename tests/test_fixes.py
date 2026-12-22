@@ -187,6 +187,75 @@ class WakeUpTests(Base):
         self.assertIn("meeting", self.pending())
 
 
+class NightFixTests(Base):
+    """Nights when the model server is off, and with several of them asleep."""
+
+    DREAM = "The lamp room had a door in it I had never seen, and the sea stood level with the sill."
+
+    def setUp(self):
+        super().setUp()
+        self.engine.sleep_hours = (0, 7)
+        self.engine.night_event_chance, self.engine.dream_chance = 0, 1
+        self.engine._ripen = lambda char: None
+        self.answers = {}
+        self.asked = []
+
+        def complete(purpose, system, user):
+            self.asked.append(purpose)
+            said = self.answers.get(purpose, '{"action": "sleep", "args": {}, "reason": "x"}')
+            if said is None:
+                raise ModelError("connection refused")
+            return ModelReply(said, 10)
+        self.model.complete = complete
+
+    def night(self, day, until=8):
+        """From just before midnight to `until`, by the clock of this machine."""
+        start = datetime(2026, 1, day, 23, 50).astimezone()
+        self.clock.set(start.astimezone(timezone.utc))
+        self.sched.run_due()
+        self.sched.simulate((start + timedelta(hours=until, minutes=10)).astimezone(timezone.utc))
+
+    def dreams(self, cid):
+        return len(self.store.events_of_types(cid, ("dream",), 50))
+
+    def test_everyone_dreams_whatever_their_place_in_the_list(self):
+        self.answers["dream"] = self.DREAM
+        ids = [self.store.create_character(n, {"description": "k"}, CharacterConfig()) for n in ("Ada", "Bo", "Cy", "Dot")]
+        for day in range(2, 8):
+            self.night(day)
+        self.assertEqual([self.dreams(c) for c in ids], [6] * 4)      # none falls between the last look and morning
+
+    def test_a_dream_the_server_did_not_answer_for_comes_later_that_night(self):
+        cid = self.make()
+        self.answers["dream"] = None
+        self.engine.rng = type("Early", (), {"random": lambda self: .1})()
+        self.night(2, until=2)
+        self.assertEqual(self.dreams(cid), 0)
+        told = [e["text"] for e in self.store.feed(cid) if e["text"].startswith("A dream was due")]
+        self.assertEqual(told, ["A dream was due, but the model server did not answer."])
+        self.answers["dream"] = self.DREAM
+        self.sched.simulate(self.clock.now() + timedelta(hours=3))
+        self.assertEqual(self.dreams(cid), 1)
+
+    def test_a_server_that_is_off_all_night_is_asked_three_times(self):
+        self.make()
+        self.answers["dream"] = None
+        self.engine.rng = type("Early", (), {"random": lambda self: .1})()
+        self.night(2)
+        self.assertEqual(self.asked.count("dream"), 3)
+
+    def test_what_wakes_her_waits_for_the_server_too(self):
+        cid = self.make()
+        self.engine.dream_chance, self.engine.night_event_chance = 0, 1
+        self.answers["decide"] = None
+        self.night(2, until=1)
+        self.assertIn(cid, self.engine._night_owed)
+        self.engine.night_event_chance = 1e-9
+        self.answers["decide"] = act("note_event", text="A shutter banged and I went down to latch it.")
+        self.sched.simulate(self.clock.now() + timedelta(hours=1, minutes=30))
+        self.assertIn("A shutter banged and I went down to latch it.", [e["text"] for e in self.store.feed(cid)])
+
+
 class CardFixTests(Base):
     def test_an_entry_too_long_does_not_hide_the_rest(self):
         lore = [{"keys": ["reef"], "content": "The reef is long. " * 200, "constant": False},
