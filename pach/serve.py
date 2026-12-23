@@ -25,7 +25,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from . import backup, calendar
+from . import __version__, backup, calendar
 from .avatars import Avatars
 from .cards import fill_macros, load_card
 from .clock import SystemClock
@@ -743,7 +743,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     file = card_files.get(person["id"])
                     person["card_file"] = Path(file).name if file else None
                     person["avatar"] = avatars.view(person["id"], file) if avatars else None
-                self._json(200, {"now": store._now(), "characters": people, "user_name": calls_you(),
+                self._json(200, {"now": store._now(), "version": __version__, "characters": people, "user_name": calls_you(),
                                  "can_upload": bool(uploads), "pictures": bool(talk and talk.painter),
                                  "voice": bool(talk and talk.speaker), "voices": store.setting("voices_known") or [],
                                  "groups": groups.listing() if groups else [],
@@ -2099,6 +2099,7 @@ def card_paths(given: list[str]) -> list[str]:
 def main() -> None:
     on = lambda name: os.environ.get(name, "").lower() in ("1", "true", "yes")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"PACh {__version__}")
     ap.add_argument("--dir", default="data/live", help="database and workspace folder")
     ap.add_argument("--card", action="append", default=[], help="card to import (JSON or PNG); repeatable, or several separated by commas")
     ap.add_argument("--cards-dir", default="cards", metavar="FOLDER",
@@ -2184,6 +2185,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--workspace", action="store_true", help="also give characters the file tools")
     args = ap.parse_args()
+    print(f"PACh {__version__}", flush=True)
 
     password = os.environ.get("PACH_PASSWORD", "").strip()
     if args.password_file:

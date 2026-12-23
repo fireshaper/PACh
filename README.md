@@ -83,6 +83,12 @@ Everything PACh keeps is in the data folder. Deleting that folder deletes your c
 conversations. The dashboard's Settings page has a backup to download. If a deploy tool may delete
 and re-clone the repository folder, set `PACH_DATA` to a folder outside it.
 
+## Which version is running
+
+The foot of the dashboard's side panel shows it (on a phone, the foot of the Settings page), and PACh
+prints it in `docker compose logs pach` each time it starts. After an update, check it there to see that the new one was deployed.
+The number is set in `pach/__init__.py`, and nowhere else.
+
 ## More
 
 - [SHARING.md](SHARING.md): a second PACh for another person on the same machine.

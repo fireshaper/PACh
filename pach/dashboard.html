@@ -565,7 +565,7 @@ function drawSide() {
     el('button', { class: 'add', onclick: flipTheme, title: 'Kept on this browser' },
       document.documentElement.dataset.theme === 'dark' ? 'Light mode' : 'Dark mode'),
     el('div', { class: `foot${failed ? ' bad' : ''}` },
-      failed ? 'PACh is not answering. Trying again…' : `Updated ${clock(new Date().toISOString())}`)].filter(Boolean));
+      failed ? 'PACh is not answering. Trying again…' : `PACh ${state.version} · updated ${clock(new Date().toISOString())}`)].filter(Boolean));
 }
 
 function stat(label, value, note, share) {
@@ -1196,7 +1196,8 @@ function drawSettings() {
           `${new Date(s.day + 'T12:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} · ${(s.size / 1e6).toFixed(1)} MB`))
       : el('span', { class: 'hint' }, 'None yet. The first is made tonight, after 3 in the morning.')) : null,
     state.snapshots ? el('p', { class: 'hint' }, 'PACh copies its record every night, after 3 in the morning, and keeps the copies on the server in the snapshots folder beside the record: the last three nights, and one from the week before. Each holds the record, the cards and the files characters keep, but not pictures or voice notes, which the backup above has. Put one back the way its README says. They are on the same disk as the record, so they guard against a mistake, not against losing the disk.') : null,
-    el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. The port and the API key are not here: they stay in the .env file. Each character\'s own voice, picture tags, looks and daily limits are on their Card tab.')));
+    el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. The port and the API key are not here: they stay in the .env file. Each character\'s own voice, picture tags, looks and daily limits are on their Card tab.'),
+    el('p', { class: 'hint' }, `This is PACh ${state.version}.`)));
 }
 
 function drawHead(c) {

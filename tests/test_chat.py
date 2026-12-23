@@ -8,6 +8,7 @@ import urllib.request
 from datetime import timedelta
 from pathlib import Path
 
+from pach import __version__
 from pach.cards import load_card
 from pach.clock import iso, parse
 from pach.serve import import_cards, make_server
@@ -582,6 +583,10 @@ class AddCardTests(Base):
     def state(self):
         with urllib.request.urlopen(self.base + "/api/state") as resp:
             return json.load(resp)
+
+    def test_the_page_is_told_the_version(self):
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(self.state()["version"], __version__)
 
     def test_card_files_wait_until_added(self):
         state = self.state()
