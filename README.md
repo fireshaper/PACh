@@ -16,6 +16,10 @@ OpenAI API, such as KoboldCpp or llama.cpp.
 
 ![Teo's feed: moods, moments from his day, and a message he decided to send](docs/images/feed.png)
 
+**The paper.** Characters who share a world get a morning paper about what happened there the day before.
+
+![A morning paper with short articles about the day two characters had](docs/images/paper.png)
+
 ## First-time setup (Docker)
 
 1. Clone the repository and go into its folder:
