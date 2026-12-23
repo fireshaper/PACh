@@ -60,10 +60,12 @@ OpenAI API, such as KoboldCpp or llama.cpp.
    first chooses the name and password. If a short setup is shown, follow it.
 
 6. Press **+ Add a character**. You can send a card from your browser (JSON or PNG), or write one there.
-   PACh comes with no characters.
+   Two characters come with PACh and are waiting there: Teo, a freight captain, and Nkechi, who runs
+   the docks he flies from. They share a world and know each other. Press **Add** on either, both or
+   neither.
 
-The `cards` folder is already there, so you do not have to make it. It is optional: card files you copy
-into it are listed on the **Add a character** page.
+Teo and Nkechi's cards are in the `cards` folder. Card files of your own that you copy into it are listed
+on the **Add a character** page too.
 
 If PACh does not start, `docker compose logs pach` shows why. An error about opening the database or
 permission denied usually means the data folder has the wrong owner: repeat step 2, then
