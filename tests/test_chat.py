@@ -584,6 +584,13 @@ class AddCardTests(Base):
         with urllib.request.urlopen(self.base + "/api/state") as resp:
             return json.load(resp)
 
+    def test_teo_is_there_to_give_the_tour(self):
+        # The page knows him by his file, name and world: with one of them changed, the tour is never offered.
+        root = Path(__file__).parent.parent
+        page = (root / "pach" / "dashboard.html").read_text("utf-8")
+        card = load_card(str(root / "cards" / "teo.json"), "Flynn")
+        self.assertIn(f"const GUIDE = {{ file: 'teo.json', name: '{card['name']}', world: '{card['world'].lower()}' }}", page)
+
     def test_the_page_is_told_the_version(self):
         self.assertRegex(__version__, r"^\d+\.\d+\.\d+(-dev)?$")
         self.assertEqual(self.state()["version"], __version__)

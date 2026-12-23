@@ -71,7 +71,7 @@ button, input, textarea { font: inherit; color: inherit; }
 .foot.bad { color: var(--bad); }
 
 /* one character */
-.main { padding: 26px 32px 80px; max-width: 980px; width: 100%; }
+.main { padding: 26px 32px calc(80px + var(--guide-h, 0px)); max-width: 980px; width: 100%; }
 /* The name and the tabs stay in view while the page under them scrolls. #top makes no box of its
    own, so the two stick within the whole page and not within their wrapper. */
 #top { display: contents; }
@@ -186,12 +186,12 @@ h2 .mark + .mark { margin-left: 12px; }
 .hint code { font: 12px var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
 
 /* chat */
-.main.chatting { padding-bottom: 0; }
+.main.chatting { padding-bottom: var(--guide-h, 0px); }
 .main.chatting .head .face { width: 44px; height: 44px; font-size: 20px; }
 .main.chatting .head > div { min-width: 0; }
 .main.chatting .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .main.chatting .tabs { margin-top: 12px; }
-#talk { display: flex; flex-direction: column; min-height: calc(100vh - 190px); min-height: calc(100dvh - 190px); }
+#talk { display: flex; flex-direction: column; min-height: calc(100vh - 190px - var(--guide-h, 0px)); min-height: calc(100dvh - 190px - var(--guide-h, 0px)); }
 #lines { flex: 1; padding-top: 6px; }
 .line { margin: 10px 0; }
 .line .said em { font-style: italic; color: var(--soft); }
@@ -323,7 +323,7 @@ h2.band { margin-top: 30px; }
 .pick input { width: 18px; height: 18px; accent-color: var(--accent); }
 .ends { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 24px; }
 .ends .hint { margin: 0 6px 0 0; }
-.compose { position: sticky; bottom: 0; background: var(--bg); padding: 8px 0 14px; }
+.compose { position: sticky; bottom: var(--guide-h, 0px); background: var(--bg); padding: 8px 0 14px; }
 .compose .hint { margin: 0 0 6px; }
 .composer { display: flex; gap: 8px; align-items: flex-end; }
 .composer textarea { flex: 1; min-width: 0; resize: none; height: 44px; max-height: 200px; background: var(--panel);
@@ -332,8 +332,18 @@ h2.band { margin-top: 30px; }
 .composer .chip { flex: none; height: 44px; padding: 0 18px; font-size: 15px; }
 .composer .chip:disabled { opacity: .45; cursor: default; }
 
+/* Teo showing someone round: a strip along the bottom, and his words on the first pages */
+#guide { position: fixed; left: 260px; right: 0; bottom: 0; z-index: 6; background: var(--panel); border-top: 2px solid var(--accent); padding: 14px 32px 16px; }
+#guide[hidden] { display: none; }
+#guide .teo { margin: 0; max-width: 916px; }
+.teo { display: flex; gap: 12px; align-items: flex-start; margin: 18px 0; }
+.teo > div { min-width: 0; flex: 1; }
+.teo p { margin: 2px 0 0; font: 15px/1.5 var(--serif); }
+.teo small { color: var(--soft); font-size: 12px; }
+.teo .tools { margin: 10px 0 0; }
+
 @media (max-width: 760px) {
-  #talk { min-height: calc(100vh - 250px); min-height: calc(100dvh - 250px); }
+  #talk { min-height: calc(100vh - 250px - var(--guide-h, 0px)); min-height: calc(100dvh - 250px - var(--guide-h, 0px)); }
   .app { display: block; }
   /* The strip of characters stays at the top of the screen, whatever is scrolled under it. */
   .side { position: sticky; top: 0; z-index: 5; background: var(--bg); height: auto; border-right: 0; border-bottom: 1px solid var(--line);
@@ -347,7 +357,9 @@ h2.band { margin-top: 30px; }
   .who small { display: none; }
   .add { width: auto; flex: none; margin-top: 0; padding: 8px 14px; border-radius: 999px; white-space: nowrap; }
   .head { top: var(--side-h, 0px); }
-  .main { padding: 18px 16px 60px; }
+  .main { padding: 18px 16px calc(60px + var(--guide-h, 0px)); }
+  #guide { left: 0; padding: 10px 14px 12px; }
+  #guide .face { width: 30px; height: 30px; font-size: 14px; }
   .head { gap: 12px; }
   .head .face { width: 44px; height: 44px; font-size: 20px; }
   .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -361,6 +373,7 @@ h2.band { margin-top: 30px; }
   <nav class="side" id="side"></nav>
   <main class="main" id="main"><p class="none">Loading…</p></main>
 </div>
+<aside id="guide" aria-label="Teo's tour" aria-live="polite" hidden></aside>
 <script>
 'use strict';
 const REFRESH_MS = 15000;
@@ -779,6 +792,7 @@ function drawAdd() {
   document.getElementById('main').replaceChildren(
     el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'Add a character'),
       el('div', { class: 'sub' }, 'A character is made from a card file: SillyTavern\'s .json or .png export.'))),
+    ...[state.characters.length ? null : tourOffer()].filter(Boolean),
     el('h2', {}, `Card files waiting (${state.cards.length})`),
     rows(state.cards.map(row), 'None. Every card file PACh can see already has its character.'),
     el('p', { class: 'hint' }, 'The name a character calls you is fixed once they are added. Card files copied into the cards folder on the server show up here within a few seconds; nothing is added until you press Add. Remove deletes a card you sent from a browser; one in the cards folder is deleted there.'),
@@ -1185,8 +1199,10 @@ function drawSettings() {
     state.locked ? el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: signOut }, 'Sign out of this browser')) : null,
     state.locked ? el('p', { class: 'hint' }, 'A sign-in lasts a month on each browser. SillyTavern is not signed out: it sends the password itself, as its Custom API Key.') : null,
     el('h2', {}, 'Getting started'),
-    el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: () => { wiz = null; location.hash = WIZARD; } }, 'Go through the first steps again')),
-    el('p', { class: 'hint' }, 'The model server, the image server and the voice server, asked for one at a time and tested as you go.'),
+    el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: () => { wiz = null; location.hash = WIZARD; } }, 'Go through the first steps again'),
+      canGuide() ? el('button', { class: 'chip', onclick: tourStart }, guideHere() ? 'Take Teo\'s tour' : 'Add Teo and take his tour') : null,
+      el('span', { class: 'hint bad tournote' })),
+    el('p', { class: 'hint' }, `The model server, the image server and the voice server, asked for one at a time and tested as you go.${canGuide() ? ' Teo\'s tour goes through the pages, with him explaining each.' : ''}`),
     el('h2', {}, 'Backup'),
     el('div', { class: 'tools' }, el('a', { class: 'chip on', href: 'api/backup', download: '' }, 'Download a backup')),
     el('p', { class: 'hint' }, 'One zip file with everything PACh keeps: the whole record (conversations, notes, memories, these settings), the pictures and voice notes characters have sent, the files they keep, and each character\'s card as a JSON file. PACh goes on running while it is made. A README inside says how to put it back. The password and the API key are not in it, but your conversations are: keep it somewhere private.'),
@@ -1516,7 +1532,7 @@ function drawWall() {
     el('div', { class: 'wall' }, all.map(widgetFor)),
     el('h2', { class: 'band' }, alone() ? 'What is going on' : 'Across all of them'),
     el('div', { class: 'wall' },
-      paper ? el('button', { class: 'widget news', onclick: () => { everyTab = 'paper'; paperPick = paper.id; drawMain(); window.scrollTo(0, 0); } },
+      paper ? el('button', { class: 'widget news', onclick: () => { everyTab = 'paper'; paperPick = paper.id; drawMain(); drawGuide(); window.scrollTo(0, 0); } },
         el('h3', {}, mastOf(paper), isNew(paper.made_at) ? el('span', { class: 'fresh' }, 'new') : el('span', {}, dayName(`${paper.day}T12:00:00`))),
         el('span', { class: 'lead' }, paper.headline),
         el('span', { class: 'clamp' }, paper.stories[0] ? paper.stories[0].text : ''),
@@ -1541,7 +1557,7 @@ function drawEveryone() {
     el('div', {}, el('h1', {}, everyName()),
       el('div', { class: 'sub' }, `${state.characters.map((c) => c.name).join(', ')} · ${alone() ? 'how things are' : 'how they all are'}, and what is going on`))),
     el('div', { class: 'tabs' }, [['wall', 'Overview'], ['paper', 'The paper'], ['feed', alone() ? 'Feed' : 'All feeds']].map(([id, label]) =>
-      el('button', { class: `tab${everyTab === id ? ' on' : ''}`, onclick: () => { everyTab = id; drawMain(); window.scrollTo(0, 0); } }, label,
+      el('button', { class: `tab${everyTab === id ? ' on' : ''}`, onclick: () => { everyTab = id; drawMain(); drawGuide(); window.scrollTo(0, 0); } }, label,
         id === 'paper' && (state.papers || []).some((p) => isNew(p.made_at)) ? el('span', { class: 'fresh' }, 'new') : null)))];
   main.replaceChildren(el('div', { id: 'top' }, top), ...(everyTab === 'feed' ? [drawTools()] : []), el('div', { id: 'body' }));
   fitHead();
@@ -2989,6 +3005,7 @@ function drawSetup() {
   main.replaceChildren(el('form', { id: 'setup', onsubmit: (ev) => { ev.preventDefault(); setUp(false); } },
     el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'Welcome to PACh'),
       el('div', { class: 'sub' }, 'This PACh is new and belongs to nobody yet. Two things, and it is yours.'))),
+    canGuide() ? teoSays('Welcome aboard. I\'m Teo. I fly freight, and I come with the place. Tell me what to call you and pick a password, and I\'ll show you round.') : null,
     box('su-name', 'Your name', 'What the characters will call you. You can change it later on the Settings page, for characters added after that.',
       { type: 'text', autocomplete: 'nickname', maxlength: '60', required: '', value: state.user_name && state.user_name !== 'the user' ? state.user_name : '' }),
     box('su-word', 'A password', 'At least 8 characters. Every page here will ask for it, and SillyTavern sends it as the Custom API Key.',
@@ -3005,14 +3022,17 @@ function drawSetup() {
 const WIZ_STEPS = [
   { g: 'model', title: 'The model that speaks for them', must: true, box: 'Model server',
     about: 'PACh asks a model server for every reply and every thought a character has: KoboldCpp, llama.cpp, Ollama, or anything else with an OpenAI-style API. Start it on the machine with the graphics card, then give its address here. It usually ends in /v1.',
+    teo: 'Everything I say comes from a model server, so this is the engine. Nothing much happens without it. Give me the address and press Test it.',
     eg: 'http://192.168.1.50:5001/v1', skip: 'Go on with the built-in demo model',
     found: (t) => `It answers, with ${count(t.models.length, 'model')}.` },
   { g: 'pictures', title: 'Pictures', box: 'Image server',
     about: 'With a Stable Diffusion server, characters can send pictures and have a picture of their own. It needs the AUTOMATIC1111 API: A1111 or Forge started with --api --listen, SD.Next, or KoboldCpp with an image model loaded. Leave this out and everything else still works.',
+    teo: 'This one\'s optional. With it, I can send you a picture of where I am. Without it, I\'ll describe things, at length.',
     eg: 'http://192.168.1.50:7860', skip: 'No pictures for now',
     found: (t) => `It answers, with ${count(t.checkpoints.length, 'model')}.${t.current ? ` Loaded now: ${t.current}.` : ''}` },
   { g: 'voice', title: 'Voice notes', box: 'Voice server',
     about: 'With a Kokoro text-to-speech server (Kokoro-FastAPI), characters can send voice notes. Leave this out and everything else still works.',
+    teo: 'Also optional. This is so you can hear us. PACh\'s Docker setup brings a voice server along, so the address may be filled in already.',
     eg: 'http://192.168.1.50:8880', skip: 'No voice notes for now',
     found: (t) => `It answers, with ${count(t.voices.length, 'voice')}.` },
 ];
@@ -3084,6 +3104,7 @@ function drawWizard() {
   const back = wiz.step ? el('button', { class: 'chip', onclick: () => wizGo(wiz.step - 1) }, 'Back') : null;
   if (last) {
     return main.replaceChildren(el('div', { id: 'wizard' }, head(`Step ${WIZ_STEPS.length + 1} of ${WIZ_STEPS.length + 1}`),
+      tourOffer(),
       el('h2', {}, 'Somebody to talk to'),
       el('p', { class: 'hint' }, 'PACh is ready. What it needs now is a character: a card file (.json or .png) from anywhere character cards are shared, one you write yourself from the template, or one the model writes with you from a few words.'),
       el('div', { class: 'tools' }, el('button', { class: 'chip on', onclick: () => wizDone('+') }, 'Add a character'), back),
@@ -3106,6 +3127,7 @@ function drawWizard() {
           wiz.test.models.map((m) => el('option', { value: m, selected: m === wiz.pick ? '' : null }, m))),
         el('small', { class: 'hint' }, 'The server has several. This is the one that will speak.')) : null;
   main.replaceChildren(el('div', { id: 'wizard' }, head(`Step ${wiz.step + 1} of ${WIZ_STEPS.length + 1}`),
+    canGuide() ? teoSays(S.teo) : null,
     el('h2', {}, S.title),
     el('p', { class: 'hint' }, S.about),
     el('div', { class: 'field' }, el('label', {}, S.box), input,
@@ -3122,7 +3144,112 @@ function drawWizard() {
   if (!wiz.test && !wiz.busy) input.focus();
 }
 
+/* -- Teo's tour: the character who comes with PACh shows a newcomer round. His lines here are written
+      out, not made by the model, so they are right about the pages and are there before any server is. */
+const GUIDE = { file: 'teo.json', name: 'Teo', world: 'the tessel reach' };      // his card in the cards folder
+const guideHere = () => state.characters.find((c) => c.name === GUIDE.name && (c.card.world || '').trim().toLowerCase() === GUIDE.world);
+const guideWaits = () => state.cards.find((c) => c.file === GUIDE.file && c.name === GUIDE.name);
+const canGuide = () => Boolean(guideHere() || guideWaits());
+
+/** Each stop: where it is (a tab of Teo's own page, or a page of PACh's), its name, and what he says there. */
+const TOUR = [
+  { tab: 'chat', name: 'Chat', says: 'This is where we talk. Say hello if you like, I\'ll keep my place. I remember what you tell me, and some days I\'ll write to you first. If all you get out of me is stock lines, PACh has no model server yet: that\'s on the Settings page.' },
+  { tab: 'feed', name: 'Feed', says: 'My days go on when you\'re not here, and this is the log: what I\'ve been doing, my moods, my dreams, what I decided and why. It\'s short if I\'ve only just come aboard. Give it a few hours. "More like this" and "Not like this" under an entry steer what I write next.' },
+  { tab: 'memories', name: 'Memories', says: 'What I\'ve decided is worth keeping. If I\'ve got something wrong, press the × and it\'s gone. If there\'s something I must never forget, type !remember and the fact in our chat.' },
+  { tab: 'mind', name: 'On Teo\'s mind', says: 'What I\'m in the middle of, how I feel about it, what I mean to ask you, and what I know about you. You can take things off the list. I\'d rather you didn\'t read all of it, but it\'s your ship.' },
+  { tab: 'card', name: 'Card', says: 'Who I am, on paper: my history, how I talk, and the lorebook, which is everything I know about my corner of space. Press Edit on any part to change it. Go easy, I\'m rather attached to it.' },
+  { tab: 'own', name: 'Teo\'s settings', says: 'My picture, my voice, and how much I may do in a day. At the bottom you can start me over from the beginning, or remove me for good. No hard feelings. Every character has this page.' },
+  { page: EVERYONE, wall: 'wall', name: 'Overview', says: 'The bridge. How everyone aboard is, what they\'re up to and what\'s new since you last looked. PACh opens here, so it\'s a good first stop of a morning.' },
+  { page: EVERYONE, wall: 'paper', name: 'The paper', says: 'Each morning there\'s a paper about what we all did the day before. The first one needs a day to write about, so look in tomorrow.' },
+  { page: '+', name: 'Add a character', says: () => `This is how you take on more crew.${state.cards.some((c) => c.file === 'nkechi.json') ? ' Nkechi is waiting there now. She runs the docks at Carrow, she knows me, and she\'ll tell you I exaggerate.' : ''} You can also send a card file, or have the model write someone new. Characters from the same world get in touch with each other, and once there are two of us you can start a group and talk to us together.` },
+  { page: SETTINGS, name: 'Settings', says: 'The engine room. The model server, pictures and voice, when we sleep, notifications for your phone, and your password. There\'s a backup to download too. Take one now and then. I\'m not superstitious, but take one.' },
+];
+let tour = null;           // the stop they are at, kept for this browser tab so a reload does not lose the place
+try { const at = sessionStorage.getItem('pach.tour'); if (at !== null && TOUR[at]) tour = Number(at); } catch {}
+let tourBusy = false, tourNote = null;
+
+function tourGo(step) {
+  tour = step;
+  try { if (step === null) sessionStorage.removeItem('pach.tour'); else sessionStorage.setItem('pach.tour', String(step)); } catch {}
+  if (step === null) return drawGuide();
+  const stop = TOUR[step];
+  if (stop.wall) everyTab = stop.wall;
+  const to = stop.tab ? `${addr(guideHere())}/${stop.tab}` : stop.page;
+  if (location.hash === `#${to}`) { draw(); window.scrollTo(0, 0); } else location.hash = to;
+}
+
+/** Set off, adding Teo first if he is still only a card. */
+async function tourStart() {
+  if (tourBusy) return;
+  tourBusy = true; tourNote = null;
+  try {
+    if (!guideHere()) {
+      const response = await fetch('api/cards/add', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file: GUIDE.file, user_name: callsYou[GUIDE.file] ?? state.user_name }) });
+      if (!response.ok) throw new Error((await response.json()).error.message);
+    }
+    if (state.wizard || sel === WIZARD) {
+      await fetch('api/wizard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"done": true}' });
+      wiz = null;
+    }
+    document.activeElement?.blur();      // so that the page may be redrawn
+    await refresh();
+    if (!guideHere()) throw new Error('PACh did not answer');
+    tourGo(0);
+  } catch (e) {
+    tourNote = `Teo could not be fetched: ${e.message}.`;
+    document.querySelectorAll('.tournote').forEach((n) => { n.textContent = tourNote; });
+  } finally { tourBusy = false; }
+}
+
+/** Something Teo says, with his picture once he has one. */
+function teoSays(text, ...more) {
+  const c = guideHere();
+  return el('div', { class: 'teo', style: `--hue:${hue(GUIDE.name)}` }, c ? face(c) : el('span', { class: 'face' }, 'T'),
+    el('div', {}, el('small', {}, GUIDE.name), el('p', {}, text), ...more));
+}
+
+/** Teo offering the tour, or nothing where he is neither a character nor waiting to be one. */
+function tourOffer() {
+  if (!canGuide()) return null;
+  const asks = !guideHere() && (!state.user_name || state.user_name === 'the user');      // nobody has said what to call them
+  return teoSays('New aboard? I\'m Teo. I fly freight, and I come with the place. Let me walk you round, it\'s ten short stops and you can leave at any of them.',
+    asks ? el('div', { class: 'tools' }, el('span', { class: 'hint' }, 'What should I call you?'),
+      el('input', { class: 'find calls', 'aria-label': 'What Teo calls you', maxlength: '60', value: callsYou[GUIDE.file] ?? '',
+        oninput: (ev) => { if (ev.target.value.trim()) callsYou[GUIDE.file] = ev.target.value; else delete callsYou[GUIDE.file]; } })) : null,
+    el('div', { class: 'tools' }, el('button', { class: 'chip on', onclick: tourStart }, guideHere() ? 'Show me round' : 'Add Teo and show me round')),
+    el('p', { class: 'hint bad tournote' }, tourNote || ''));
+}
+
+/** The strip along the bottom while the tour is on. */
+function drawGuide() {
+  const box = document.getElementById('guide'), c = state && !state.setup && tour !== null && guideHere();
+  if (tour !== null && state && !c) { tour = null; try { sessionStorage.removeItem('pach.tour'); } catch {} }      // he has been removed
+  box.hidden = !c;
+  if (c) {
+    const stop = TOUR[tour], last = tour === TOUR.length - 1;
+    const there = stop.tab ? current() === c && tab === stop.tab : sel === stop.page && (!stop.wall || everyTab === stop.wall);
+    const key = JSON.stringify([tour, there, state.cards.length, c.avatar]);
+    if (box.dataset.key !== key) {      // left alone otherwise: a button keeps its focus, and nothing is read out twice
+      box.dataset.key = key;
+      box.replaceChildren(teoSays(there ? (typeof stop.says === 'function' ? stop.says() : stop.says) : `You've wandered off. That's fine, look around. We'd got as far as ${stop.name}.`,
+        el('div', { class: 'tools' },
+          there ? el('button', { class: 'chip on', onclick: () => (last ? (tourGo(null), location.hash = `${addr(c)}/chat`) : tourGo(tour + 1)) }, last ? 'Done. Back to Teo' : `Next: ${TOUR[tour + 1].name}`)
+            : el('button', { class: 'chip on', onclick: () => tourGo(tour) }, `Back to ${stop.name}`),
+          there && tour ? el('button', { class: 'chip', onclick: () => tourGo(tour - 1) }, 'Back') : null,
+          last && there ? null : el('button', { class: 'chip', onclick: () => tourGo(null) }, 'End the tour'),
+          el('span', { class: 'hint' }, `${tour + 1} of ${TOUR.length}`))));
+    }
+  } else { box.replaceChildren(); delete box.dataset.key; }
+  document.documentElement.style.setProperty('--guide-h', `${c ? box.offsetHeight : 0}px`);
+}
+
 function draw() {
+  drawPage();
+  drawGuide();
+}
+
+function drawPage() {
   if (!state) return;
   if (state.setup) return drawSetup();
   if (state.wizard && sel === null) sel = WIZARD;       // new, with nothing set: the servers first
@@ -3192,7 +3319,7 @@ async function refresh() {
   if (state && !state.setup) drawSide();     // keeps "x min ago" moving
 }
 
-window.addEventListener('resize', fitHead);
+window.addEventListener('resize', () => { fitHead(); drawGuide(); });
 window.addEventListener('hashchange', () => {
   readHash(); draw(); window.scrollTo(0, 0);
   const on = document.querySelector('#side .on');      // on a phone, bring the one now open into the strip's view

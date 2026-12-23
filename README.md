@@ -64,6 +64,9 @@ OpenAI API, such as KoboldCpp or llama.cpp.
    the docks he flies from. They share a world and know each other. Press **Add** on either, both or
    neither.
 
+   New to PACh? Press **Add Teo and show me round**: he walks you through the pages in ten short stops.
+   The tour can be taken again from the Settings page, under **Getting started**.
+
 Teo and Nkechi's cards are in the `cards` folder. Card files of your own that you copy into it are listed
 on the **Add a character** page too.
 
