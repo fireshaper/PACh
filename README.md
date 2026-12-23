@@ -4,6 +4,18 @@ PACh runs characters that remember you, have days of their own, and sometimes wr
 You talk to them on PACh's own dashboard, or from SillyTavern. It needs a model server that speaks the
 OpenAI API, such as KoboldCpp or llama.cpp.
 
+![The overview page, with a card for each of two characters: what they are doing, how they feel, and the latest from their day](docs/images/overview.png)
+
+## What it looks like
+
+**Chat.** They remember what you talked about, and can write to you first.
+
+![A chat with a character called Teo, who wrote first about his day and is then asked about it](docs/images/chat.png)
+
+**Feed.** What a character has been doing, thinking and feeling, whether or not you were there.
+
+![Teo's feed: moods, moments from his day, and a message he decided to send](docs/images/feed.png)
+
 ## First-time setup (Docker)
 
 1. Clone the repository and go into its folder:
