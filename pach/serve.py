@@ -53,6 +53,21 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
     return store.replace_lore(cid, card["lore"]), len(card["lore"])
 
 
+GUIDE_PICTURE = Path(__file__).with_name("teo.png")      # Teo, who shows newcomers round: his picture, if PACh comes with one
+
+
+def guide_picture() -> bytes | None:
+    try:
+        return GUIDE_PICTURE.read_bytes()
+    except OSError:
+        return None
+
+
+def is_guide(card: dict, path: str) -> bool:
+    """Whether a card is the Teo that comes with PACh, and not someone else of that name. The page knows him the same way."""
+    return (Path(path).name, card["name"], (card.get("world") or "").strip().lower()) == ("teo.json", "Teo", "the tessel reach")
+
+
 def paper_title(paper: dict) -> str:
     """What a morning paper is called, as the page has it: a world may have its own "The" in its name."""
     if paper.get("solo"):
@@ -749,7 +764,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     file = card_files.get(person["id"])
                     person["card_file"] = Path(file).name if file else None
                     person["avatar"] = avatars.view(person["id"], file) if avatars else None
-                self._json(200, {"now": store._now(), "version": __version__, "characters": people, "user_name": calls_you(),
+                teo = guide_picture()
+                self._json(200, {"now": store._now(), "guide_picture": hashlib.sha1(teo).hexdigest()[:12] if teo else None, "version": __version__, "characters": people, "user_name": calls_you(),
                                  "can_upload": bool(uploads), "pictures": bool(talk and talk.painter),
                                  "voice": bool(talk and talk.speaker), "voices": store.setting("voices_known") or [],
                                  "groups": groups.listing() if groups else [],
@@ -771,6 +787,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                                  "papers": store.papers(8),
                                  "cards": [{**{k: v for k, v in card.items() if k != "path"}, "sent": was_sent(card)}
                                            for card in waiting]})
+            elif path == "/api/guide-picture":
+                raw = guide_picture()
+                if not raw:
+                    return self._error(404, "no picture")
+                self._send(200, raw, "image/png", cache="private, max-age=31536000, immutable")      # its address changes with it
             elif path == "/api/settings":
                 self._json(200, self._settings())
             elif path.startswith("/api/characters/") and path.endswith("/chat"):
@@ -1578,7 +1599,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             cid = store.create_character(loaded["name"], loaded, CharacterConfig(user_name=calls))
             card_files[cid] = card["path"]
             if avatars:
-                avatars.from_card(cid, card["path"])        # a .png card is also their picture
+                # A .png card is also their picture. Teo's is text, and his picture comes beside the program.
+                avatars.from_card(cid, str(GUIDE_PICTURE) if is_guide(loaded, card["path"]) else card["path"])
             print(f"[{time.strftime('%H:%M')}] dashboard  Imported {loaded['name']} from {card['path']} "
                   f"({len(loaded['lore'])} lore entries)", flush=True)
             self._json(200, {"id": cid, "name": loaded["name"]})

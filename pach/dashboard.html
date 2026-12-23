@@ -336,10 +336,13 @@ h2.band { margin-top: 30px; }
 #guide { position: fixed; left: 260px; right: 0; bottom: 0; z-index: 6; background: var(--panel); border-top: 2px solid var(--accent); padding: 14px 32px 16px; }
 #guide[hidden] { display: none; }
 #guide .teo { margin: 0; max-width: 916px; }
-.teo { display: flex; gap: 12px; align-items: flex-start; margin: 18px 0; }
+.teo { display: flex; gap: 18px; align-items: flex-start; margin: 18px 0; --says: hsl(var(--hue) 45% 92%); --name: hsl(var(--hue) 45% 36%); }
+:root[data-theme="dark"] .teo { --says: hsl(var(--hue) 30% 20%); --name: hsl(var(--hue) 55% 68%); }
 .teo > div { min-width: 0; flex: 1; }
-.teo p { margin: 2px 0 0; font: 15px/1.5 var(--serif); }
-.teo small { color: var(--soft); font-size: 12px; }
+.teo .face { width: 72px; height: 72px; font-size: 30px; background: var(--says); color: var(--name); }
+.teo .bubble { position: relative; width: fit-content; max-width: 680px; padding: 10px 16px 12px; border-radius: 14px; background: var(--says); font: 16px/1.5 var(--serif); }
+.teo .bubble::before { content: ""; position: absolute; left: -9px; top: 16px; border: 7px solid transparent; border-left: 0; border-right: 10px solid var(--says); }
+.teo .bubble small { display: block; font: 600 11px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--name); margin-bottom: 2px; }
 .teo .tools { margin: 10px 0 0; }
 
 @media (max-width: 760px) {
@@ -359,7 +362,9 @@ h2.band { margin-top: 30px; }
   .head { top: var(--side-h, 0px); }
   .main { padding: 18px 16px calc(60px + var(--guide-h, 0px)); }
   #guide { left: 0; padding: 10px 14px 12px; }
-  #guide .face { width: 30px; height: 30px; font-size: 14px; }
+  .teo { gap: 14px; }
+  .teo .bubble { font-size: 15px; line-height: 1.4; padding: 8px 14px 10px; }
+  .teo .face { width: 48px; height: 48px; font-size: 20px; }
   .head { gap: 12px; }
   .head .face { width: 44px; height: 44px; font-size: 20px; }
   .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -3161,7 +3166,7 @@ const TOUR = [
   { tab: 'own', name: 'Teo\'s settings', says: 'My picture, my voice, and how much I may do in a day. At the bottom you can start me over from the beginning, or remove me for good. No hard feelings. Every character has this page.' },
   { page: EVERYONE, wall: 'wall', name: 'Overview', says: 'The bridge. How everyone aboard is, what they\'re up to and what\'s new since you last looked. PACh opens here, so it\'s a good first stop of a morning.' },
   { page: EVERYONE, wall: 'paper', name: 'The paper', says: 'Each morning there\'s a paper about what we all did the day before. The first one needs a day to write about, so look in tomorrow.' },
-  { page: '+', name: 'Add a character', says: () => `This is how you take on more crew.${state.cards.some((c) => c.file === 'nkechi.json') ? ' Nkechi is waiting there now. She runs the docks at Carrow, she knows me, and she\'ll tell you I exaggerate.' : ''} You can also send a card file, or have the model write someone new. Characters from the same world get in touch with each other, and once there are two of us you can start a group and talk to us together.` },
+  { page: '+', name: 'Add a character', says: () => `This is how you take on more crew.${state.cards.some((c) => c.file === 'nkechi.json') ? ' Nkechi is waiting there now. She runs the docks at Carrow, she knows me, and she\'ll tell you I exaggerate.' : ''} You can also send a card file, or have the model write someone new. Once there are two of us from the same world, we keep in touch, and you can start a group to talk to us together.` },
   { page: SETTINGS, name: 'Settings', says: 'The engine room. The model server, pictures and voice, when we sleep, notifications for your phone, and your password. There\'s a backup to download too. Take one now and then. I\'m not superstitious, but take one.' },
 ];
 let tour = null;           // the stop they are at, kept for this browser tab so a reload does not lose the place
@@ -3202,11 +3207,13 @@ async function tourStart() {
   } finally { tourBusy = false; }
 }
 
-/** Something Teo says, with his picture once he has one. */
+/** Something Teo says, in a bubble beside his picture: the one he has here, else the one that comes with PACh. */
 function teoSays(text, ...more) {
   const c = guideHere();
-  return el('div', { class: 'teo', style: `--hue:${hue(GUIDE.name)}` }, c ? face(c) : el('span', { class: 'face' }, 'T'),
-    el('div', {}, el('small', {}, GUIDE.name), el('p', {}, text), ...more));
+  const src = (c && avatarSrc(c)) || (state.guide_picture ? `api/guide-picture?v=${state.guide_picture}` : null);
+  return el('div', { class: 'teo', style: `--hue:${hue(GUIDE.name)}` },
+    src ? el('span', { class: 'face pic' }, el('img', { src, alt: '' })) : el('span', { class: 'face' }, GUIDE.name[0]),
+    el('div', {}, el('div', { class: 'bubble' }, el('small', {}, GUIDE.name), text), ...more));
 }
 
 /** Teo offering the tour, or nothing where he is neither a character nor waiting to be one. */

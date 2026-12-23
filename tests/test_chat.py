@@ -591,6 +591,41 @@ class AddCardTests(Base):
         card = load_card(str(root / "cards" / "teo.json"), "Flynn")
         self.assertIn(f"const GUIDE = {{ file: 'teo.json', name: '{card['name']}', world: '{card['world'].lower()}' }}", page)
 
+    def test_teos_picture_is_shown_and_becomes_his(self):
+        from unittest import mock
+        from types import SimpleNamespace
+        picture = self.root / "teo.png"
+        given = []
+        avatars = SimpleNamespace(from_card=lambda cid, path: given.append(Path(path).name), view=lambda cid, file: None,
+                                  folder=self.root / "avatars")
+        self.write("teo.json", "Teo", "Somebody else.")
+        with mock.patch("pach.serve.GUIDE_PICTURE", picture):
+            self.assertIsNone(self.state()["guide_picture"])                      # PACh works without one
+            with self.assertRaises(urllib.error.HTTPError) as none:
+                urllib.request.urlopen(self.base + "/api/guide-picture")
+            none.exception.close()
+            self.assertEqual(none.exception.code, 404)
+            picture.write_bytes(b"\x89PNG\r\n\x1a\nteo")
+            self.assertRegex(self.state()["guide_picture"], r"^[0-9a-f]{12}$")
+            with urllib.request.urlopen(self.base + "/api/guide-picture") as resp:
+                self.assertEqual((resp.read(), resp.headers["Content-Type"]), (picture.read_bytes(), "image/png"))
+            server = make_server(self.store, self.engine, port=0, card_files={}, card_folders=[self.folder],
+                                 uploads=self.uploads, avatars=avatars)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            mine, self.base = self.base, f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                add = lambda: self.post("/api/cards/add", json.dumps({"file": "teo.json"}).encode())
+                status, other = add()
+                self.assertEqual((status, given), (200, ["teo.json"]))            # another Teo does not get his face
+                self.store.delete_character(other["id"])
+                shipped = Path(__file__).parent.parent / "cards" / "teo.json"
+                (self.folder / "teo.json").write_bytes(shipped.read_bytes())
+                self.assertEqual((add()[0], given), (200, ["teo.json", "teo.png"]))
+            finally:
+                server.shutdown()
+                server.server_close()
+                self.base = mine
+
     def test_the_page_is_told_the_version(self):
         self.assertRegex(__version__, r"^\d+\.\d+\.\d+(-dev)?$")
         self.assertEqual(self.state()["version"], __version__)
