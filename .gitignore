@@ -1,10 +1,12 @@
 __pycache__/
 *.pyc
 data/
-# Character cards are personal and are not kept in git. Only the empty folder is, for compose.yaml
-# to mount. The tests use the made-up ones in tests/samples.
+# Character cards are personal and are not kept in git, except the two that come with PACh.
+# The tests use the made-up ones in tests/samples.
 cards/*
 !cards/.gitkeep
+!cards/teo.json
+!cards/nkechi.json
 *.egg-info/
 .env
 password.txt
