@@ -88,11 +88,12 @@ def write(model, name: str, idea: str, part: str, so_far: dict, user: str) -> st
     return text
 
 
-def card_file(name: str, parts: dict, user: str) -> dict:
+def card_file(name: str, parts: dict, user: str, world: str = "") -> dict:
     """The card as a V2 card file. The user's name is written {{user}}, so whoever adds the
-    character is called by the name they give then."""
+    character is called by the name they give then. `world` lets them reach the others of that world."""
     swap = lambda text: re.sub(rf"\b{re.escape(user)}\b", "{{user}}", text) if user and user != "the user" else text
     data = {p: swap(str(parts.get(p) or "").strip()) for p in PARTS if p != "looks"}
     looks = " ".join(str(parts.get("looks") or "").split())
+    ours = {"looks": looks, "world": " ".join(world.split())}
     return {"spec": "chara_card_v2", "spec_version": "2.0",
-            "data": {"name": name, **data, "extensions": {"pach": {"looks": looks} if looks else {}}}}
+            "data": {"name": name, **data, "extensions": {"pach": {k: v for k, v in ours.items() if v}}}}

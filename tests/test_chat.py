@@ -698,6 +698,93 @@ class AddCardTests(Base):
         self.assertEqual(remove({"file": "eve.json"})[0], 404)      # somebody's card now
         self.assertTrue((self.uploads / "eve.json").exists())
 
+    def people(self):
+        with urllib.request.urlopen(self.base + "/api/people") as resp:
+            return json.load(resp)["people"]
+
+    def look(self, cid, *found):
+        self.script(json.dumps({"people": [{"name": n, "who": w, "kind": b} for n, w, b in found]}), purpose="people")
+        return self.post("/api/people/find", json.dumps({"id": cid}).encode())
+
+    def test_people_the_characters_mention_are_suggested_as_new_cards(self):
+        bo = self.store.find_character("Bo")
+        self.store.change_card(bo, {"world": "Skerry"}, "test")
+        lore = [{"keys": ["dale"], "constant": False, "content":
+                 "Dale Voss, 63, runs the boatyard. He is stubborn. Bo has not told him about the letter. After the storm he took Bo in."}]
+        eve = self.store.create_character("Eve", {"name": "Eve", "description": "Eve sails. Her rival is Dale. Tam is his boy.", "world": "Skerry",
+                                                  "lore": lore}, CharacterConfig(user_name="Rory"))
+        self.store.add_memory(eve, "Rory's older sister Hannah is getting married.")
+        secret = self.store.add_memory(eve, "Eve owes money to Lyle Pruitt.")
+        self.store.add_memory(bo, "Dale lent Bo a lathe.")
+        self.assertEqual(self.people(), [])
+        self.script(json.dumps({"people": [{"name": "Dale Voss", "kind": "adult", "who": "Runs the boatyard."}]}), purpose="people")
+        status, answer = self.look(eve, ("Lyle Pruitt", "A lender.", "adult"),
+                                   ("Hannah", "A sister.", "adult"),        # the model got this wrong: she is real
+                                   ("Tam", "Dale's son, aged four.", "child"), ("Omar", "Nobody said this.", "adult"), ("Bo", "Has a card.", "adult"),
+                                   ("Ada", "Has a card waiting.", "adult"), ("Rory", "The user.", "adult"), ("Eve", "Herself.", "adult"))
+        self.assertEqual(status, 200)
+        (card, rest) = [c[2] for c in self.model.calls if c[0] == "people"][-2:]     # read apart: see find
+        self.assertIn("Dale Voss, 63", card)
+        self.assertNotIn("Lyle", card)
+        self.assertIn("Rory's older sister", rest)
+        self.assertIn("Listed already, leave out", rest)
+        self.assertEqual([p["name"] for p in answer["people"]], ["Dale Voss", "Lyle Pruitt"])
+        # Somebody two characters of one world speak of is one person.
+        self.assertTrue(answer["people"][1]["heard"])
+        dale, lyle = self.look(bo, ("Dale", "A friend.", "adult"))[1]["people"]
+        self.assertEqual((dale["name"], [b["name"] for b in dale["by"]], dale["world"], dale["private"]),
+                         ("Dale Voss", ["Bo", "Eve"], "Skerry", False))
+        # The card is started from the card and lorebook, less what he has not been told. Memories stay out of it.
+        self.assertIn("After the storm he took Bo in.", dale["idea"])
+        self.assertNotIn("letter", dale["idea"])
+        self.assertNotIn("lathe", dale["idea"])
+        self.assertTrue(lyle["private"])
+        self.assertNotIn("A lender", lyle["idea"])
+        self.assertNotIn("owes", lyle["idea"])
+        self.assertIn("owes", lyle["lines"][0]["text"])
+        # Nor does who somebody is, where that was read in a memory, even if a card names them in passing.
+        self.store.change_card(eve, {"personality": "Wary of Lyle."}, "test")
+        lyle = next(p for p in self.people() if p["name"] == "Lyle Pruitt")
+        self.assertFalse(lyle["private"])
+        self.assertNotIn("A lender", lyle["idea"])
+        self.assertIn("Wary of Lyle", lyle["idea"])
+        self.store.change_card(eve, {"personality": ""}, "test")
+        # A memory that is gone is not quoted, and one the user turned down is not brought up again.
+        self.store.close_memory(eve, secret, "forgotten")
+        self.assertEqual([p["name"] for p in self.people()], ["Dale Voss"])
+        dismiss = lambda **body: self.post("/api/people/dismiss", json.dumps(body).encode())
+        self.assertEqual(dismiss(name="Dale Voss", by=[99])[0], 400)
+        self.assertEqual(dismiss(name="Dale Voss", by=[bo, eve])[1]["people"], [])
+        self.assertEqual(self.look(eve, ("Dale Voss", "Runs the boatyard.", "adult"))[1]["people"], [])
+        self.assertEqual(self.post("/api/people/find", b'{"id": 99}')[0], 404)
+        self.script("I would rather not.", "Nor again.", purpose="people")
+        self.assertEqual(self.post("/api/people/find", json.dumps({"id": eve}).encode())[0], 502)
+
+    def test_a_list_of_people_is_read_with_care(self):
+        eve = self.store.create_character("Eve", {"name": "Eve", "description": "Evelyn Marsh sails with Dale and Tam for Halvern.", "lore": []})
+        self.look(eve, ("Evelyn Marsh", "A sailor.", "adult"), ("Halvern", "Eve's employer, the freight company", "adult"),
+                  ("Tam", "Runs the company", "adult"))
+        self.assertEqual([p["name"] for p in self.people()], ["Tam"])
+        # One that ran out of room part-way keeps everybody written out before it did.
+        self.script('{"people": [{"name": "Dale", "kind": "adult", "who": "Mate."}, {"name": "Tam", "who": "Co', purpose="people")
+        self.assertEqual(self.post("/api/people/find", json.dumps({"id": eve}).encode())[0], 200)
+        self.assertEqual([p["name"] for p in self.people()], ["Dale"])
+
+    def test_nothing_is_kept_of_who_a_removed_character_mentioned(self):
+        eve = self.store.create_character("Eve", {"name": "Eve", "description": "Eve sails with Dale and Tam.", "lore": []})
+        self.look(eve, ("Dale", "", "adult"), ("Tam", "", "adult"))
+        self.post("/api/people/dismiss", json.dumps({"name": "Tam", "by": [eve]}).encode())
+        self.assertEqual([p["name"] for p in self.people()], ["Dale"])
+        self.assertEqual(self.post(f"/api/characters/{eve}/remove", json.dumps({"name": "Eve"}).encode())[0], 200)
+        self.assertEqual(self.store.setting("people"), {"found": {}, "gone": []})
+
+    def test_a_card_begun_from_a_mention_is_of_the_same_world(self):
+        body = {"name": "Dale", "part": "file", "parts": {"description": "Dale builds boats."}, "world": "Skerry"}
+        card = self.post("/api/cards/write", json.dumps(body).encode())[1]["card"]
+        self.assertEqual(self.post("/api/cards/upload", json.dumps(card).encode())[0], 200)
+        status, answer = self.post("/api/cards/add", json.dumps({"file": "dale.json"}).encode())
+        self.assertEqual(self.store.get_character(answer["id"])["seed_card"]["world"], "Skerry")
+
     def test_the_model_writes_a_card_a_part_at_a_time_and_it_is_added_like_any_other(self):
         write = lambda **body: self.post("/api/cards/write", json.dumps(body).encode())
         self.assertEqual(write(name="", part="description")[0], 400)

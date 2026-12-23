@@ -67,6 +67,11 @@ OpenAI API, such as KoboldCpp or llama.cpp.
    New to PACh? Press **Add Teo and show me round**: he walks you through the pages in ten short stops.
    The tour can be taken again from the Settings page, under **Getting started**.
 
+Once you have a character or two, the same page can suggest more: **Look for people** has the model read
+what each character's card, lorebook, memories and storylines say, and lists the people they mention who
+have no card. **Start their card** puts what is known of one into the card writer, for you to change and
+save. What a character told you in chat, or remembers, is shown to you but not copied into the new card.
+
 Teo and Nkechi's cards are in the `cards` folder. Card files of your own that you copy into it are listed
 on the **Add a character** page too.
 

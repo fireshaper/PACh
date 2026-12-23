@@ -144,7 +144,7 @@ class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
     MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500, "dayoff": 500, "presence": 60,
-                  "picture": 220, "looks": 160, "meetnote": 160, "paper": 700, "card": 600}
+                  "picture": 220, "looks": 160, "meetnote": 160, "paper": 700, "card": 600, "people": 600}
 
     # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
     # not enough: KoboldCpp 1.123 with a roleplay model answers it with an empty array.
@@ -180,6 +180,14 @@ class OpenAICompatBackend:
                      "properties": {"where": {"type": "string", "enum": ["here", "coming", "away", "same"]},
                                     "minutes": {"type": ["integer", "null"]}},
                      "required": ["where", "minutes"]},
+        "people": {"type": "object",
+                   "properties": {"people": {"type": "array", "items": {
+                       "type": "object",
+                       "properties": {"name": _TEXT,
+                                      "kind": {"type": "string", "enum": ["adult", "child", "dead", "real", "thing"]},
+                                      "who": _TEXT},
+                       "required": ["name", "kind", "who"]}}},
+                   "required": ["people"]},
     }
 
     # Seconds to wait for a reply before giving up. A model server shared with other people answers one
@@ -320,6 +328,7 @@ class ScriptedModel:
         "paper": "",
         "dream": "",
         "card": "",
+        "people": '{"people": []}',
     }
 
     def complete(self, purpose: str, system: str, user: str) -> ModelReply:

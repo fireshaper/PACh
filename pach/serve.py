@@ -33,7 +33,7 @@ from .engine import TickEngine, _local
 from .models import (DemoModel, ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, is_quiet, notify_from_start, publish
-from . import habits, holidays, push, things, writer
+from . import habits, holidays, people as mentioned, push, things, writer
 from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
@@ -827,6 +827,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 self._backup()
             elif path.startswith("/api/snapshots/"):
                 self._snapshot(path.rsplit("/", 1)[1])
+            elif path == "/api/people":
+                self._json(200, self._people())
             elif path == "/api/cards/template":
                 # A blank card to fill in. It is kept out of the cards folder, where it would wait to be added.
                 self._send(200, Path(__file__).with_name("template.json").read_bytes(), "application/json; charset=utf-8",
@@ -1641,7 +1643,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if part == "file":      # the finished card, as the file the upload takes
                 if not str(parts.get("description") or "").strip():
                     return self._error(400, "the card needs at least a description")
-                return self._json(200, {"card": writer.card_file(name, parts, calls_you())})
+                return self._json(200, {"card": writer.card_file(name, parts, calls_you(), text("world", 80))})
             if part not in writer.PARTS:
                 return self._error(400, "no such part of a card")
             so_far = {p: str(parts.get(p) or "")[:6000] for p in writer.PARTS}
@@ -1652,6 +1654,45 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             print(f"[{time.strftime('%H:%M')}] dashboard  wrote the {writer.PARTS[part][0].lower()} of a card for {name}",
                   flush=True)
             self._json(200, {"part": part, "text": written})
+
+        def _people(self) -> dict:
+            """Who the characters have spoken of that has no card yet."""
+            waiting = [c.get("name", "") for c in waiting_cards(store, card_folders, card_files)]
+            return mentioned.view(store, calls_you(), waiting)
+
+        def _find_people(self) -> None:
+            """The Add page's "Look for people": read one character through for the people they mention.
+            One at a time, so the page can say how far it has got."""
+            body = self._object()
+            if body is None:
+                return
+            if not engine or isinstance(engine.main, DemoModel):
+                return self._error(409, "no model server is set, and the demo model cannot read them: "
+                                        "give a model server on the Settings page first")
+            cid = body.get("id")
+            if type(cid) is not int or cid not in {c["id"] for c in store.list_characters()}:
+                return self._error(404, "no such character")
+            name = store.get_character(cid)["name"]
+            try:
+                count = mentioned.find(store, engine.main, cid, calls_you())
+            except (ModelError, ValueError) as e:
+                return self._error(502, f"{name} could not be read through: {e}"[:300])
+            print(f"[{time.strftime('%H:%M')}] dashboard  read {name} through for people they mention: {count}", flush=True)
+            self._json(200, self._people())
+
+        def _dismiss_person(self) -> None:
+            """The Add page's "Not this one": never suggest this person again from these characters."""
+            body = self._object()
+            if body is None:
+                return
+            here = {c["id"] for c in store.list_characters()}
+            by = body.get("by") if isinstance(body.get("by"), list) else []
+            by = [cid for cid in by if type(cid) is int and cid in here]
+            name = " ".join(str(body.get("name") or "").split())[:60]
+            if not by or not name:
+                return self._error(400, "say who, and who mentioned them")
+            mentioned.dismiss(store, by, name)
+            self._json(200, self._people())
 
         def _avatar(self, cid: str) -> None:
             """The Settings tab's buttons for a character's own picture: draw one now, go back to the
@@ -1758,6 +1799,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if not isinstance(given, dict) or given.get("name") != name:
                 return self._error(400, f"to remove {name}, send their name exactly")
             engine.remove(int(cid))
+            mentioned.forget(store, int(cid))
             if talk:
                 talk.forget(int(cid))
             if avatars:
@@ -1786,6 +1828,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if not isinstance(keep, bool):
                 return self._error(400, '"keep_pinned" is true or false')
             engine.start_over(int(cid), keep)
+            mentioned.forget(store, int(cid), dismissed=False)
             if talk:
                 talk.forget(int(cid))
             print(f"[{time.strftime('%H:%M')}] dashboard  {name} started over"
@@ -1953,6 +1996,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._remove_card()
             if path == "/api/cards/write":
                 return self._write_card()
+            if path == "/api/people/find":
+                return self._find_people()
+            if path == "/api/people/dismiss":
+                return self._dismiss_person()
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "remove":
                 return self._remove(parts[3])
             if len(parts) == 5 and parts[:3] == ["", "api", "characters"] and parts[4] == "avatar":
