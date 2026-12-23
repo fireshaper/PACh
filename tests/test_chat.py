@@ -4096,6 +4096,10 @@ class NotifyTests(Base):
         self.assertEqual(n.sweep([paper]), 1)
         self.assertEqual((self.got[0][0]["title"], self.got[0][0]["message"], self.got[0][0]["click"]),
                          ("The Arlow Morning Paper", "Rope sells out at the chandlery", "http://pach.test:8000/#!everyone"))
+        from pach.serve import paper_title
+        self.assertEqual([paper_title({"place": p}) for p in ("The Tessel Reach", "the Reach", "Thessaly")],     # its own "The" is not doubled
+                         ["The Tessel Reach Morning Paper", "The Reach Morning Paper", "The Thessaly Morning Paper"])
+        self.assertEqual(paper_title({"place": "The Reach", "solo": True}), "News of The Reach")
         self.store.set_setting("notify", {"first": False, "paper": False})
         self.store.add_message(self.ada, "out", "initiated", "Are you there?")
         self.assertEqual((n.sweep([paper]), len(self.got)), (0, 1))

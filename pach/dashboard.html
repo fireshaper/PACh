@@ -1378,7 +1378,8 @@ const isNew = (ts, from = since) => Boolean(from && ts && new Date(ts) > new Dat
 const freshIn = (c, from = since) => c.events.filter((e) => newsy(e) && isNew(e.ts, from));
 const freshCount = (from) => (from ? state.characters.reduce((n, c) => n + freshIn(c, from).length, 0) : 0);
 const longDay = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
-const mastOf = (p) => (p.solo ? `News of ${p.place}` : `The ${p.place} Morning Paper`);
+// A world may have its own "The" in its name. The phone's notification says the same (serve.py, paper_title).
+const mastOf = (p) => (p.solo ? `News of ${p.place}` : `The ${p.place.replace(/^the\s+/i, '')} Morning Paper`);
 
 /** Arriving on the Everyone page: remember when it was last looked at, and tell the server it has been now. */
 function arrive() {

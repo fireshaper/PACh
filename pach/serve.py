@@ -53,6 +53,13 @@ def refresh_lore(store: RecordStore, cid: int, path: str) -> tuple[int, int]:
     return store.replace_lore(cid, card["lore"]), len(card["lore"])
 
 
+def paper_title(paper: dict) -> str:
+    """What a morning paper is called, as the page has it: a world may have its own "The" in its name."""
+    if paper.get("solo"):
+        return f"News of {paper['place']}"
+    return "The " + re.sub(r"(?i)^the\s+", "", paper["place"]) + " Morning Paper"
+
+
 def address(store: RecordStore, cid: int, name: str) -> str:
     """Where a character is on the dashboard, after the #: their name in plain letters. One whose name
     has none, or comes out the same as another's, has their number added, as the page does it."""
@@ -250,8 +257,7 @@ class Notifier:
         sent = 0
         notes = [(m["name"], m["text"], f"{address(self.store, m['character_id'], m['name'])}/chat", ["speech_balloon"]) for m in due]
         for p in (papers or []) if on and values["paper"] else []:
-            notes.append((f"News of {p['place']}" if p.get("solo") else f"The {p['place']} Morning Paper",
-                          p["headline"], "!everyone", ["newspaper"]))
+            notes.append((paper_title(p), p["headline"], "!everyone", ["newspaper"]))
         if browsers and notes:
             wrong = self.pusher.tell([{"title": title[:200], "body": text[:600], "where": where, "tag": where}
                                       for title, text, where, _ in notes],
