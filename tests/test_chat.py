@@ -585,7 +585,7 @@ class AddCardTests(Base):
             return json.load(resp)
 
     def test_the_page_is_told_the_version(self):
-        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+(-dev)?$")
         self.assertEqual(self.state()["version"], __version__)
 
     def test_card_files_wait_until_added(self):

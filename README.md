@@ -87,7 +87,8 @@ and re-clone the repository folder, set `PACH_DATA` to a folder outside it.
 
 The foot of the dashboard's side panel shows it (on a phone, the foot of the Settings page), and PACh
 prints it in `docker compose logs pach` each time it starts. After an update, check it there to see that the new one was deployed.
-The number is set in `pach/__init__.py`, and nowhere else.
+The number is set in `pach/__init__.py`, and nowhere else. One ending in `-dev` is the `dev` branch: work
+towards that version, not yet released.
 
 ## More
 
