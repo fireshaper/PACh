@@ -3,6 +3,9 @@
 services:
   pach:
     build: .
+    # Build at every "docker compose up", from the code as it is now. Without this a deploy that pulls new code can go on
+    # running the image made from the old. Nothing is rebuilt that has not changed, so it takes a moment.
+    pull_policy: build
     # A second person's PACh on the same machine needs its own name, port and data folder: see SHARING.md.
     container_name: ${PACH_NAME:-pach}
     restart: unless-stopped
