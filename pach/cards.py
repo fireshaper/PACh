@@ -139,7 +139,10 @@ def normalize(raw: dict, user_name: str = "the user") -> dict:
     return card
 
 
-def card_block(card: dict, limit: int = 6000) -> str:
+CARD_LIMIT = 6000      # characters of the card's standing text that go into a prompt
+
+
+def card_block(card: dict, limit: int = CARD_LIMIT) -> str:
     """The card's standing description of the character, for prompts."""
     parts = [card.get("description", "")]
     if card.get("personality"):
@@ -149,18 +152,19 @@ def card_block(card: dict, limit: int = 6000) -> str:
     return "\n".join(p for p in parts if p)[:limit]
 
 
-def match_lore(card: dict, text: str, limit: int = 1500) -> str:
+def match_lore(card: dict, text: str, limit: int = 1500, near: list[dict] = (), most: int = 2) -> str:
     """Lore entries whose keys appear in the text (plus any marked constant). One there is no room
-    left for is passed over and the next is tried; one too long for the whole is cut to fit."""
+    left for is passed over and the next is tried; one too long for the whole is cut to fit. Then, in
+    the room that is left, the first `most` of `near`: see everyday.py."""
     text, out, used = text.lower(), [], 0
-    for e in card.get("lore", []):
-        if e["constant"] or any(k in text for k in e["keys"]):
-            said, room = e["content"], limit - used
-            if len(said) > room:
-                if len(said) <= limit or room < 200:
-                    continue
-                ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", said[:room])]
-                said = said[:ends[-1]] if ends and ends[-1] > room // 2 else said[:room].rsplit(" ", 1)[0]
-            out.append("- " + said)
-            used += len(said)
+    named = [e for e in card.get("lore", []) if e["constant"] or any(k in text for k in e["keys"])]
+    for e in named + [e for e in near if e not in named][:most]:
+        said, room = e["content"], limit - used
+        if len(said) > room:
+            if len(said) <= limit or room < 200:
+                continue
+            ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", said[:room])]
+            said = said[:ends[-1]] if ends and ends[-1] > room // 2 else said[:room].rsplit(" ", 1)[0]
+        out.append("- " + said)
+        used += len(said)
     return "\n".join(out)

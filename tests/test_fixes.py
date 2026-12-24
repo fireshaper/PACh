@@ -13,7 +13,8 @@ from pathlib import Path
 
 from pach import backup, serve
 from pach.avatars import Avatars
-from pach.cards import fill_macros, match_lore
+from pach.cards import card_block, fill_macros, match_lore
+from pach.everyday import near
 from pach.clock import iso
 from pach.engine import _denied, _has
 from pach.models import ModelError, ModelReply, OpenAICompatBackend, ask_model_server
@@ -266,6 +267,46 @@ class CardFixTests(Base):
         lore = [{"keys": ["reef"], "content": "r" * 1000, "constant": False}, {"keys": ["reef"], "content": "s" * 1000, "constant": False},
                 {"keys": ["bell"], "content": "The bell is cracked.", "constant": False}]
         self.assertIn("The bell is cracked.", match_lore({"lore": lore}, "the reef and the bell", 1500))
+
+    LORE = [{"keys": ["callum", "brother"], "content": "Callum is her younger brother. They do not speak.", "constant": False},
+            {"keys": ["tam"], "content": "Tam runs the mail boat and brings her supplies on Thursdays.", "constant": False},
+            {"keys": ["bishop"], "content": "Bishop is a grey seal with a scar.", "constant": False},
+            {"keys": ["skerry"], "content": "Skerry Light was built in 1874.", "constant": False}]
+
+    def test_an_entry_is_found_by_other_words_for_what_it_is_about(self):
+        found = lambda asked, lore=self.LORE: [e["content"].split()[0] for e in near({"lore": lore}, asked, "Wren Rory")]
+        self.assertEqual(found("Do you have any siblings?"), ["Callum"])
+        self.assertEqual(found("How do you get groceries?"), ["Tam"])
+        self.assertEqual(found("any animals out there"), ["Bishop"])
+        self.assertEqual(found("What's that scar from?"), ["Bishop"])           # the entry's own words
+        for said in ("Good morning, Wren!", "How did you sleep?", "Tell me something nice.", "", "Wren?"):
+            self.assertEqual(found(said), [], said)
+        self.assertEqual(found("Do you have any siblings?", []), [])
+
+    def test_what_the_author_chose_comes_first_and_the_rest_fills_the_room_left(self):
+        card = {"lore": self.LORE}
+        close = near(card, "Any siblings? Or animals? How do you get groceries?", "Wren")
+        self.assertEqual(len(close), 3)
+        said = match_lore(card, "how is skerry?", near=close)
+        self.assertTrue(said.startswith("- Skerry Light"))
+        self.assertEqual(said.count("\n- "), 2)                                 # two at most are added
+        self.assertEqual(match_lore(card, "how is skerry?", 40, near=close), "- Skerry Light was built in 1874.")
+        self.assertEqual(match_lore(card, "callum", near=close[:1] + self.LORE[:1]).count("Callum"), 1)
+
+    def test_the_end_of_a_card_too_long_for_a_prompt_can_still_come_up(self):
+        long = "She walks the wall each day. " * 230 + "Her sister Isla keeps goats at Dunmore."
+        self.assertNotIn("Isla", card_block({"description": long}))
+        self.assertIn("Isla", " ".join(e["content"] for e in near({"description": long}, "Do you have siblings?", "Wren")))
+        self.assertEqual(near({"description": "Her sister Isla keeps goats."}, "Do you have siblings?", "Wren"), [])
+
+    def test_a_reply_is_given_what_the_newest_message_is_about(self):
+        cid = self.store.create_character("Wren", {"name": "Wren", "description": "A keeper.", "lore": self.LORE},
+                                          CharacterConfig(user_name="Rory"))
+        self.engine.chat(cid, [{"role": "user", "content": "Any animals out there?"}, {"role": "assistant", "content": "One."},
+                               {"role": "user", "content": "Do you have any siblings?"}])
+        asked = next(c[1] for c in self.model.calls if c[0] == "chat")
+        self.assertIn("Callum is her younger brother", asked)
+        self.assertNotIn("Bishop is a grey seal", asked)
 
     def test_names_are_filled_in_however_they_are_spelled(self):
         self.assertEqual(fill_macros("{{Char}} met {{USER}}, {{user}} and <user>.", "Wren", r"Fl\1ynn"),

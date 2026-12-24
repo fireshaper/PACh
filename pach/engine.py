@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import ahead, calendar, cards, habits, holidays, memory, things
+from . import ahead, calendar, cards, everyday, habits, holidays, memory, things
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .pictures import ASKED as _PICTURE_ASKED
@@ -894,7 +894,7 @@ class TickEngine:
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
         parts += self._taught(char, "chat")
-        lore = self._background(char, recent + " " + names + " " + group["place"])
+        lore = self._background(char, recent + " " + names + " " + group["place"], lines[-1]["text"] if lines else "")
         if lore:
             parts += ["## Background that may be relevant", lore]
         parts += self._arcs_block(cid)
@@ -1721,7 +1721,7 @@ class TickEngine:
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
         parts += self._taught(char, "chat")
         late: list[str] = []
-        lore = self._background(char, " ".join(m["content"] for m in history[-4:]))
+        lore = self._background(char, " ".join(m["content"] for m in history[-4:]), history[-1]["content"])
         if lore:
             late += ["## Background that may be relevant", lore]
         parts += self._arcs_block(cid)
@@ -2157,10 +2157,12 @@ class TickEngine:
                             "writing to each other." if chat else " They are not with you yet.")]
         return []
 
-    def _background(self, char: dict, text: str) -> str:
-        """Card lore and her own lasting memories whose words come up in `text`."""
+    def _background(self, char: dict, text: str, asked: str = "") -> str:
+        """Card lore and her own lasting memories whose words come up in `text`, and lore that `asked`,
+        the message she is answering, is about in other words."""
         skip = memory.names(char["name"], char["config"].user_name)
-        lines = [cards.match_lore(char["seed_card"], text)]
+        near = everyday.near(char["seed_card"], asked, f"{char['name']} {char['config'].user_name}")
+        lines = [cards.match_lore(char["seed_card"], text, near=near, most=everyday.MOST)]
         # What she saved herself carries its day, so "has finished" reads as then and not as now.
         # What the user pinned is how things are, whenever it was said.
         lines += [f"- {m['text']}" if m["pinned"] else f"- ({self._stamp(char, m['created_at'], '%d %b')}) {m['text']}"

@@ -72,6 +72,10 @@ what each character's card, lorebook, memories and storylines say, and lists the
 have no card. **Start their card** puts what is known of one into the card writer, for you to change and
 save. What a character told you in chat, or remembers, is shown to you but not copied into the new card.
 
+A character is shown a lorebook entry when one of its trigger words is said, and also when your message
+is plainly about it in other words: "siblings" finds an entry about a brother. You need not think of every
+word yourself. This works in English.
+
 Teo and Nkechi's cards are in the `cards` folder. Card files of your own that you copy into it are listed
 on the **Add a character** page too.
 
