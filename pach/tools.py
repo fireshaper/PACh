@@ -382,6 +382,38 @@ def _said_between(text: str, thread: list[dict]) -> bool:
                for e in thread)
 
 
+# Words that can come or go without a sentence saying anything else, and words that change what it says.
+_FILLER = frozenset("hey hi hello so then just well and ok okay oh".split())
+_TELLING = frozenset("i you he she we they me my your his her our their not no never".split())
+
+
+def _sentence(text: str, names: tuple[str, ...]) -> tuple[list[str], set[str]]:
+    """A sentence as its plain words, and those of them (with any figures) that must agree for two to be the same."""
+    text = re.sub(r"n't\b", " not", text.lower().replace("\u2019", "'").replace("can't", "can not").replace("won't", "will not"))
+    for short, full in (("'ll", " will"), ("'m", " am"), ("'re", " are"), ("'ve", " have")):
+        text = text.replace(short, full)
+    called = {w for n in names for w in n.lower().split()}
+    words = [w for w in re.findall(r"[^\W_]+", text) if w not in _FILLER and w not in called]
+    return words, {w for w in words if w in _TELLING or any(c.isdigit() for c in w)} | ({"?"} if "?" in text else set())
+
+
+def _own_part(text: str, thread: list[dict], names: tuple[str, ...]) -> str:
+    """What is left of a message once the sentences already said between the two of them are taken out.
+    A small model answers "I'll see you there at 11!" in its own words and then says that back as well.
+    A few words, such as "Take care", are anybody's to say again."""
+    split = lambda t: re.split(r"(?<=[.!?])\s+", t.strip())
+    said = [_sentence(s, names) for e in thread for s in split(e["text"].partition(": ")[2])]
+
+    def lifted(sentence: str) -> bool:
+        words, telling = _sentence(sentence, names)
+        return len(words) >= 4 and any(
+            telling == t and difflib.SequenceMatcher(None, words, w, autojunk=False).ratio() >= 0.85 for w, t in said)
+
+    kept = [s for s in split(text) if not lifted(s)]
+    # "Hey Noah!" alone is not a message.
+    return " ".join(kept) if any(_sentence(s, names)[0] for s in kept) else ""
+
+
 def message_character(ctx: ToolContext, args: dict) -> str:
     """Say something to another character in the same world. Every limit on it is here, in code: it is
     two models talking to each other, and nothing else would stop them."""
@@ -406,7 +438,8 @@ def message_character(ctx: ToolContext, args: dict) -> str:
     thread = ctx.store.between(ctx.character_id, other, 8)
     if thread and thread[-1]["provenance"] == "self" and ctx.clock.now() - parse(thread[-1]["ts"]) < PEER_WAIT:
         raise ToolError(f"you have said your piece to {name} and they have not answered yet. Wait for them")
-    if _said_between(text, thread):
+    text = "" if _said_between(text, thread) else _own_part(text, thread, (ctx.name, name))
+    if not text:
         raise ToolError(f"that has already been said between you and {name}; nothing sent. Say something new, or sleep")
     kind = {"reply": True} if reply else {}
     ctx.store.add_event(ctx.character_id, "peer", f"To {name}: {text}", ctx.tick_id, importance=0.5,
@@ -454,8 +487,9 @@ def meet_character(ctx: ToolContext, args: dict) -> str:
     text = " ".join(re.split(r"(?<=[.!?])\s+", str(args.get("text", "")).strip())[:3])[:500]
     if had:      # they asked: this is yes
         # Their own asking handed back is not an answer; the yes still goes, in plain words.
-        fresh = len(text) >= 2 and not _said_between(text, ctx.store.between(ctx.character_id, other, 8))
-        said = text if fresh else f"Yes. I will see you at {had['place']}."
+        before = ctx.store.between(ctx.character_id, other, 8)
+        fresh = "" if len(text) < 2 or _said_between(text, before) else _own_part(text, before, (ctx.name, name))
+        said = fresh or f"Yes. I will see you at {had['place']}."
         meta = {"reply": True, "meeting": had["id"]}
         ctx.store.add_event(ctx.character_id, "peer", f"To {name}: {said}", ctx.tick_id, importance=0.5,
                             meta={"with": other, **meta})
@@ -474,7 +508,8 @@ def meet_character(ctx: ToolContext, args: dict) -> str:
     thread = ctx.store.between(ctx.character_id, other, 8)
     if thread and thread[-1]["provenance"] == "self" and now - parse(thread[-1]["ts"]) < PEER_WAIT:
         raise ToolError(f"you have said your piece to {name} and they have not answered yet. Wait for them")
-    if _said_between(text, thread):
+    text = "" if _said_between(text, thread) else _own_part(text, thread, (ctx.name, name))
+    if not text:
         raise ToolError(f"that has already been said between you and {name}; nothing sent. Ask in new words, or sleep")
     mid = ctx.store.add_meeting(ctx.character_id, other, place)
     ctx.store.add_event(ctx.character_id, "peer", f"To {name}: {text}", ctx.tick_id, importance=0.5,

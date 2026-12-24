@@ -13,6 +13,7 @@ from pach.cards import load_card
 from pach.clock import iso, parse
 from pach.serve import import_cards, make_server
 from pach.store import CharacterConfig
+from pach.tools import _own_part
 from tests.test_engine import Base, act
 
 WREN = Path(__file__).parent / "samples" / "wren.json"
@@ -238,6 +239,24 @@ class SameWorldTests(Base):
         calls = len(self.model.calls)
         self.assertEqual(self.engine.tick(self.bo, "peer", {"from": self.ada}).outcome, "idle")
         self.assertEqual(len(self.model.calls), calls)
+
+    def test_an_answer_does_not_hand_back_a_sentence_of_what_it_answers(self):
+        self.say(self.ada, "Bo", "Hey Bo, I'm headed to the library now. I'll see you there at 11am!")
+        # Nothing of his own in it: he is told, and can write it again.
+        told = self.say(self.bo, "Ada", "Hey Ada! I will see you there at 11am.", "peer", {"from": self.ada})
+        self.assertIn("already been said", told)
+        self.say(self.bo, "Ada", "I'm all set for our study session at the library. I\u2019ll see you there at 11am!",
+                 "peer", {"from": self.ada})
+        self.assertEqual(self.between(self.ada, self.bo)[1:], ["Bo: I'm all set for our study session at the library."])
+
+    def test_only_what_says_the_same_is_taken_out(self):
+        thread = [{"text": "Bo: I can take the early shift. I'll see you there at 11am! Take care."}]
+        left = lambda text: _own_part(text, thread, ("Ada", "Bo"))
+        for own in ("I'll see you there at 10am!", "I can't take the early shift.", "You can take the early shift.",
+                    "Can I take the early shift?", "Take care.", "Yes, 11am suits me."):
+            self.assertEqual(left(own), own)
+        self.assertEqual(left("Good. So I can take the early shift, Bo."), "Good.")
+        self.assertEqual(left("Hey Bo! I'll see you there at 11am."), "")
 
     def test_there_is_a_limit_a_day_and_nothing_is_said_twice(self):
         self.engine.peer_cap = 1
