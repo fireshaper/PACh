@@ -11,6 +11,7 @@ from pathlib import Path
 from pach import __version__
 from pach.cards import load_card
 from pach.clock import iso, parse
+from pach.models import ModelReply
 from pach.serve import import_cards, make_server
 from pach.store import CharacterConfig
 from pach.tools import _own_part
@@ -501,8 +502,8 @@ class SameWorldTests(Base):
         self.assertEqual([n["name"] for n in self.store.neighbours(self.ada)], ["Eve"])
 
 
-class WorldPageTests(Base):
-    """What the user writes down about a world, and which of its people are told what."""
+class InAWorld:
+    """Three characters in one world, one in none, and a server to ask."""
 
     def setUp(self):
         super().setUp()
@@ -535,6 +536,10 @@ class WorldPageTests(Base):
 
     def lives(self, cid):
         return self.store.get_character(cid)["seed_card"]["world"]
+
+
+class WorldPageTests(InAWorld, Base):
+    """What the user writes down about a world, and which of its people are told what."""
 
     def test_a_world_named_on_cards_is_there_to_be_written_about(self):
         _, seen = self.ask("/api/worlds")
@@ -623,6 +628,257 @@ class WorldPageTests(Base):
         for cid in (self.bo, self.cy, more[0], more[1]):
             self.store.add_event(self.ada, "peer", "To them: Hello.", meta={"with": cid})
         self.assertEqual(near(), ["Fay", "Di", "Cy", "Gus"])
+
+
+class CastTests(InAWorld, Base):
+    """People with no card, people proposed by the model, and cards written for them."""
+
+    ODRAN = {"id": "f1", "name": "Odran Pike", "about": "Sells rope and talks too much."}
+    TIE = {"b": "f1", "text": "Odran owes Ada forty pounds."}
+
+    def setUp(self):
+        super().setUp()
+        self.server.shutdown()
+        self.server.server_close()
+        self.uploads = self.root / "live-cards"
+        self.server = make_server(self.store, self.engine, port=0, uploads=self.uploads, user_name="Rory")
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def folk(self, **more):
+        return self.save(**{"folk": [self.ODRAN], "ties": [{"a": self.ada, **self.TIE}], **more})
+
+    def one(self):
+        return self.ask("/api/worlds")[1]["worlds"][0]
+
+    def finished(self):
+        for _ in range(200):
+            work = self.ask("/api/worlds")[1]["work"]
+            if not work["busy"]:
+                return work
+            time.sleep(0.02)
+        self.fail("the work never ended")
+
+    def suggest(self, people, ties=(), **body):
+        self.script(json.dumps({"people": people}), purpose="cast")
+        self.script(json.dumps({"ties": list(ties)}), purpose="ties")
+        self.assertEqual(self.ask("/api/worlds/cast", {"key": "the arlow coast", "count": 4, "wish": "A publican.", **body})[0], 200)
+        return self.finished()
+
+    def write(self, *ids):
+        return self.ask("/api/worlds/cards", {"key": "the arlow coast", "ids": list(ids)})
+
+    def parts(self):
+        self.script("Odran Pike is 44 and sells rope.", "Loud.", "Odran sold Rory a boat.", "Rory! Come in.",
+                    "<START>\nRory: Morning.\nOdran Pike: Is it?", purpose="card")
+
+    def test_somebody_with_no_card_is_known_of_but_cannot_be_reached(self):
+        self.folk()
+        told = self.engine._perceive(self.store.get_character(self.ada), "timer", {})
+        self.assertIn("Others who live there: Odran Pike.", told)
+        self.assertIn("You and Odran Pike: Odran owes Ada forty pounds.", told)
+        self.assertNotIn("forty pounds", self.engine._perceive(self.store.get_character(self.cy), "timer", {}))
+        self.assertIn("talks too much", self.engine._background(self.store.get_character(self.cy), "have you seen odran today?"))
+        self.assertNotIn("Odran Pike", [n["name"] for n in self.store.neighbours(self.ada)])
+
+    def test_people_are_proposed_and_nobody_hears_of_them_until_they_are_accepted(self):
+        self.save()
+        self.suggest([{"name": "Maud Finch", "age": 61, "who": "Runs the Gull. Is selling up."},
+                      {"name": "Tim Finch", "age": 9, "who": "Maud's grandson."}, {"name": "Rory", "age": 30, "who": "A lodger."},
+                      {"name": "Ada Brown", "age": 30, "who": "Another Ada."}, {"name": "Lew Dunn", "who": "No age."},
+                      {"name": "Joss Reed", "age": "35", "who": "New in town, 35, mends engines."}],
+                     [{"a": "Maud Finch", "b": "Ada", "text": "Maud taught Ada to swim."}, {"a": "Joss Reed", "b": "Maud Finch", "text": "They do not speak."},
+                      {"a": "Ada", "b": "Bo", "text": "Ada and Bo are married."}, {"a": "Maud Finch", "b": "Nobody", "text": "Who?"}])
+        ideas = self.one()["ideas"]
+        self.assertEqual([(p["name"], p["about"]) for p in ideas["people"]],
+                         [("Maud Finch", "Runs the Gull. Is selling up. Aged 61."), ("Joss Reed", "New in town, 35, mends engines.")])
+        self.assertEqual([t["text"] for t in ideas["ties"]],            # nothing new between those who were there before
+                         ["Maud taught Ada to swim.", "Joss Reed and Maud Finch: They do not speak."])
+        asked = next(c for c in self.model.calls if c[0] == "cast")
+        for there in ("A cold coast. Rory rents", "- Ada: Ada keeps the light.", "A publican.", "The Gull (A pub with a bad stove.)"):
+            self.assertIn(there, asked[2])
+        self.assertNotIn("Maud", self.engine._perceive(self.store.get_character(self.ada), "timer", {}))
+        self.save()                                                      # saving something else does not lose them
+        self.assertIn("ideas", self.one())
+        self.folk(settled=True)
+        self.assertNotIn("ideas", self.one())
+
+    def test_proposals_can_be_thrown_away_and_an_empty_answer_is_said(self):
+        self.assertEqual(self.suggest([{"name": "Maud Finch", "age": 61, "who": "Runs the Gull."}])["failed"], None)
+        self.assertEqual(self.one()["ideas"]["people"][0]["name"], "Maud Finch")       # a world with nothing written of it yet
+        self.assertNotIn("ideas", self.ask("/api/worlds/forget-ideas", {"key": "the arlow coast"})[1]["worlds"][0])
+        self.assertIn("anybody new", self.suggest([])["failed"])
+        for bad in ({"count": 0}, {"count": 9}, {"count": True}):
+            self.assertEqual(self.ask("/api/worlds/cast", {"key": "the arlow coast", **bad})[0], 400)
+        self.assertEqual(self.ask("/api/worlds/cast", {"key": "nowhere", "count": 2})[0], 404)
+
+    def test_a_card_is_written_and_they_become_a_character_with_their_ties(self):
+        self.folk()
+        self.parts()
+        self.assertEqual(self.write("f1")[0], 200)
+        work = self.finished()
+        self.assertEqual((work["failed"], [m["name"] for m in work["made"]]), (None, ["Odran Pike"]))
+        cid = work["made"][0]["id"]
+        w = self.one()
+        self.assertEqual((w["folk"], w["ties"]), ([], [{"a": self.ada, "b": cid, "text": "Odran owes Ada forty pounds."}]))
+        card = self.store.get_character(cid)["seed_card"]
+        self.assertEqual((card["world"], card["scenario"]), ("The Arlow coast", "Odran sold Rory a boat."))
+        self.assertIn("{{user}}", (self.uploads / "odran-pike.json").read_text("utf-8"))
+        self.assertIn("Odran Pike", [n["name"] for n in self.store.neighbours(self.ada)])
+        asked = next(c for c in self.model.calls if c[0] == "card")[2]
+        for known in ("Sells rope and talks too much.", "- with Ada: Odran owes Ada forty pounds.", "A cold coast."):
+            self.assertIn(known, asked)
+        # The page was open all the while, and still has him on its list: he is not there twice.
+        self.assertEqual(self.folk()[0], 200)
+        self.assertEqual((self.one()["folk"], self.one()["ties"][0]["b"]), ([], cid))
+
+    MINI = "Looks: Forty, red beard.\nManner: Loud and kind.\nTalks: In sales patter.\nSays: \"Rope?\" \"Always rope.\""
+
+    def seat(self, *members, mini=None):
+        """Odran with a mini card, and a group he is in. Returns the group's number."""
+        self.folk(folk=[{**self.ODRAN, "mini": mini or self.MINI}])
+        status, view = self.ask("/api/groups", {"members": [*members, "f1"], "place": "the Gull"})
+        self.assertEqual(status, 200, view)
+        return view["id"]
+
+    def said(self, gid, text=None, speak=None):
+        path, body = (f"/api/groups/{gid}/speak", {"character": speak}) if speak else (f"/api/groups/{gid}", {"text": text})
+        status, view = self.ask(path, body)
+        self.assertEqual(status, 200, view)
+        for _ in range(200):
+            view = self.ask(f"/api/groups/{gid}")[1]
+            if not view["writing"]:
+                return view
+            time.sleep(0.02)
+
+    def test_a_mini_card_is_written_in_one_go_and_opens_group_chats_to_them(self):
+        self.folk()
+        worlds = lambda: self.ask("/api/state")[1]["worlds"][0]["members"]
+        self.assertNotIn("Odran Pike", [m["name"] for m in worlds()])
+        self.assertEqual(self.ask("/api/groups", {"members": [self.ada, "f1"]})[0], 400)          # nothing to speak from yet
+        self.script("Here it is:\n\n**Looks:** Forty.\n**Manner:** Loud.", purpose="mini")
+        self.assertEqual(self.ask("/api/worlds/cards", {"key": "the arlow coast", "ids": ["f1"], "mini": True})[0], 200)
+        self.assertIsNone(self.finished()["failed"])
+        self.assertEqual(self.one()["folk"][0]["mini"], "Looks: Forty.\nManner: Loud.")
+        self.assertIsNone(self.store.find_character("Odran Pike"))                                 # not a character for that
+        self.assertIn({"id": "f1", "name": "Odran Pike", "mini": True}, worlds())
+        self.folk()                       # the page was opened before it was written, and does not send it
+        self.assertEqual(self.one()["folk"][0]["mini"], "Looks: Forty.\nManner: Loud.")
+        self.folk(folk=[{**self.ODRAN, "mini": ""}])
+        self.assertNotIn("mini", self.one()["folk"][0])
+
+    def test_somebody_with_a_mini_card_speaks_in_a_group(self):
+        gid = self.seat(self.ada)
+        self.script("Rope, Rory? I have miles of it.", purpose="chat")
+        view = self.said(gid, "Evening, Odran.")
+        self.assertEqual([(l["name"], l["speaker"], l["text"]) for l in view["lines"] if l["who"] == "self"],
+                         [("Odran Pike", "f1", "Rope, Rory? I have miles of it.")])
+        system = next(c for c in reversed(self.model.calls) if c[0] == "chat")[1]
+        for told in ("You are Odran Pike.", "Loud and kind.", "Sells rope and talks too much.", "A cold coast. Rory rents", "A pub with a bad stove.",
+                     "You and Ada: Odran owes Ada forty pounds.", "Ada keeps the light."):
+            self.assertIn(told, system)
+        self.assertNotIn("Others who live there: Odran", system)
+        self.script("You still owe me forty pounds.", purpose="chat")
+        self.said(gid, speak=self.ada)
+        system = next(c for c in reversed(self.model.calls) if c[0] == "chat")[1]
+        self.assertIn("## What you know of Odran Pike\nSells rope", system)
+        self.assertNotIn("Loud and kind.", system)                      # how he is, she finds out by talking to him
+        self.engine._group_note(self.ada)
+        self.assertEqual([w["character_id"] for w in self.store.due_wakeups(self.clock.now() + timedelta(hours=1)) if w["trigger"] == "group_note"], [self.ada])
+
+    def test_you_can_be_alone_with_one_of_them_but_not_with_a_character(self):
+        gid = self.seat()
+        self.script("Just us, then.", purpose="chat")
+        self.assertEqual(self.said(gid, "Quiet tonight.")["lines"][-1]["text"], "Just us, then.")
+        self.assertIn("You are in a conversation with Rory at the Gull.", next(c for c in reversed(self.model.calls) if c[0] == "chat")[1])
+        for bad in ([self.ada], ["f9"], ["f1", self.eve], [{"id": 1}]):
+            self.assertEqual(self.ask("/api/groups", {"members": bad})[0], 400, bad)
+
+    def test_made_a_full_character_they_keep_their_seat_and_remember_it(self):
+        gid = self.seat(self.ada)
+        self.script("I was born on Skerry, you know.", purpose="chat")
+        self.said(gid, "Evening, Odran.")
+        self.parts()
+        self.write("f1")
+        cid = self.finished()["made"][0]["id"]
+        asked = next(c for c in self.model.calls if c[0] == "card")[2]
+        self.assertIn("Loud and kind.", asked)
+        self.assertIn("- I was born on Skerry, you know.", asked)
+        view = self.ask(f"/api/groups/{gid}")[1]
+        self.assertEqual([m["id"] for m in view["members"]], [self.ada, cid])
+        self.assertEqual(view["lines"][-1]["speaker"], cid)
+        self.clock.advance(timedelta(minutes=20))
+        self.script("I told Rory at the Gull that I was born on Skerry.", purpose="groupnote")
+        self.engine._group_note(cid)
+        self.assertIn("I told Rory at the Gull that I was born on Skerry.", [e["text"] for e in self.store.events_of_types(cid, ("life",), 5)])
+
+    def test_a_card_added_by_hand_takes_their_seat_as_well(self):
+        from pach import world
+        gid = self.seat(self.ada)
+        cid = self.store.create_character("Odran Pike", {"name": "Odran Pike", "world": "The Arlow coast"})
+        world.settle(self.store)
+        self.assertEqual(self.store.group(gid)["members"], [self.ada, cid])
+        self.assertEqual(self.store.setting("worlds")["the arlow coast"]["folk"], [])
+
+    def test_taken_off_the_list_they_leave_their_groups(self):
+        both, alone = self.seat(self.ada, self.bo), self.ask("/api/groups", {"members": ["f1"]})[1]["id"]
+        self.save(folk=[], ties=[])
+        self.assertEqual(self.store.group(both)["members"], [self.ada, self.bo])
+        self.assertIsNone(self.store.group(alone))
+
+    def test_no_two_worlds_number_somebody_the_same(self):
+        self.folk()
+        self.assertEqual(self.ask("/api/worlds/save", {"name": "The Belt", "folk": [self.ODRAN]})[0], 400)
+        self.assertEqual(self.ask("/api/worlds/save", {"name": "The Belt", "folk": [{**self.ODRAN, "id": "f2"}]})[0], 200)
+        self.assertEqual(self.folk(folk=[{**self.ODRAN, "mini": "x" * 1201}])[0], 400)
+
+    def test_a_heading_is_not_part_of_the_card(self):
+        from pach.writer import tidy
+        self.assertEqual(tidy("# Situation\nRory rents a room.", "scenario", "Odran", "Rory"), "Rory rents a room.")
+        self.assertEqual(tidy("Situation: Rory rents a room.", "scenario", "Odran", "Rory"), "Rory rents a room.")
+
+    def test_a_card_added_by_hand_takes_over_from_the_line_about_them(self):
+        self.folk()
+        cid = self.store.create_character("Odran Pike", {"name": "Odran Pike", "world": "The Arlow coast"})
+        self.assertEqual((self.one()["folk"], self.one()["ties"][0]["b"]), ([], cid))
+        told = self.engine._perceive(self.store.get_character(self.ada), "timer", {})
+        self.assertNotIn("Others who live there", told)
+        self.assertIn("You and Odran Pike: Odran owes Ada", told)
+
+    def test_a_card_that_fails_leaves_them_as_they_were(self):
+        self.folk()
+        self.script("Odran Pike is 44.", "", purpose="card")
+        self.write("f1")
+        self.assertIn("wrote nothing", self.finished()["failed"])
+        self.assertEqual([f["name"] for f in self.one()["folk"]], ["Odran Pike"])
+        self.assertIsNone(self.store.find_character("Odran Pike"))
+        self.assertEqual(self.write("f9")[0], 400)
+        self.assertEqual(self.write()[0], 400)
+        self.store.create_character("Odran Pike", {"name": "Odran Pike", "world": "The Belt"})
+        self.assertIn("already a character called", self.write("f1")[1]["error"]["message"])
+
+    def test_one_job_at_a_time_and_it_can_be_stopped(self):
+        self.folk()
+        asked, go = threading.Event(), threading.Event()
+        def slow(purpose, system, user):
+            asked.set()
+            go.wait(10)
+            return ModelReply("Odran Pike is 44.", 5)
+        self.model.complete = slow
+        self.write("f1")
+        self.assertTrue(asked.wait(10))
+        self.assertEqual(self.write("f1")[0], 409)
+        self.assertTrue(self.ask("/api/worlds/stop", {})[1]["work"]["stopping"])
+        go.set()
+        work = self.finished()
+        self.assertEqual((work["stopped"], work["made"]), (True, []))
+        self.assertIsNone(self.store.find_character("Odran Pike"))
+
+    def test_a_list_of_people_that_will_not_do(self):
+        for bad in ([{"id": "f1", "name": "", "about": "Who?"}], [self.ODRAN, self.ODRAN], [{**self.ODRAN, "id": 1}],
+                    [self.ODRAN, {**self.ODRAN, "id": "f2"}], "Odran"):
+            self.assertEqual(self.folk(folk=bad)[0], 400, bad)
+        self.assertEqual(self.folk(folk=[])[0], 400)                    # a tie with somebody no longer on it
 
 
 class RemoveTests(Base):

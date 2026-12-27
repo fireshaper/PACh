@@ -3,7 +3,8 @@
 Each character answers from their own card and memory (the engine writes the line); this module
 keeps the transcript and decides who speaks. After the user says something, whoever they named
 answers; if they named nobody, one character does, the one who has been quiet longest. Any of them
-can be asked to speak next. When the conversation has gone quiet, each keeps their own note of it.
+can be asked to speak next. Somebody of that world who has only a mini card (world.py) can be in it as
+well: they speak from that, and from what has been said here. When the conversation has gone quiet, each keeps their own note of it.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ class Groups:
         # asking. A request that waited for all of them would lose every speaker after the first
         # whenever the browser let go of it: a phone switching apps, a proxy's timeout.
         self.background = background
+        self.user = lambda: "the user"         # what somebody with a mini card calls them; the server says
         self._failed: dict[int, str] = {}      # group -> why the last line asked for never came
         self.log = log or (lambda line: None)
         self._lock = threading.Lock()
@@ -37,19 +39,23 @@ class Groups:
     # -- reading ---------------------------------------------------------
     def _people(self, group: dict) -> list[dict]:
         known = {c["id"]: c for c in self.store.list_characters()}
+        for m in group["members"]:
+            if isinstance(m, str) and (who := written.guest(self.store, m, "")):      # somebody with a mini card
+                known[m] = who
         return [{"id": m, "name": known[m]["name"], "status": known[m]["status"]} for m in group["members"] if m in known]
 
     def worlds(self) -> list[dict]:
-        """The worlds two or more characters share: where a group can be made."""
-        seen: dict[str, dict] = {}
-        for c in self.store.list_characters():
-            world = str(self.store.get_character(c["id"])["seed_card"].get("world") or "").strip()
-            key = " ".join(world.lower().split())
-            if key:
-                seen.setdefault(key, {"world": world, "members": []})["members"].append({"id": c["id"], "name": c["name"]})
-        kept = self.store.setting(written.SETTING) or {}
-        return [{**w, "places": [p["name"] for p in kept.get(key, {}).get("places", [])]}
-                for key, w in seen.items() if len(w["members"]) >= 2]
+        """The worlds where a group can be made: those two or more characters share, and those with
+        somebody who has a mini card."""
+        seen = written.view(self.store)
+        names = {p["id"]: p["name"] for p in seen["people"]}
+        out = []
+        for w in seen["worlds"]:
+            mini = [{"id": f["id"], "name": f["name"], "mini": True} for f in w["folk"] if f.get("mini")]
+            if len(w["people"]) >= 2 or mini:
+                out.append({"world": w["name"], "members": [{"id": c, "name": names[c]} for c in w["people"]] + mini,
+                            "places": [p["name"] for p in w["places"]]})
+        return out
 
     def listing(self) -> list[dict]:
         out = []
@@ -89,15 +95,23 @@ class Groups:
     # -- making and removing ---------------------------------------------
     def create(self, members: list[int], name: str = "", place: str = "") -> dict:
         members = list(dict.fromkeys(members))
-        if not 2 <= len(members) <= MOST:
+        if len(members) == 1 and isinstance(members[0], int):
+            raise ValueError("a character on their own has a Chat tab; a group is for two or more, or for somebody with a mini card")
+        if not 1 <= len(members) <= MOST:
             raise ValueError(f"a group has two to {MOST} characters")
-        known = {c["id"]: c["name"] for c in self.store.list_characters()}
+        seen = written.view(self.store)
+        homes = {p["id"]: written.key(p["world"]) for p in seen["people"]}
+        known = {p["id"]: p["name"] for p in seen["people"]}
+        for w in seen["worlds"]:
+            for f in w["folk"]:
+                if f.get("mini"):
+                    homes[f["id"]], known[f["id"]] = w["key"], f["name"]
         if any(m not in known for m in members):
             raise ValueError("no such character")
-        same = {n["id"] for n in self.store.neighbours(members[0])}
-        if any(m not in same for m in members[1:]):
+        if any(homes[m] != homes[members[0]] or not homes[m] for m in members):
             raise ValueError("they are not all in the same world: a group is for characters whose cards name the same world")
-        name = " ".join(name.split())[:80] or " and ".join([", ".join(known[m] for m in members[:-1]), known[members[-1]]])
+        name = " ".join(name.split())[:80] or " and ".join(
+            n for n in (", ".join(known[m] for m in members[:-1]), known[members[-1]]) if n)
         gid = self.store.add_group(name, members, " ".join(place.split())[:120])
         self._touch()
         return self.view(gid)
@@ -168,12 +182,14 @@ class Groups:
     def _speak(self, gid: int, speakers: list[int], replace: dict | None) -> None:
         failed = None
         try:
-            names = {c["id"]: c["name"] for c in self.store.list_characters()}
+            names = {p["id"]: p["name"] for p in self._people(self._need(gid))}
             for cid in speakers:
                 with self._lock:
                     self._writing[gid] = cid
                     self._changes += 1
-                result = self.engine.group_say(cid, gid, skip=replace["id"] if replace else None)
+                skip = replace["id"] if replace else None
+                result = (self.engine.guest_say(cid, gid, self.user(), skip) if isinstance(cid, str)
+                          else self.engine.group_say(cid, gid, skip=skip))
                 name = names[cid]
                 if result.outcome == "out_of_budget":
                     self.store.add_group_line(gid, "note", f"{name} has used today's chat budget and will be back "

@@ -240,7 +240,7 @@ CREATE TABLE IF NOT EXISTS group_lines (
     id INTEGER PRIMARY KEY,
     group_id INTEGER NOT NULL,
     who TEXT NOT NULL,                  -- user | self (one of the characters) | note (a notice from PACh)
-    speaker_id INTEGER,                 -- the character, when it is one of theirs
+    speaker_id INTEGER,                 -- the character, when it is one of theirs; "f1" for somebody with a mini card
     name TEXT NOT NULL DEFAULT '',      -- their name as it was, so the line reads the same once they are gone
     text TEXT NOT NULL,
     ts TEXT NOT NULL
@@ -491,6 +491,43 @@ class RecordStore:
                            meta={"before": {k: before[k] for k in changed if k != "lore"}})
         return changed
 
+    def _leave_groups(self, who) -> None:
+        """They leave every group conversation they were in; one left with a single character is over."""
+        for row in self._db.execute("SELECT id, members FROM group_chats").fetchall():
+            members = json.loads(row["members"])
+            if who in members:
+                left = [m for m in members if m != who]
+                if len(left) < 2 and not any(isinstance(m, str) for m in left):
+                    self._db.execute("DELETE FROM group_lines WHERE group_id=?", (row["id"],))
+                    self._db.execute("DELETE FROM group_chats WHERE id=?", (row["id"],))
+                else:
+                    self._db.execute("UPDATE group_chats SET members=? WHERE id=?", (json.dumps(left), row["id"]))
+
+    def leave_groups(self, who) -> None:
+        with self._lock:
+            self._leave_groups(who)
+            self._db.commit()
+
+    def take_seat(self, fid: str, cid: int) -> bool:
+        """Somebody known only by a mini card (see world.py) is a character now: what they said in group
+        conversations is the character's, and so is their place there. Whether they were in any."""
+        found = False
+        with self._lock:
+            for row in self._db.execute("SELECT id, members FROM group_chats").fetchall():
+                members = json.loads(row["members"])
+                if fid in members:
+                    found = True
+                    members = list(dict.fromkeys(cid if m == fid else m for m in members))
+                    self._db.execute("UPDATE group_chats SET members=? WHERE id=?", (json.dumps(members), row["id"]))
+            self._db.execute("UPDATE group_lines SET speaker_id=? WHERE speaker_id=?", (cid, fid))
+            self._db.commit()
+        return found
+
+    def said_in_groups(self, who, limit: int = 10) -> list[str]:
+        """The latest things somebody said in group conversations, oldest first."""
+        return [r["text"] for r in self._all("SELECT text FROM group_lines WHERE who='self' AND speaker_id=? ORDER BY id DESC LIMIT ?",
+                                             (who, limit))][::-1]
+
     def delete_character(self, cid: int) -> None:
         """Take a character off the record for good: every row that is theirs, in every table, and what
         other characters hold of their exchanges with them. All of it or none of it."""
@@ -502,16 +539,7 @@ class RecordStore:
                         self._db.execute(f"DELETE FROM {table} WHERE character_id=?", (cid,))
                 # A later character can be given the same number; they must not inherit these.
                 self._db.execute("DELETE FROM meetings WHERE other_id=?", (cid,))
-                # They leave every group conversation they were in; one left with a single character is over.
-                for row in self._db.execute("SELECT id, members FROM group_chats").fetchall():
-                    members = json.loads(row["members"])
-                    if cid in members:
-                        left = [m for m in members if m != cid]
-                        if len(left) < 2:
-                            self._db.execute("DELETE FROM group_lines WHERE group_id=?", (row["id"],))
-                            self._db.execute("DELETE FROM group_chats WHERE id=?", (row["id"],))
-                        else:
-                            self._db.execute("UPDATE group_chats SET members=? WHERE id=?", (json.dumps(left), row["id"]))
+                self._leave_groups(cid)
                 for row in self._db.execute("SELECT id, meta FROM events WHERE type='peer'").fetchall():
                     if (json.loads(row["meta"]) if row["meta"] else {}).get("with") == cid:
                         self._db.execute("DELETE FROM events WHERE id=?", (row["id"],))

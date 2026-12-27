@@ -90,9 +90,28 @@ Characters who live in the same world can write to each other, meet, and share a
 
 - **What it is**: a short description that everyone who lives there knows.
 - **People**: tick who lives there. A character lives in one world at a time.
+- **People without a card**: everyone there knows of them, but they have no days of their own and cannot be
+  written to. They are how a world gets full without wearing out the model server.
 - **Places**: a name, and a line on what everyone knows of it.
 - **Who they are to each other**: siblings, rivals, who owes whom. Both of the two know it, and nobody
   else is told, so it is not the place for something one is hiding from the other.
+
+**Suggest people** has the model propose up to eight people who fit the world, and how they are tied to each
+other and to those already there. Change or drop any of them, and add the rest to the list. Nobody in the
+world hears of them before that.
+
+Tick **Choose** beside those who should be more than a name. There are two sizes of card, both written by the
+model from what the page says of them:
+
+- **Mini card**: a few lines on how they look, are and talk, written in one request. They can join a group
+  chat, or be the only one in it. They speak from the mini card and from what is said there, and have no days,
+  no memory and no messages of their own.
+- **Full character**: a whole card, and a life like anybody else's. It is five or six requests, so allow
+  several minutes for each; you can leave the page meanwhile. Somebody with a mini card can be made a full
+  character at any time: the new card is built on the mini one, and they keep their ties, their place in
+  group chats, and a memory of what was said there.
+
+Read a new card through on the character's Card tab. Four to eight full characters is a good start for one world.
 
 Changing a world's name here changes it on every card. The description is sent to the model with every
 request, so a short paragraph works better than a page.

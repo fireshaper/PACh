@@ -27,13 +27,13 @@ import tempfile
 
 from . import __version__, backup, calendar
 from .avatars import Avatars
-from .cards import fill_macros, load_card
+from .cards import fill_macros, load_card, normalize
 from .clock import SystemClock
 from .engine import TickEngine, _local
 from .models import (DemoModel, ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, is_quiet, notify_from_start, publish
-from . import habits, holidays, people as mentioned, push, things, world as written, writer
+from . import cast as casting, habits, holidays, people as mentioned, push, things, world as written, writer
 from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
@@ -464,6 +464,26 @@ def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
     return store.change_card(cid, fields, f"read again from {Path(path).name}")
 
 
+def _holds_another(path: Path, name: str) -> bool:
+    """Whether this file is somebody else's card: two names can come out as one file name."""
+    try:
+        return path.is_file() and load_card(path)["name"].lower() != name.lower()
+    except Exception:       # broken, so nobody's: it can be written over
+        return False
+
+
+def card_place(folder: Path, name: str, ext: str) -> Path:
+    """Where a character's card file is kept among those sent from the browser. The file's name is made
+    from theirs. One file per character: whatever is there of theirs already is cleared away."""
+    stem = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "card"
+    if any(_holds_another(folder / (stem + kind), name) for kind in CARD_KINDS):
+        stem += "-" + hashlib.sha1(name.lower().encode()).hexdigest()[:8]
+    target = folder / (stem + ext)
+    for other in CARD_KINDS:
+        target.with_suffix(other).unlink(missing_ok=True)
+    return target
+
+
 CARD_KINDS = {".json": "application/json", ".png": "image/png"}
 _read_cards: dict = {}      # (path, changed, size) -> what the file turned out to hold
 
@@ -546,6 +566,28 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
     if engine and behaviour_started is None:
         behaviour_started = behaviour_of(engine, user_name)
     calls_you = lambda: behaviour_settings(store, behaviour_started)[0]["user_name"] if behaviour_started else user_name
+    if groups:
+        groups.user = calls_you
+
+    def add_written(name: str, card: dict) -> int:
+        """Make a character of a card written for the World page. The card is kept as a file as well, like
+        one sent from the browser, so that it can be read again."""
+        if store.find_character(name) is not None:
+            raise ValueError(f"there is already a character called {name}")
+        loaded = normalize(card, calls_you())
+        path = None
+        if uploads:
+            Path(uploads).mkdir(parents=True, exist_ok=True)
+            path = card_place(Path(uploads), name, ".json")
+            path.write_text(json.dumps(card, ensure_ascii=False, indent=2) + "\n", "utf-8")
+        cid = store.create_character(loaded["name"], loaded, CharacterConfig(user_name=calls_you()))
+        if path:
+            card_files[cid] = str(path)
+        say(f"world      {name} has a card now, and is a character")
+        return cid
+
+    # The World page's cast: people proposed, and their cards written, while the page may be closed.
+    cast = casting.Cast(store, lambda: engine.main, add_written, calls_you, lambda: bool(talk and talk.painter), say) if engine else None
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -830,7 +872,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             elif path == "/api/people":
                 self._json(200, self._people())
             elif path == "/api/worlds":
-                self._json(200, written.view(store))
+                self._json(200, self._worlds())
             elif path == "/api/cards/template":
                 # A blank card to fill in. It is kept out of the cards folder, where it would wait to be added.
                 self._send(200, Path(__file__).with_name("template.json").read_bytes(), "application/json; charset=utf-8",
@@ -1275,6 +1317,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 except ValueError as e:
                     return self._error(400, str(e))
             changed = store.change_card(int(cid), fields, "edited on the dashboard")
+            if "world" in changed:
+                written.settle(store)
             print(f"[{time.strftime('%H:%M')}] dashboard  {char['name']}'s card edited "
                   f"(changed: {', '.join(changed) or 'nothing'})", flush=True)
             self._json(200, {"changed": changed})
@@ -1525,17 +1569,18 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._error(400, "send JSON")
             what = parts[4] if len(parts) > 4 else "say" if len(parts) == 4 else "new"
             text, number = body.get("text"), lambda v: isinstance(v, int) and not isinstance(v, bool)
+            guest = lambda v: isinstance(v, str) and bool(re.fullmatch(r"f\d{1,6}", v))        # somebody with a mini card
             try:
                 if what == "new":
                     members = body.get("members")
-                    if (not isinstance(members, list) or not all(number(m) for m in members)
+                    if (not isinstance(members, list) or not all(number(m) or guest(m) for m in members)
                             or not all(isinstance(body.get(k, ""), str) for k in ("name", "place"))):
                         return self._error(400, 'send JSON: {"members": [1, 2], "name": "...", "place": "..."}')
                     return self._json(200, groups.create(members, body.get("name", ""), body.get("place", "")))
                 gid = int(parts[3])
                 if what == "say" and isinstance(text, str):
                     answer = groups.send(gid, text)
-                elif what == "speak" and number(body.get("character")):
+                elif what == "speak" and (number(body.get("character")) or guest(body.get("character"))):
                     answer = groups.speak(gid, body["character"])
                 elif what == "again":
                     answer = groups.again(gid)
@@ -1605,6 +1650,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if avatars:
                 # A .png card is also their picture. Teo's is text, and his picture comes beside the program.
                 avatars.from_card(cid, str(GUIDE_PICTURE) if is_guide(loaded, card["path"]) else card["path"])
+            written.settle(store)        # they may have been on the list of a world's people without a card
             print(f"[{time.strftime('%H:%M')}] dashboard  Imported {loaded['name']} from {card['path']} "
                   f"({len(loaded['lore'])} lore entries)", flush=True)
             self._json(200, {"id": cid, "name": loaded["name"]})
@@ -1662,23 +1708,52 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             waiting = [c.get("name", "") for c in waiting_cards(store, card_folders, card_files)]
             return mentioned.view(store, calls_you(), waiting)
 
+        def _worlds(self) -> dict:
+            return {**written.view(store), "work": cast.view() if cast else {"busy": False}}
+
         def _world(self, do: str) -> None:
-            """The World page's Save, and its Remove for a world nobody lives in."""
+            """The World page's buttons: Save, Remove for a world nobody lives in, and those of its cast:
+            have people proposed, throw the proposals away, write cards for some of them, and stop."""
             body = self._object()
             if body is None:
                 return
+            if do in ("cast", "cards") and (not cast or isinstance(engine.main, DemoModel)):
+                return self._error(409, "no model server is set, and the demo model cannot do this: "
+                                        "give a model server on the Settings page first")
+            which = str(body.get("key") or "")
             try:
+                if do == "cast":
+                    count = body.get("count")
+                    if type(count) is not int or not 1 <= count <= casting.MOST:
+                        raise ValueError(f"from 1 to {casting.MOST} people at a time")
+                    cast.suggest(which, count, str(body.get("wish") or "").strip()[:1000])
+                    return self._json(200, self._worlds())
+                if do == "cards":
+                    ids = body.get("ids")
+                    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+                        raise ValueError("choose who to write a card for")
+                    cast.write(which, ids, body.get("mini") is True)
+                    return self._json(200, self._worlds())
+                if do == "stop":
+                    if cast:
+                        cast.stop()
+                    return self._json(200, self._worlds())
+                if do == "forget-ideas":
+                    written.keep_ideas(store, which, None)
+                    return self._json(200, self._worlds())
                 if do == "remove":
                     name = written.remove(store, str(body.get("key") or ""))
                     print(f"[{time.strftime('%H:%M')}] dashboard  world removed: {name}", flush=True)
-                    return self._json(200, written.view(store))
+                    return self._json(200, self._worlds())
                 saved = written.save(store, body)
             except KeyError:
                 return self._error(404, "no such world")
             except ValueError as e:
                 return self._error(400, str(e))
+            except RuntimeError as e:
+                return self._error(409, str(e))
             print(f"[{time.strftime('%H:%M')}] dashboard  world saved: {saved}", flush=True)
-            self._json(200, {**written.view(store), "saved": saved})
+            self._json(200, {**self._worlds(), "saved": saved})
 
         def _find_people(self) -> None:
             """The Add page's "Look for people": read one character through for the people they mention.
@@ -1782,26 +1857,13 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             except Exception as e:
                 incoming.unlink(missing_ok=True)
                 return self._error(400, f"that is not a character card PACh can read: {type(e).__name__}: {e}"[:300])
-            stem = re.sub(r"[^a-z0-9]+", "-", card["name"].lower()).strip("-") or "card"
-            if any(self._holds_another(folder / (stem + kind), card["name"]) for kind in CARD_KINDS):
-                stem += "-" + hashlib.sha1(card["name"].lower().encode()).hexdigest()[:8]
-            target = folder / (stem + ext)
-            for other in CARD_KINDS:        # one file per character: a .png replaces their .json
-                target.with_suffix(other).unlink(missing_ok=True)
+            target = card_place(folder, card["name"], ext)
             incoming.replace(target)
             cid = store.find_character(card["name"])
             if cid is not None:
                 card_files[cid] = str(target)       # theirs from now on, for reading the card again
             print(f"[{time.strftime('%H:%M')}] dashboard  Card uploaded for {card['name']}: {target}", flush=True)
             self._json(200, {"file": target.name, "name": card["name"], "exists": cid is not None})
-
-        @staticmethod
-        def _holds_another(path: Path, name: str) -> bool:
-            """Whether this file is somebody else's card: two names can come out as one file name."""
-            try:
-                return path.is_file() and load_card(path)["name"].lower() != name.lower()
-            except Exception:       # broken, so nobody's: it can be written over
-                return False
 
         def _remove(self, cid: str) -> None:
             """The dashboard's Remove. It cannot be undone, so the request has to say the character's
@@ -2017,7 +2079,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._remove_card()
             if path == "/api/cards/write":
                 return self._write_card()
-            if path in ("/api/worlds/save", "/api/worlds/remove"):
+            if path in ("/api/worlds/save", "/api/worlds/remove", "/api/worlds/cast", "/api/worlds/cards", "/api/worlds/stop",
+                        "/api/worlds/forget-ideas"):
                 return self._world(path.rsplit("/", 1)[1])
             if path == "/api/people/find":
                 return self._find_people()
