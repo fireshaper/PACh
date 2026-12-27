@@ -83,6 +83,11 @@ If PACh does not start, `docker compose logs pach` shows why. An error about ope
 permission denied usually means the data folder has the wrong owner: repeat step 2, then
 `docker compose restart pach`.
 
+**Write it again**, under the last thing a character said, asks for a different reply. **Write it again with a
+note** lets you say what the new one should keep to, such as "Teo has a son". The note is not shown in the
+chat and is used once; tick **Remember this** to have the character keep it as a memory. Both work in group
+chats, but somebody with only a mini card has no memory to keep it in.
+
 ## Building a world
 
 Characters who live in the same world can write to each other, meet, and share a morning paper. The

@@ -112,6 +112,19 @@ def save(store: RecordStore, cid: int, text: str, skip: frozenset[str], card_tex
     return outcome
 
 
+def keep(store: RecordStore, cid: int, text: str, skip: frozenset[str]) -> None:
+    """Pin what the user ticked to be remembered. "Teo has a son" has one word to find it by, too few
+    for `save` to tell it from what else is known of the son, so it is added beside that and takes
+    the place of nothing."""
+    text = " ".join(text.split()).strip(" -*")
+    if not stems(text, skip):
+        raise ValueError("that note is too short to be remembered; add a few specific words, or untick Remember this")
+    if save(store, cid, text, skip, pinned=True) == "thin":
+        text = text if text[-1] in ".!?" else text + "."
+        if not any(m["pinned"] and m["text"].lower() == text.lower() for m in store.memories(cid)):
+            store.add_memory(cid, text, True, "user")
+
+
 def forget(store: RecordStore, cid: int, query: str, skip: frozenset[str]) -> list[str]:
     """Drop every memory that mentions the query. Returns the texts dropped."""
     wanted, plain = stems(query, skip), query.strip().lower()

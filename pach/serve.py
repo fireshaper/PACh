@@ -1535,7 +1535,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._error(400, 'send JSON: {"text": "..."}')
             try:
                 if what == "again":
-                    answer = talk.again(int(cid))
+                    if not (isinstance(body.get("note", ""), str) and isinstance(body.get("keep", False), bool)):
+                        return self._error(400, 'send JSON: {"note": "...", "keep": false}, or {}')
+                    answer = talk.again(int(cid), body.get("note", ""), body.get("keep", False))
                 elif what in ("reword", "remove"):
                     if not line.isdigit():
                         return self._error(404, "no such line")
@@ -1582,8 +1584,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     answer = groups.send(gid, text)
                 elif what == "speak" and (number(body.get("character")) or guest(body.get("character"))):
                     answer = groups.speak(gid, body["character"])
-                elif what == "again":
-                    answer = groups.again(gid)
+                elif what == "again" and isinstance(body.get("note", ""), str) and isinstance(body.get("keep", False), bool):
+                    answer = groups.again(gid, body.get("note", ""), body.get("keep", False))
                 elif what == "lines" and isinstance(text, str):
                     answer = groups.reword(gid, int(parts[5]), text)
                 elif what == "remove":

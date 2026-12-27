@@ -857,6 +857,20 @@ class CastTests(InAWorld, Base):
         self.engine._group_note(self.ada)
         self.assertEqual([w["character_id"] for w in self.store.due_wakeups(self.clock.now() + timedelta(hours=1)) if w["trigger"] == "group_note"], [self.ada])
 
+    def test_somebody_with_a_mini_card_takes_a_note_but_cannot_keep_it(self):
+        gid = self.seat()
+        self.script("No children, me.", "My son minds the shop.", purpose="chat")
+        self.said(gid, "Family, Odran?")
+        self.assertEqual(self.ask(f"/api/groups/{gid}/again", {"note": "Odran has a son", "keep": True})[0], 400)
+        self.assertEqual(self.ask(f"/api/groups/{gid}/again", {"note": "Odran has a son"})[0], 200)
+        for _ in range(100):
+            view = self.ask(f"/api/groups/{gid}")[1]
+            if not view["writing"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(view["lines"][-1]["text"], "My son minds the shop.")
+        self.assertIn("Odran has a son", next(c for c in reversed(self.model.calls) if c[0] == "chat")[2])
+
     def test_you_can_be_alone_with_one_of_them_but_not_with_a_character(self):
         gid = self.seat()
         self.script("Just us, then.", purpose="chat")
@@ -2915,6 +2929,45 @@ class TalkTests(Base):
         self.assertEqual([l["id"] for l in again["lines"]], [l["id"] for l in first["lines"]])
         self.assertEqual(self.said(), ["Rory: How are the bees?", "Ada: Two swarmed this morning; I have been up a ladder."])
 
+    def test_a_reply_is_written_again_with_a_note(self):
+        self.script("I have no son.", "My son is asleep upstairs.\n\n[A reply that follows the direction]", "Asleep still.",
+                    purpose="chat")
+        first = self.talk.send(self.cid, "Do you have family?")
+        again = self.talk.again(self.cid, "  Ada has\n a son ")
+        self.assertEqual(self.shown(again), [("user", "Do you have family?"), ("self", "My son is asleep upstairs.")])
+        self.assertEqual([l["id"] for l in again["lines"]], [l["id"] for l in first["lines"]])
+        self.assertIn("Ada has a son", str(self.model.calls[-1]))
+        # Once only, and nowhere on the record.
+        self.assertEqual(self.said(), ["Rory: Do you have family?", "Ada: My son is asleep upstairs."])
+        self.assertEqual(self.store.memories(self.cid), [])
+        self.talk.again(self.cid)
+        self.assertNotIn("Ada has a son", str(self.model.calls[-1]))
+
+    def test_a_reply_that_denies_the_note_is_asked_for_again(self):
+        self.script("Just me here.", "I have no son.", "My son is asleep upstairs.", purpose="chat")
+        self.talk.send(self.cid, "Do you have family?")
+        self.assertEqual(self.shown(self.talk.again(self.cid, "Ada has a son"))[-1], ("self", "My son is asleep upstairs."))
+
+    def test_a_note_can_be_remembered(self):
+        self.store.add_memory(self.cid, "Her son Kai plays the violin.", True, "user")
+        self.script("Just me here.", "My son is upstairs.", "He is asleep.", purpose="chat")
+        self.talk.send(self.cid, "Do you have family?")
+        self.talk.again(self.cid, "Ada has a son", True)
+        self.talk.again(self.cid, "Ada has a son", True)
+        # Kept once, and what was already known of him stands.
+        self.assertEqual([(m["text"], bool(m["pinned"])) for m in self.store.memories(self.cid)],
+                         [("Her son Kai plays the violin.", True), ("Ada has a son.", True)])
+
+    def test_a_note_that_cannot_be_used_changes_nothing(self):
+        self.script("Just me here.", "Only me.", purpose="chat")
+        self.talk.send(self.cid, "Do you have family?")
+        for note, keep in (("x" * 401, False), ("Ada", True)):
+            with self.assertRaises(ValueError):
+                self.talk.again(self.cid, note, keep)
+        self.assertEqual(self.said()[-1], "Ada: Just me here.")
+        self.assertEqual(self.store.memories(self.cid), [])
+        self.assertEqual(self.shown(self.talk.again(self.cid))[-1], ("self", "Only me."))       # not left waiting
+
     def test_the_last_message_can_be_changed(self):
         self.script("The hives are quiet today.", "The goats? I keep no goats.", purpose="chat")
         self.talk.send(self.cid, "How are the bees?")
@@ -3412,6 +3465,8 @@ class TalkTests(Base):
             self.assertEqual((status, self.shown(view)), (200, [("user", "How are the bees?"), ("self", "Quiet today.")]))
             self.assertTrue(call(f"{self.cid}/chat?rev={view['rev']}")[1]["same"])
             self.assertEqual(self.shown(call(f"{self.cid}/chat/again", {})[1])[-1], ("self", "Busy today."))
+            for bad in ({"note": 5}, {"note": "Ada has a son", "keep": "yes"}):
+                self.assertEqual(call(f"{self.cid}/chat/again", bad)[0], 400)
             self.assertEqual(self.shown(call(f"{self.cid}/chat/edit", {"text": "And the goats?"})[1]),
                              [("user", "And the goats?"), ("self", "No goats here.")])
             self.assertEqual(self.shown(call(f"{self.cid}/chat?rev=stale")[1])[-1], ("self", "No goats here."))
@@ -4296,6 +4351,19 @@ class GroupTests(Base):
         self.assertIn("Bo:", view["failed"])
         self.assertEqual(len(view["lines"]), 2)
         self.assertFalse(view["writing"])
+
+    def test_a_line_is_written_again_with_a_note(self):
+        gid = self.groups.create([self.ada, self.bo])["id"]
+        self.script("There is only me at the light.", "My son helps me with the lamp.", purpose="chat")
+        self.groups.send(gid, "Ada, who is with you?")
+        view = self.groups.again(gid, "Ada has a son", True)
+        self.assertEqual(self.lines(view)[-1], ("Ada", "My son helps me with the lamp."))
+        self.assertIn("Ada has a son", str(self.model.calls[-1]))
+        self.assertEqual([m["text"] for m in self.store.memories(self.ada)], ["Ada has a son."])
+        self.assertEqual(self.store.memories(self.bo), [])
+        with self.assertRaises(ValueError):
+            self.groups.again(gid, "Ada", True)
+        self.assertFalse(self.groups.view(gid)["writing"])
 
     def test_once_it_is_quiet_each_keeps_their_own_note_of_it(self):
         gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]

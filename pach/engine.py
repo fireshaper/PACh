@@ -46,6 +46,35 @@ TRIAGE_SYSTEM = (
 
 DECIDE_ASK = ("\n\nWhat do you, {name}, do next? Answer with the JSON object only: no greeting, "
               "no question, no narration.")
+# The user's note when they ask for a reply to be written again. It is theirs, not something said aloud.
+NOTE_MAX = 400
+REWRITE_NOTE = ("\n\n[A direction for {name}'s reply, not something {user} said: {note}\nWrite the reply so that it follows "
+                "this. If it states a fact, the fact is true, whatever was said before, and the reply says so "
+                "where it bears on the question. Do not mention the direction.]")
+
+
+def _undirected(text: str, note: str) -> str:
+    """A reply to a direction without the model's remarks on it: a line of its own in square brackets."""
+    return re.sub(r"(?m)^[ \t]*\[[^\]\n]*\]?[ \t]*$", "", text).strip() if note else text
+
+
+def _directed(turns: list[dict], note: str, name: str, user: str) -> list[dict]:
+    """The turns as they are sent, with the user's note after the newest message. Ahead of the
+    conversation, among everything else she is told, a small model answers as if it were not there."""
+    if not note:
+        return turns
+    return turns[:-1] + [{**turns[-1], "content": turns[-1]["content"]
+                          + REWRITE_NOTE.format(name=name, user=user, note=note)}]
+
+
+def rewrite_note(note: object) -> str:
+    """The note as it is used: one line, or nothing."""
+    note = " ".join(str(note or "").split())
+    if len(note) > NOTE_MAX:
+        raise ValueError(f"that note is over {NOTE_MAX} characters")
+    return note
+
+
 DECIDE_RETRY = "\n\nYour previous answer was not a JSON object. Answer again with only the JSON object."
 
 DECIDE_SYSTEM = """You are {name}. Nobody is talking to you right now: this is your own time, between conversations with {user}.
@@ -807,13 +836,21 @@ class TickEngine:
             return
         self.store.add_wakeup(cid, when, trigger, payload or None)
 
-    def chat(self, character_id: int, messages: str | list[dict], replace: bool | None = None) -> TickResult:
+    def remember(self, cid: int, note: str) -> None:
+        """Keep the user's note on a reply as a lasting memory of hers."""
+        char = self.store.get_character(cid)
+        memory.keep(self.store, cid, note, memory.names(char["name"], char["config"].user_name))
+
+    def chat(self, character_id: int, messages: str | list[dict], replace: bool | None = None,
+             note: str = "") -> TickResult:
         """Reply to the user. `messages` is the conversation so far, ending with their message.
 
         `replace` is for a caller that keeps the transcript itself and so knows what this request is:
         True when the reply takes the place of the last one (written again, or the user changed their
         message), False when it is a new exchange. Left out, it is worked out from the record, which is
-        all that can be done for a chat client that only ever sends its transcript."""
+        all that can be done for a chat client that only ever sends its transcript.
+
+        `note` is what the user wants this one reply to keep to. It is not part of the conversation."""
         if isinstance(messages, str):
             messages = [{"role": "user", "content": messages}]
         # Commands never reach the model, so they neither wait for a running wake-up nor interrupt it.
@@ -830,7 +867,7 @@ class TickEngine:
         with self._answering(), self._locks[character_id]:
             self._chat_waiting[character_id] -= 1
             try:
-                return self._chat(character_id, messages, replace)
+                return self._chat(character_id, messages, replace, note)
             except ModelError as e:
                 tick_id = self.store.close_open_tick(character_id, "error", {"error": str(e)})
                 return TickResult(tick_id, "error", error=str(e))
@@ -851,15 +888,16 @@ class TickEngine:
                 self._talking -= 1
 
     # -- group conversations ------------------------------------------------
-    def group_say(self, cid: int, gid: int, skip: int | None = None) -> TickResult:
+    def group_say(self, cid: int, gid: int, skip: int | None = None, note: str = "") -> TickResult:
         """This character's next line in a group conversation: the user and several characters of one
         world, all together. They speak from their own card and memory, as in any other conversation.
-        `skip` is a line of theirs being written again, left out of what they are shown."""
+        `skip` is a line of theirs being written again, left out of what they are shown, and `note`
+        what the user wants the new one to keep to."""
         self._chat_waiting[cid] += 1
         with self._answering(), self._locks[cid]:
             self._chat_waiting[cid] -= 1
             try:
-                return self._group_say(cid, gid, skip)
+                return self._group_say(cid, gid, skip, note)
             except ModelError as e:
                 tick_id = self.store.close_open_tick(cid, "error", {"error": str(e)})
                 return TickResult(tick_id, "error", error=str(e))
@@ -877,7 +915,7 @@ class TickEngine:
                     pass
         return others, (f" at {group['place']}" if group["place"] else "")
 
-    def _group_say(self, cid: int, gid: int, skip: int | None) -> TickResult:
+    def _group_say(self, cid: int, gid: int, skip: int | None, note: str) -> TickResult:
         char, group = self.store.get_character(cid), self.store.group(gid)
         cfg: CharacterConfig = char["config"]
         if not group or cid not in group["members"]:
@@ -942,11 +980,12 @@ class TickEngine:
         system = "\n".join(parts)
 
         window, turns = self._group_turns(lines, char, names, user, place)
+        turns = _directed(turns, note, name, user)
         voices = [o["name"] for o in others] + [user]
 
         def clean(raw: str, last: bool = False) -> str:
             # Her own label off; the model going on to write someone else's line is cut there.
-            return _drop_doubled(_one_moment(habits.own_words(raw, name, voices)))
+            return _drop_doubled(_one_moment(habits.own_words(_undirected(raw, note), name, voices)))
 
         tick_id = self.store.start_tick(cid, "group")
         self._sleeping.discard(cid)
@@ -1008,17 +1047,17 @@ class TickEngine:
             turns.append({"role": "user", "content": f"[Everyone waits for {char['name']} to go on.]"})
         return window, turns
 
-    def guest_say(self, fid: str, gid: int, user: str, skip: int | None = None) -> TickResult:
+    def guest_say(self, fid: str, gid: int, user: str, skip: int | None = None, note: str = "") -> TickResult:
         """The next line in a group conversation of somebody who has only a mini card. They speak from
         that, from what anybody in their world knows, and from what has been said here: there is no
         record of theirs to read or to keep, and no budget it counts against."""
         with self._answering():
             try:
-                return self._guest_say(fid, gid, user, skip)
+                return self._guest_say(fid, gid, user, skip, note)
             except ModelError as e:
                 return TickResult(None, "error", error=str(e))
 
-    def _guest_say(self, fid: str, gid: int, user: str, skip: int | None) -> TickResult:
+    def _guest_say(self, fid: str, gid: int, user: str, skip: int | None, note: str) -> TickResult:
         group = self.store.group(gid)
         char = world.guest(self.store, fid, user)
         if not group or not char or fid not in group["members"]:
@@ -1049,11 +1088,12 @@ class TickEngine:
                   f"Write {name}'s next line only. Everyone else speaks for themselves."]
         system = "\n".join(parts)
         window, turns = self._group_turns(lines, char, names, user, place)
+        turns = _directed(turns, note, name, user)
         heard, tokens = [l["text"] for l in window[-8:]], 0
         for attempt in range(3):
             reply = self.main.chat(system, turns, 300, **({"temperature": 0.9 + 0.2 * attempt} if attempt else {}))
             tokens += reply.tokens
-            text = _drop_doubled(_one_moment(habits.own_words(reply.text, name, [o["name"] for o in others] + [user])))
+            text = _drop_doubled(_one_moment(habits.own_words(_undirected(reply.text, note), name, [o["name"] for o in others] + [user])))
             if len(text) >= 2 and not any(text.lower() == h.lower() or (len(h) >= 25 and _contained(text, h, 0.7)) for h in heard):
                 return TickResult(None, "replied", tokens, reply=text)
         return TickResult(None, "error", tokens, error="the model only repeated what had been said")
@@ -1325,7 +1365,7 @@ class TickEngine:
         return reply.text, reply.tokens
 
     # -- chat ------------------------------------------------------------
-    def _chat(self, cid: int, messages: list[dict], replace: bool | None = None) -> TickResult:
+    def _chat(self, cid: int, messages: list[dict], replace: bool | None = None, note: str = "") -> TickResult:
         char = self.store.get_character(cid)
         cfg: CharacterConfig = char["config"]
         # The client owns the transcript; identity comes from our record, so its system prompt is dropped.
@@ -1440,7 +1480,7 @@ class TickEngine:
         def clean(raw: str, last: bool = False) -> str:
             # "Ada:" or "I:" in front of her words comes off, and anything the model went on to
             # write for the user, under their name, is not hers and is dropped.
-            return _drop_doubled(_one_moment(habits.own_words(raw, char["name"], [cfg.user_name])))
+            return _drop_doubled(_one_moment(habits.own_words(_undirected(raw, note), char["name"], [cfg.user_name])))
 
         # `head` goes ahead of the conversation and `late` after it; `system` is the two as one, as
         # it is kept on record and as a reply asked for a second time is given it.
@@ -1474,14 +1514,18 @@ class TickEngine:
         resting = [r["phrase"] for r in self.store.resting(cid)][-habits.RESTING:]
         leave_out = {"banned": resting} if resting else {}
         has = self._has(char)
+        if note:        # what the note is about is as the note says, whatever the card has
+            about = memory.stems(note)
+            has = {w: s for w, s in has.items() if w not in about} | _has(note)
         audit_wrong: list[str] = []
         audit_theirs: list[str] = []
         text, tokens, attempts = "", noticing, []
+        sent = _directed(window, note, char["name"], cfg.user_name)
         for attempt in range(3):
             if attempt == 0:
-                reply = self.main.chat(head, window, cfg.chat_max_tokens, late=late, **leave_out)
+                reply = self.main.chat(head, sent, cfg.chat_max_tokens, late=late, **leave_out)
             else:
-                reply = self.main.chat(folded, window[-1:], cfg.chat_max_tokens, temperature=0.9 + 0.2 * attempt,
+                reply = self.main.chat(folded, sent[-1:], cfg.chat_max_tokens, temperature=0.9 + 0.2 * attempt,
                                        **leave_out)
             self.store.charge(cid, "chat", reply.tokens, "chat", tick_id)
             tokens += reply.tokens
@@ -1533,7 +1577,7 @@ class TickEngine:
             # Every attempt was the user's side. Nothing is sent; their message stays, to be asked again.
             why = f"the model wrote {cfg.user_name}'s side of the conversation and not {char['name']}'s"
             self.store.end_tick(tick_id, "error", tokens,
-                                noticed + [{"purpose": "chat", "system": system, "messages": window,
+                                noticed + [{"purpose": "chat", "system": system, "messages": sent,
                                             "responses": attempts, "tokens": tokens - noticing, "error": why}])
             return TickResult(tick_id, "error", tokens, error=why)
         habits.rest(self.store, cid, text, own_turns, (char["name"], cfg.user_name),
@@ -1560,7 +1604,7 @@ class TickEngine:
         self.store.replace_pending(cid, "after_chat",
                                    self.clock.now() + timedelta(minutes=cfg.after_chat_minutes))
         self.store.end_tick(tick_id, "replied", tokens,
-                            noticed + [{"purpose": "chat", "system": system, "messages": window,
+                            noticed + [{"purpose": "chat", "system": system, "messages": sent,
                                         "responses": attempts, "tokens": tokens - noticing,
                                         **({"banned": resting} if resting else {}),
                                         **({"against_card": audit_wrong} if audit_wrong else {}),

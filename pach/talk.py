@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .cards import card_block
 from .clock import iso, parse
-from .engine import TickEngine
+from .engine import TickEngine, rewrite_note
 from .models import ModelError
 from . import voice as voices
 from .pictures import ASKED, LOOKS_SYSTEM, NEGATIVE, PROMPT_SYSTEM, SENT, PictureError, kind_of, one_line, read_prompt
@@ -198,12 +198,12 @@ class Talk:
             self._writing.add(cid)
             self._changes += 1
 
-    def _reply(self, cid: int, mine: dict, hers: dict | None, replace: bool) -> dict:
+    def _reply(self, cid: int, mine: dict, hers: dict | None, replace: bool, note: str = "") -> dict:
         """Have her answer the line `mine`, after `_begin`. Her answer goes into `hers` if there is one,
-        else in a new line."""
+        else in a new line. `note` is what the user wants the answer to keep to."""
         failed = None
         try:
-            result = self.engine.chat(cid, self._history(cid, mine["id"]), replace=replace)
+            result = self.engine.chat(cid, self._history(cid, mine["id"]), replace=replace, note=note)
             name = self.store.get_character(cid)["name"]
             if result.outcome == "out_of_budget":
                 self.store.add_line(cid, "note", f"{name} has used today's chat budget and will be back after "
@@ -280,18 +280,30 @@ class Talk:
         self._begin(cid)
         return self._reply(cid, {"id": self.store.add_line(cid, "user", text)}, None, replace=False)
 
-    def again(self, cid: int) -> dict:
-        """Have her write her last reply again, or write the one that never came."""
+    def again(self, cid: int, note: str = "", keep: bool = False) -> dict:
+        """Have her write her last reply again, or write the one that never came. A `note` ("Teo has a
+        son") is what the new one is to keep to: it is not said in the conversation, and is gone
+        afterwards unless `keep` has her remember it."""
+        note = rewrite_note(note)
         spoken = [l for l in self.store.lines(cid) if l["who"] != "note"]
         if not spoken or self._is_command(spoken[-1]):
             raise ValueError("there is nothing to write again")
         if spoken[-1]["who"] == "user":
-            self._begin(cid)
-            return self._reply(cid, spoken[-1], None, replace=True)
-        if spoken[-1]["message_id"] is not None or len(spoken) < 2 or spoken[-2]["who"] != "user":
+            mine, hers = spoken[-1], None
+        elif spoken[-1]["message_id"] is not None or len(spoken) < 2 or spoken[-2]["who"] != "user":
             raise ValueError("only a reply to something you said can be written again")
+        else:
+            mine, hers = spoken[-2:]
         self._begin(cid)
-        return self._reply(cid, spoken[-2], spoken[-1], replace=True)
+        if note and keep:
+            try:
+                self.engine.remember(cid, note)
+            except ValueError:
+                with self._lock:
+                    self._writing.discard(cid)
+                    self._changes += 1
+                raise
+        return self._reply(cid, mine, hers, replace=True, note=note)
 
     def edit(self, cid: int, text: str) -> dict:
         """The user changes their last message; her reply to it is written again."""

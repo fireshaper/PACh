@@ -13,7 +13,7 @@ import threading
 import time
 
 from . import world as written
-from .engine import TickEngine
+from .engine import TickEngine, rewrite_note
 from .store import RecordStore
 from .talk import MAX_TEXT, Busy
 
@@ -167,19 +167,19 @@ class Groups:
             self._failed.pop(gid, None)
             self._changes += 1
 
-    def _run(self, gid: int, speakers: list[int], replace: dict | None = None) -> dict:
+    def _run(self, gid: int, speakers: list[int], replace: dict | None = None, note: str = "") -> dict:
         """Have these characters speak, one after another, after `_begin`. `replace` is a line being
-        written again. On the server this returns at once and the lines arrive as they are written."""
+        written again, and `note` what the user wants the new one to keep to. On the server this returns at once and the lines arrive as they are written."""
         with self._lock:
             self._writing[gid] = speakers[0]
             self._changes += 1
         if self.background:
-            threading.Thread(target=self._speak, args=(gid, speakers, replace), daemon=True).start()
+            threading.Thread(target=self._speak, args=(gid, speakers, replace, note), daemon=True).start()
         else:
-            self._speak(gid, speakers, replace)
+            self._speak(gid, speakers, replace, note)
         return self.view(gid)
 
-    def _speak(self, gid: int, speakers: list[int], replace: dict | None) -> None:
+    def _speak(self, gid: int, speakers: list[int], replace: dict | None, note: str) -> None:
         failed = None
         try:
             names = {p["id"]: p["name"] for p in self._people(self._need(gid))}
@@ -188,8 +188,8 @@ class Groups:
                     self._writing[gid] = cid
                     self._changes += 1
                 skip = replace["id"] if replace else None
-                result = (self.engine.guest_say(cid, gid, self.user(), skip) if isinstance(cid, str)
-                          else self.engine.group_say(cid, gid, skip=skip))
+                result = (self.engine.guest_say(cid, gid, self.user(), skip, note) if isinstance(cid, str)
+                          else self.engine.group_say(cid, gid, skip=skip, note=note))
                 name = names[cid]
                 if result.outcome == "out_of_budget":
                     self.store.add_group_line(gid, "note", f"{name} has used today's chat budget and will be back "
@@ -246,14 +246,27 @@ class Groups:
         self._begin(gid)
         return self._run(gid, [cid])
 
-    def again(self, gid: int) -> dict:
-        """Have the last line written again by whoever said it."""
+    def again(self, gid: int, note: str = "", keep: bool = False) -> dict:
+        """Have the last line written again by whoever said it, keeping to the user's `note` if there is
+        one. With `keep` they remember it; somebody with only a mini card has no memory to keep it in."""
+        note = rewrite_note(note)
         group = self._need(gid)
         spoken = [l for l in self.store.group_lines(gid) if l["who"] != "note"]
         if not spoken or spoken[-1]["who"] != "self" or spoken[-1]["speaker_id"] not in group["members"]:
             raise ValueError("only the last line, if one of them said it, can be written again")
+        speaker = spoken[-1]["speaker_id"]
+        if note and keep and isinstance(speaker, str):
+            raise ValueError(f"{spoken[-1]['name']} has only a mini card, and keeps no memories")
         self._begin(gid)
-        return self._run(gid, [spoken[-1]["speaker_id"]], replace=spoken[-1])
+        if note and keep:
+            try:
+                self.engine.remember(speaker, note)
+            except ValueError:
+                with self._lock:
+                    self._writing.pop(gid, None)
+                    self._changes += 1
+                raise
+        return self._run(gid, [speaker], replace=spoken[-1], note=note)
 
     def reword(self, gid: int, line_id: int, text: str) -> dict:
         """The user rewrites one of the characters' lines. Nothing is asked of the model."""

@@ -343,6 +343,9 @@ h2.band { margin-top: 30px; }
 .pick { display: inline-flex; gap: 6px; align-items: center; margin-right: 16px; }
 .pick input { width: 18px; height: 18px; accent-color: var(--accent); }
 .ends { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 24px; }
+.renote { max-width: 640px; margin: 10px 0; }
+.edit.noting { min-height: 64px; font: 16px/1.5 var(--serif); margin-bottom: 8px; }
+.renote .pick { margin: 0 0 8px; font-size: 14px; }
 .ends .hint { margin: 0 6px 0 0; }
 .compose { position: sticky; bottom: var(--guide-h, 0px); background: var(--bg); padding: 8px 0 14px; }
 .compose .hint { margin: 0 0 6px; }
@@ -2506,13 +2509,45 @@ function say(c) {
   talkPost(c, editing ? 'chat/edit' : 'chat', { text }, text, editing);
 }
 
-function again(c) {
+/** The box for a note on the reply being written again: "Teo has a son". It is kept with the line it is
+    about, so it is still there if the new reply misses the mark. */
+function noteBox(chat, l, name, can, redrawn, send) {
+  const n = chat.noting;
+  const close = () => { n.open = false; redrawn(); };
+  const go = () => { n.open = false; send({ note: n.box.value.trim(), keep: !!(n.tick && n.tick.checked) }); if (n.tick) n.tick.checked = false; };
+  if (!n.box) {
+    n.box = el('textarea', { class: 'edit noting', rows: '2', maxlength: '400', placeholder: `For example: ${name} has a son`,
+      'aria-label': `A note for ${name}'s new reply` });
+    n.box.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') close();
+      if (ev.key === 'Enter' && !ev.isComposing && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); go(); }
+    });
+    n.tick = can ? el('input', { type: 'checkbox' }) : null;
+  }
+  return el('div', { class: 'renote' }, n.box,
+    n.tick ? el('label', { class: 'pick' }, n.tick, 'Remember this') : null,
+    el('div', { class: 'tools' },
+      el('button', { class: 'chip on', onclick: go }, 'Write it again'),
+      el('button', { class: 'chip', onclick: close }, 'Cancel'),
+      el('span', { class: 'hint' }, n.tick
+        ? `${name} keeps to this in the new reply. It is not shown in the chat, and is only for this reply unless you tick Remember this.`
+        : `${name} keeps to this in the new line. It is not shown in the chat. With only a mini card, ${name} cannot remember it afterwards.`)));
+}
+
+/** The button that opens it, under the last thing one of them said. */
+const noteButton = (chat, l, redrawn) => el('button', { class: 'mark', title: 'Say what the new reply should keep to, such as a fact it got wrong',
+  onclick: () => {
+    if (!chat.noting || chat.noting.id !== l.id) chat.noting = { id: l.id };
+    chat.noting.open = true; redrawn(); chat.noting.box.focus();
+  } }, 'Write it again with a note');
+
+function again(c, body) {
   if (talk.writing || talk.posting) return;
   const last = talk.lines.filter((l) => l.who !== 'note').pop();
   if (last && last.who === 'self') talk.lines = talk.lines.filter((l) => l.id < last.id);
   talk.failed = null; talk.note = null; talk.dropped = null; talk.writing = true; talk.can = { again: false, edit: false };
   drawLines(true);
-  talkPost(c, 'chat/again');
+  talkPost(c, 'chat/again', body);
 }
 
 function grow() {
@@ -2738,12 +2773,17 @@ function drawLines(toEnd) {
   const last = talk.lines.filter((l) => l.who !== 'note').pop();
   const quiet = !talk.writing && !talk.posting;
   const unanswered = quiet && talk.can && talk.can.again && last && last.who === 'user';
+  const renote = quiet && talk.can && talk.can.again && last && last.who === 'self';
+  const noting = renote && talk.noting && talk.noting.open && talk.noting.id === last.id;
+  if (noting) out.push(noteBox(talk, last, c.name, true, () => drawLines(), (body) => again(c, body)));
+  const inNote = noting && talk.noting.box === document.activeElement;
   out.push(el('div', { class: 'ends' },
     talk.note ? el('span', { class: 'hint bad' }, talk.note) : null,
     unanswered ? el('span', { class: 'hint bad' }, talk.failed ? `No reply: ${talk.failed}` : 'No reply came.') : null,
-    quiet && talk.can && talk.can.again ? el('button', { class: 'mark', onclick: () => again(c),
+    quiet && talk.can && talk.can.again && !noting ? el('button', { class: 'mark', onclick: () => again(c),
       title: unanswered ? `Ask ${c.name} for the reply again` : `${c.name} writes a different reply in place of this one` },
       unanswered ? 'Try again' : 'Write it again') : null,
+    renote && !noting ? noteButton(talk, last, () => drawLines()) : null,
     quiet && talk.can && talk.can.edit && !talk.editing ? el('button', { class: 'mark',
       title: `Reword your last message; ${c.name} answers the new wording`,
       onclick: () => {
@@ -2756,6 +2796,7 @@ function drawLines(toEnd) {
   if (promptEdit && !talk.lines.some((l) => l.picture && l.picture.id === promptEdit.id)) promptEdit = null;   // the picture is gone
   talk.list.replaceChildren(...out);
   if (typing && talk.reword) talk.reword.box.focus();
+  if (inNote) talk.noting.box.focus();
   if (prompting && promptEdit) promptEdit.box.focus();
   talk.banner.replaceChildren(...(talk.editing ? ['Changing your last message. ', el('button', { class: 'mark',
     onclick: () => { talk.editing = false; talk.dropped = null; talk.note = null; talk.box.value = drafts[c.id] || ''; grow(); drawLines(); } }, 'Cancel')] : []));
@@ -2864,6 +2905,13 @@ function bandSay() {
   bandPost('', { text }, text);
 }
 
+function bandAgain(body) {
+  if (band.writing || band.posting) return;
+  const last = band.lines.filter((l) => l.who !== 'note').pop();
+  band.lines = band.lines.filter((l) => l !== last);
+  bandAsk('/again', { ...body, character: last.speaker });
+}
+
 function bandAsk(path, body) {
   if (band.writing || band.posting) return;
   band.note = null; band.dropped = null; band.writing = body ? body.character : true;
@@ -2937,11 +2985,16 @@ function drawBandLines(toEnd) {
       el('div', { class: 'said hers writing' }, who ? `${who.name} is writing…` : 'Someone is writing…')));
   }
   const awake = (band.members || []).filter((m) => m.status !== 'paused');
+  const last = band.lines.filter((l) => l.who !== 'note').pop();
+  const renote = quiet && band.can && band.can.again && last;
+  const noting = renote && band.noting && band.noting.open && band.noting.id === last.id;
+  if (noting) out.push(noteBox(band, last, last.name, typeof last.speaker === 'number', () => drawBandLines(), bandAgain));
+  const inNote = noting && band.noting.box === document.activeElement;
   out.push(el('div', { class: 'ends' },
     band.note ? el('span', { class: 'hint bad' }, band.note) : null,
     quiet && band.failed ? el('span', { class: 'hint bad' }, `No line came. ${band.failed}`) : null,
-    quiet && band.can && band.can.again ? el('button', { class: 'mark', title: 'Whoever spoke last writes a different line in its place',
-      onclick: () => { band.lines = band.lines.slice(0, -1); bandAsk('/again'); } }, 'Write it again') : null,
+    renote && !noting ? [el('button', { class: 'mark', title: 'Whoever spoke last writes a different line in its place',
+      onclick: () => bandAgain() }, 'Write it again'), noteButton(band, last, () => drawBandLines())] : null,
     quiet && band.rev && awake.length ? el('span', { class: 'hint' }, 'Speak next:') : null,
     quiet && band.rev ? awake.map((m) => el('button', { class: 'mark', title: `Have ${m.name} say something now`,
       onclick: () => bandAsk('/speak', { character: m.id }) }, m.name)) : null));
@@ -2949,6 +3002,7 @@ function drawBandLines(toEnd) {
   if (band.reword && !band.lines.some((l) => l.id === band.reword.id)) band.reword = null;
   band.list.replaceChildren(...out.flat().filter(Boolean));
   if (typing && band.reword) band.reword.box.focus();
+  if (inNote) band.noting.box.focus();
   band.send.disabled = !!band.writing || band.posting;
   if (toEnd || atEnd) window.scrollTo(0, document.documentElement.scrollHeight);
 }
