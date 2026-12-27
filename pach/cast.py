@@ -6,7 +6,7 @@ model asked for both at once loses count. What comes back waits with the world u
 it over; no character is told of any of it before that.
 
 A mini card is one request, and enough for a group conversation (world.py). Writing a whole card asks for one part at a time, as the Add page does (writer.py), from what the world, the
-person's own line and their ties say. The person then becomes a character, and their ties go with them.
+person's own line and their bonds say. The person then becomes a character, and their bonds go with them.
 """
 
 from __future__ import annotations
@@ -27,11 +27,14 @@ PEOPLE = """You help {user} fill a fictional world with people. Reply with JSON 
 - who: two short sentences, 30 words at the very most. The first says their work and what they are like, the second one thing that is going on in their life. Plain facts a neighbour would tell, faults included: no praise, nothing they are "known for". Only what the neighbours would know: no secrets.
 Make them different from each other in age, work and temper: people who would get in each other's way as well as get on. Ordinary lives are fine. {user} is a real person: do not list {user}."""
 
-TIES = """You decide how people in a fictional world are tied to each other. Reply with JSON only:
-{{"ties": [{{"a": "...", "b": "...", "text": "..."}}]}}
+BONDS = """You decide the bonds between people in a fictional world. Reply with JSON only:
+{{"bonds": [{{"a": "...", "b": "...", "text": "...", "affection": 0, "trust": 0}}]}}
 - a and b: two different names from the list, exactly as written there.
 - text: one short sentence, 20 words at the very most, that says what is between the two, using both their names: family, an old quarrel, a debt, work, a friendship, a love that ended. Both of them know it, so no secrets.
-Give each new person one or two ties, and tie some of them to the people who were there before. About {count} ties in all, no pair twice. They must fit what is said of each."""
+- affection: how fond they are of each other, from 0 (open dislike) through 50 (neither warm nor cold) to 100 (devoted).
+- trust: how far they trust each other, from 0 (not at all) to 100 (completely). The two need not go together: people can love somebody they do not trust.
+Both numbers must fit the sentence. Use the whole range.
+Give each new person one or two bonds, and give some of them a bond with the people who were there before. About {count} bonds in all, no pair twice. They must fit what is said of each."""
 
 
 def _said(value, most: int) -> str:
@@ -105,16 +108,16 @@ def propose(store: RecordStore, model, key: str, count: int, wish: str, user: st
         raise ValueError("the model did not come up with anybody new. Try again, or ask for something else")
     if stopped():
         return None
-    doing("ties")
+    doing("bonds")
     everyone = here + [{"name": p["name"], "who": p["about"]} for p in new]
-    names, ties, pairs = [p["name"] for p in everyone], [], set()
+    names, bonds, pairs = [p["name"] for p in everyone], [], set()
     if len(everyone) > 1:
         roll = ("# There before\n" + _roll(here) + "\n\n" if here else "") + "# New\n" + _roll(everyone[len(here):])
         try:
-            answer = model.complete("ties", TIES.format(count=min(len(new) + 2, 10)), f"{scene}\n\n{roll}").text
+            answer = model.complete("bonds", BONDS.format(count=min(len(new) + 2, 10)), f"{scene}\n\n{roll}").text
         except ModelError:
             answer = ""          # the people are worth having without
-        for e in _entries(answer, "ties"):
+        for e in _entries(answer, "bonds"):
             two = [next((n for n in names if n.lower() == str(e.get(s) or "").strip().lower()),
                         next((n for n in names if people.same(n, str(e.get(s) or ""))), None)) for s in "ab"]
             text = _said(e.get("text"), world.LINE)
@@ -125,21 +128,23 @@ def propose(store: RecordStore, model, key: str, count: int, wish: str, user: st
             if not all(people._named(n, text) for n in two):       # "They grew up together": about whom, once it is on a list
                 text = f"{two[0]} and {two[1]}: {text}"[:world.LINE]
             pairs.add(frozenset(two))
-            ties.append({"a": two[0], "b": two[1], "text": text})
-    return {"people": new, "ties": ties}
+            scores = {s: min(100, max(0, int(e[s]))) for s in world.SCORES
+                      if isinstance(e.get(s), (int, float)) and not isinstance(e[s], bool) and e[s] == e[s] and abs(e[s]) < 1e6}
+            bonds.append({"a": two[0], "b": two[1], "text": text, **scores})
+    return {"people": new, "bonds": bonds}
 
 
 def idea(store: RecordStore, w: dict, person: dict, user: str) -> str:
     """What a card for one of the world's people is written from."""
     spoken = store.said_in_groups(person["id"], 8)
-    names = world.names(store, w)
+    names = world.names(store, w, user)
     said = [f"{person['name']} lives in {w['name']}. {person['about']}".strip()]
     if w["about"]:
         said.append(f"About {w['name']}: {w['about']}")
-    ties = [t for t in w["ties"] if person["id"] in (t["a"], t["b"])]
-    if ties:
-        said.append("How they stand with others there, all of it true:\n" + "\n".join(
-            f"- with {names[t['b'] if t['a'] == person['id'] else t['a']]}: {t['text']}" for t in ties))
+    bonds = [t for t in w["bonds"] if person["id"] in (t["a"], t["b"])]
+    if bonds:
+        said.append("How they stand with others, all of it true:\n" + "\n".join(
+            f"- with {names[t['b'] if t['a'] == person['id'] else t['a']]}: {world.told(t, 'them')}" for t in bonds))
     if w["places"]:
         said.append("Places there: " + "; ".join(p["name"] + (f" ({p['about']})" if p["about"] else "") for p in w["places"]))
     if person.get("mini"):
@@ -233,7 +238,8 @@ class Cast:
                 user, parts, said = self.user(), {}, idea(self.store, w, person, self.user())
                 if mini:
                     said = idea(self.store, w, {**person, "mini": ""}, user)       # written afresh, not from the last one
-                    text = writer.mini(self.model(), person["name"], said, user)
+                    text = writer.mini(self.model(), person["name"], said, user,
+                                       any({person["id"], world.YOU} == {t["a"], t["b"]} for t in w["bonds"]))
                     if self._stop:
                         return
                     world.keep_mini(self.store, key, i, text)

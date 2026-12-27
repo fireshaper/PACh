@@ -937,6 +937,7 @@ class TickEngine:
             parts += ["## What has been happening with you lately",
                       "\n".join(f"- ({self._stamp(char, e['ts'], '%a %d %b, %H:%M')}) {e['text'][:400]}" for e in life)]
         parts += ["## Before you answer", CHAT_HONESTY.format(user=user),
+                  *world.stance(self.store, char, [world.YOU] + [o["id"] for o in others]),
                   f"Write {name}'s next line only. Everyone else speaks for themselves."]
         system = "\n".join(parts)
 
@@ -1044,6 +1045,7 @@ class TickEngine:
         dated = full or next((self.store.get_character(c) for c in world.residents(self.store, char)), char)
         parts += ["## Now", self.now_line(dated)] + self._time_of_year(dated)
         parts += ["## Before you answer", CHAT_HONESTY.format(user=user),
+                  *world.stance(self.store, char, [world.YOU] + [o["id"] for o in others]),
                   f"Write {name}'s next line only. Everyone else speaks for themselves."]
         system = "\n".join(parts)
         window, turns = self._group_turns(lines, char, names, user, place)
@@ -1688,12 +1690,12 @@ class TickEngine:
 
     def _near(self, char: dict, most: int) -> list[dict]:
         """Which of a well-peopled world she has in mind: those she was last in touch with, and always
-        one she has not spoken to yet, somebody she is tied to first."""
+        one she has not spoken to yet, somebody she has a bond with first."""
         everyone = self.store.neighbours(char["id"])
         if len(everyone) <= most:
             return everyone
         last = {n["id"]: (self.store.between(char["id"], n["id"], 1) or [{"id": 0}])[-1]["id"] for n in everyone}
-        tied = {t["id"] for t in world.ties(self.store, char)}
+        tied = {t["id"] for t in world.bonds(self.store, char)}
         met = sorted((n for n in everyone if last[n["id"]]), key=lambda n: -last[n["id"]])
         new = sorted((n for n in everyone if not last[n["id"]]), key=lambda n: n["id"] not in tied)
         return (met[:most - 1] + new + met[most - 1:])[:most]
@@ -1876,7 +1878,7 @@ class TickEngine:
                       f"{user} is asking to hear you. Your reply goes out as a voice note by itself: write "
                       "what you say to them, as you would say it aloud. Do not say you are unable to."]
         # Last, where it carries most weight with small models.
-        late += ["## Before you answer", CHAT_HONESTY.format(user=user)]
+        late += ["## Before you answer", CHAT_HONESTY.format(user=user), *world.stance(self.store, char, [world.YOU])]
         if news:
             # Said again at the very end: mid-prompt, a small model answers "all is well" and moves on.
             late.append(f"You and {user} have not spoken for {_ago(gap)}. After answering them, tell them one "
@@ -2698,6 +2700,9 @@ class TickEngine:
             parts += [f"## What passed between you and {other['name']} before today",
                       "\n".join("- " + (e["text"][:300] if e["provenance"] == "peer"
                                         else "You: " + e["text"].partition(": ")[2][:300]) for e in thread)]
+        stance = world.stance(self.store, char, [other["id"]])
+        if stance:
+            parts += [f"## How you are with {other['name']}"] + stance
         return "\n".join(parts)
 
     def _hold(self, m: dict, chars: dict, ticks: dict) -> TickResult | None:

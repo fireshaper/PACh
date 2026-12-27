@@ -144,7 +144,7 @@ class OpenAICompatBackend:
     """Any /v1/chat/completions endpoint: llama.cpp, Ollama, KoboldCpp, OpenRouter, etc."""
 
     MAX_TOKENS = {"triage": 60, "decide": 800, "reflect": 900, "arcs": 500, "mood": 60, "rhythm": 500, "dayoff": 500, "presence": 60,
-                  "picture": 220, "looks": 160, "meetnote": 160, "paper": 700, "card": 600, "people": 600, "cast": 900, "ties": 700, "mini": 260}
+                  "picture": 220, "looks": 160, "meetnote": 160, "paper": 700, "card": 600, "people": 600, "cast": 900, "bonds": 900, "mini": 260}
 
     # With json_mode the server is given the exact shape of each reply. A bare "any JSON" request is
     # not enough: KoboldCpp 1.123 with a roleplay model answers it with an empty array.
@@ -185,10 +185,11 @@ class OpenAICompatBackend:
                      "type": "object", "properties": {"name": _TEXT, "age": {"type": "integer"}, "who": _TEXT},
                      "required": ["name", "age", "who"]}}},
                  "required": ["people"]},
-        "ties": {"type": "object",
-                 "properties": {"ties": {"type": "array", "items": {
-                     "type": "object", "properties": {"a": _TEXT, "b": _TEXT, "text": _TEXT}, "required": ["a", "b", "text"]}}},
-                 "required": ["ties"]},
+        "bonds": {"type": "object",
+                 "properties": {"bonds": {"type": "array", "items": {
+                     "type": "object", "properties": {"a": _TEXT, "b": _TEXT, "text": _TEXT, "affection": {"type": "integer"}, "trust": {"type": "integer"}},
+                     "required": ["a", "b", "text", "affection", "trust"]}}},
+                 "required": ["bonds"]},
         "people": {"type": "object",
                    "properties": {"people": {"type": "array", "items": {
                        "type": "object",

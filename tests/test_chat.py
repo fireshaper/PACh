@@ -531,7 +531,7 @@ class InAWorld:
     def save(self, **more):
         body = {"key": "the arlow coast", "name": "The Arlow coast", "about": "A cold coast. {{user}} rents a room there.",
                 "places": [{"name": "The Gull", "about": "A pub with a bad stove."}, {"name": "Skerry", "about": "A rock with a light."}],
-                "ties": [{"a": self.ada, "b": self.bo, "text": "Bo is Ada's older brother."}]}
+                "bonds": [{"a": self.ada, "b": self.bo, "text": "Bo is Ada's older brother."}]}
         return self.ask("/api/worlds/save", {**body, **more})
 
     def lives(self, cid):
@@ -547,10 +547,10 @@ class WorldPageTests(InAWorld, Base):
                          [("The Arlow coast", [self.ada, self.bo, self.cy], "")])
         status, seen = self.save()
         self.assertEqual((status, seen["saved"]), (200, "the arlow coast"))
-        self.assertEqual(seen["worlds"][0]["ties"], [{"a": self.ada, "b": self.bo, "text": "Bo is Ada's older brother."}])
+        self.assertEqual(seen["worlds"][0]["bonds"], [{"a": self.ada, "b": self.bo, "text": "Bo is Ada's older brother."}])
         self.assertEqual(self.lives(self.bo), "The Arlow coast")          # spelled one way from now on
 
-    def test_everyone_is_told_of_the_world_and_a_tie_only_to_the_two_it_is_between(self):
+    def test_everyone_is_told_of_the_world_and_a_bond_only_to_the_two_it_is_between(self):
         self.save()
         for cid, told in ((self.ada, True), (self.bo, True), (self.cy, False)):
             self.script("Quiet enough.", purpose="chat")
@@ -579,11 +579,11 @@ class WorldPageTests(InAWorld, Base):
         self.assertIn("A pub with a bad stove.", next(c for c in reversed(self.model.calls) if c[0] == "chat")[1])
 
     def test_people_are_moved_in_and_out(self):
-        self.save(join=[self.eve], ties=[{"a": self.eve, "b": self.cy, "text": "Eve owes Cy money."}], leave=[self.bo])
+        self.save(join=[self.eve], bonds=[{"a": self.eve, "b": self.cy, "text": "Eve owes Cy money."}], leave=[self.bo])
         self.assertEqual((self.lives(self.eve), self.lives(self.bo)), ("The Arlow coast", ""))
-        status, seen = self.save(leave=[self.cy], ties=[{"a": self.eve, "b": self.cy, "text": "Eve owes Cy money."}])
+        status, seen = self.save(leave=[self.cy], bonds=[{"a": self.eve, "b": self.cy, "text": "Eve owes Cy money."}])
         self.assertEqual(status, 400)
-        self.assertIn("Cy has a tie here", seen["error"]["message"])
+        self.assertIn("Cy has a bond here", seen["error"]["message"])
         self.assertEqual(self.lives(self.cy), "The Arlow coast")           # none of it was done
 
     def test_a_new_name_goes_on_every_card(self):
@@ -594,35 +594,35 @@ class WorldPageTests(InAWorld, Base):
         self.assertEqual(self.ask("/api/worlds/save", {"name": "ARLOW"})[0], 400)          # there is one already
         self.assertEqual(self.save()[0], 400)                                              # and the old one is gone
 
-    def test_a_tie_rests_while_one_of_them_is_away_and_goes_when_one_is_removed(self):
+    def test_a_bond_rests_while_one_of_them_is_away_and_goes_when_one_is_removed(self):
         from pach import world
         self.save()
         self.store.change_card(self.bo, {"world": "The Belt"}, "by hand")
-        self.assertEqual(world.ties(self.store, self.store.get_character(self.ada)), [])
-        self.save(ties=[])                                                 # the page did not show it
+        self.assertEqual(world.bonds(self.store, self.store.get_character(self.ada)), [])
+        self.save(bonds=[])                                                 # the page did not show it
         self.store.change_card(self.bo, {"world": "The Arlow coast"}, "by hand")
-        self.assertEqual([t["name"] for t in world.ties(self.store, self.store.get_character(self.ada))], ["Bo"])
+        self.assertEqual([t["name"] for t in world.bonds(self.store, self.store.get_character(self.ada))], ["Bo"])
         self.assertEqual(self.ask(f"/api/characters/{self.bo}/remove", {"name": "Bo"})[0], 200)
-        self.assertEqual(self.store.setting("worlds")["the arlow coast"]["ties"], [])
+        self.assertEqual(self.store.setting("worlds")["the arlow coast"]["bonds"], [])
 
     def test_a_world_is_removed_only_when_nobody_lives_there(self):
         self.save()
         self.assertEqual(self.ask("/api/worlds/remove", {"key": "the arlow coast"})[0], 400)
-        self.save(leave=[self.ada, self.bo, self.cy], ties=[])
+        self.save(leave=[self.ada, self.bo, self.cy], bonds=[])
         self.assertEqual(self.ask("/api/worlds/remove", {"key": "the arlow coast"})[1]["worlds"], [])
         self.assertEqual(self.ask("/api/worlds/remove", {"key": "the arlow coast"})[0], 404)
 
     def test_what_will_not_do_is_said_and_nothing_is_kept(self):
         for bad in ({"name": " "}, {"about": "x" * 2001}, {"places": "Skerry"}, {"places": [{"name": "", "about": "A pub."}]},
                     {"places": [{"name": "The Gull"}, {"name": "gull"}]}, {"places": [{"name": f"p{i}"} for i in range(31)]},
-                    {"ties": [{"a": self.ada, "b": self.ada, "text": "Herself."}]}, {"ties": [{"a": self.ada, "b": 99, "text": "Who?"}]},
-                    {"ties": [{"a": self.ada, "text": "Nobody."}]}, {"join": [99]}, {"join": [True]}, {"key": "nowhere"}):
+                    {"bonds": [{"a": self.ada, "b": self.ada, "text": "Herself."}]}, {"bonds": [{"a": self.ada, "b": 99, "text": "Who?"}]},
+                    {"bonds": [{"a": self.ada, "text": "Nobody."}]}, {"join": [99]}, {"join": [True]}, {"key": "nowhere"}):
             self.assertEqual(self.save(**bad)[0], 400, bad)
         self.assertIsNone(self.store.setting("worlds"))
 
     def test_in_a_full_world_the_ones_last_spoken_to_come_first_and_somebody_new_is_always_there(self):
         more = [self.store.create_character(n, {"name": n, "world": "The Arlow coast"}) for n in ("Di", "Fay", "Gus")]
-        self.save(join=[], ties=[{"a": self.ada, "b": more[2], "text": "Gus is Ada's uncle."}])
+        self.save(join=[], bonds=[{"a": self.ada, "b": more[2], "text": "Gus is Ada's uncle."}])
         near = lambda: [n["name"] for n in self.engine._near(self.store.get_character(self.ada), 4)]
         self.assertEqual(near()[0], "Gus")
         for cid in (self.bo, self.cy, more[0], more[1]):
@@ -634,7 +634,7 @@ class CastTests(InAWorld, Base):
     """People with no card, people proposed by the model, and cards written for them."""
 
     ODRAN = {"id": "f1", "name": "Odran Pike", "about": "Sells rope and talks too much."}
-    TIE = {"b": "f1", "text": "Odran owes Ada forty pounds."}
+    BOND = {"b": "f1", "text": "Odran owes Ada forty pounds."}
 
     def setUp(self):
         super().setUp()
@@ -646,7 +646,7 @@ class CastTests(InAWorld, Base):
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def folk(self, **more):
-        return self.save(**{"folk": [self.ODRAN], "ties": [{"a": self.ada, **self.TIE}], **more})
+        return self.save(**{"folk": [self.ODRAN], "bonds": [{"a": self.ada, **self.BOND}], **more})
 
     def one(self):
         return self.ask("/api/worlds")[1]["worlds"][0]
@@ -659,9 +659,9 @@ class CastTests(InAWorld, Base):
             time.sleep(0.02)
         self.fail("the work never ended")
 
-    def suggest(self, people, ties=(), **body):
+    def suggest(self, people, bonds=(), **body):
         self.script(json.dumps({"people": people}), purpose="cast")
-        self.script(json.dumps({"ties": list(ties)}), purpose="ties")
+        self.script(json.dumps({"bonds": list(bonds)}), purpose="bonds")
         self.assertEqual(self.ask("/api/worlds/cast", {"key": "the arlow coast", "count": 4, "wish": "A publican.", **body})[0], 200)
         return self.finished()
 
@@ -692,7 +692,7 @@ class CastTests(InAWorld, Base):
         ideas = self.one()["ideas"]
         self.assertEqual([(p["name"], p["about"]) for p in ideas["people"]],
                          [("Maud Finch", "Runs the Gull. Is selling up. Aged 61."), ("Joss Reed", "New in town, 35, mends engines.")])
-        self.assertEqual([t["text"] for t in ideas["ties"]],            # nothing new between those who were there before
+        self.assertEqual([t["text"] for t in ideas["bonds"]],            # nothing new between those who were there before
                          ["Maud taught Ada to swim.", "Joss Reed and Maud Finch: They do not speak."])
         asked = next(c for c in self.model.calls if c[0] == "cast")
         for there in ("A cold coast. Rory rents", "- Ada: Ada keeps the light.", "A publican.", "The Gull (A pub with a bad stove.)"):
@@ -712,7 +712,7 @@ class CastTests(InAWorld, Base):
             self.assertEqual(self.ask("/api/worlds/cast", {"key": "the arlow coast", **bad})[0], 400)
         self.assertEqual(self.ask("/api/worlds/cast", {"key": "nowhere", "count": 2})[0], 404)
 
-    def test_a_card_is_written_and_they_become_a_character_with_their_ties(self):
+    def test_a_card_is_written_and_they_become_a_character_with_their_bonds(self):
         self.folk()
         self.parts()
         self.assertEqual(self.write("f1")[0], 200)
@@ -720,7 +720,7 @@ class CastTests(InAWorld, Base):
         self.assertEqual((work["failed"], [m["name"] for m in work["made"]]), (None, ["Odran Pike"]))
         cid = work["made"][0]["id"]
         w = self.one()
-        self.assertEqual((w["folk"], w["ties"]), ([], [{"a": self.ada, "b": cid, "text": "Odran owes Ada forty pounds."}]))
+        self.assertEqual((w["folk"], w["bonds"]), ([], [{"a": self.ada, "b": cid, "text": "Odran owes Ada forty pounds."}]))
         card = self.store.get_character(cid)["seed_card"]
         self.assertEqual((card["world"], card["scenario"]), ("The Arlow coast", "Odran sold Rory a boat."))
         self.assertIn("{{user}}", (self.uploads / "odran-pike.json").read_text("utf-8"))
@@ -730,7 +730,78 @@ class CastTests(InAWorld, Base):
             self.assertIn(known, asked)
         # The page was open all the while, and still has him on its list: he is not there twice.
         self.assertEqual(self.folk()[0], 200)
-        self.assertEqual((self.one()["folk"], self.one()["ties"][0]["b"]), ([], cid))
+        self.assertEqual((self.one()["folk"], self.one()["bonds"][0]["b"]), ([], cid))
+
+    def test_a_bond_has_scores_told_in_words_and_can_be_with_the_user(self):
+        pair = {"a": self.ada, "b": self.bo, "text": "Bo is Ada's older brother"}
+        seen = self.save(bonds=[{**pair, "affection": 80, "trust": 20}, {"a": "you", "b": self.ada, "text": "Rory once lost Ada's boat.", "trust": 0},
+                                {"a": self.cy, "b": "you", "text": "", "affection": 100}])[1]
+        self.assertEqual(seen["worlds"][0]["bonds"][0], {**pair, "affection": 80, "trust": 20})
+        self.assertEqual(seen["user"], "Rory")
+        told = lambda cid: self.engine._perceive(self.store.get_character(cid), "timer", {})
+        ada = told(self.ada)
+        self.assertIn("- You and Rory: Rory once lost Ada's boat. Between you there is no trust at all.\n"
+                      "- You and Bo: Bo is Ada's older brother. Between you there is real fondness and little trust.", ada)
+        self.assertIn("- You and Rory: Between you there is deep affection.", told(self.cy))
+        self.assertNotIn("Rory once lost", told(self.bo))
+        # What the scores mean for how she behaves comes last, and only of whoever she is with.
+        self.script("Evening.", purpose="chat")
+        self.engine.chat(self.ada, "Evening.")
+        said = "\n".join(map(str, next(c for c in reversed(self.model.calls) if c[0] == "chat")[1:]))
+        self.assertIn("You do not trust Rory at all.", said[said.index("## Before you answer"):])
+        self.assertNotIn("You are fond of Bo", said)
+        ada, bo = self.store.get_character(self.ada), self.store.get_character(self.bo)
+        self.assertTrue(self.engine._meet_system(ada, bo, "the Gull", False).endswith(
+            "## How you are with Bo\nYou are fond of Bo, and glad to see them. Whatever else you feel, you do not quite trust Bo. "
+            "Asked for a favour or a loan, you do not agree: you ask what it is for, or find a reason not to. You keep private things to yourself."))
+        gid = self.ask("/api/groups", {"members": [self.ada, self.bo]})[1]["id"]
+        self.script("Evening, both.", purpose="chat")
+        self.engine.group_say(self.ada, gid)
+        said = str(next(c for c in reversed(self.model.calls) if c[0] == "chat")[1])
+        for one in ("You do not trust Rory at all.", "You are fond of Bo"):
+            self.assertIn(one, said)
+        for bad in ({**pair, "trust": 101}, {**pair, "trust": -1}, {**pair, "affection": "80"}, {**pair, "affection": True}, {**pair, "trust": 4.5},
+                    {"a": "you", "b": "you", "text": "Alone."}):
+            self.assertEqual(self.save(bonds=[bad])[0], 400, bad)
+        self.assertIn("two bonds", self.save(bonds=[pair, {"a": self.bo, "b": self.ada, "text": "Again."}])[1]["error"]["message"])
+        self.assertEqual(len(self.one()["bonds"]), 3)
+
+    def test_what_was_written_as_ties_is_kept_as_bonds(self):
+        self.save()
+        kept = self.store.setting("worlds")
+        w = kept["the arlow coast"]
+        w["ties"], w["ideas"] = w.pop("bonds"), {"people": [], "ties": []}
+        self.store.set_setting("worlds", kept)
+        self.assertEqual(self.one()["bonds"][0]["text"], "Bo is Ada's older brother.")
+        self.assertEqual(self.one()["ideas"], {"people": [], "bonds": []})
+        self.assertIn("You and Bo: Bo is Ada's older brother.\n", self.engine._perceive(self.store.get_character(self.ada), "timer", {}))
+        status, said = self.save(ties=[])                 # a page opened before the update would lose what it does not know of
+        self.assertEqual((status, "Reload the page" in said["error"]["message"]), (400, True))
+
+    def test_a_bond_with_the_user_goes_with_somebody_from_mini_card_to_character(self):
+        bond = {"a": "you", "b": "f1", "text": "Odran taught Rory to sail.", "affection": 70, "trust": 90}
+        self.folk(bonds=[bond])
+        self.script("Looks: Forty.\nManner: Loud.", "Looks: Fifty.\nManner: Loud.", purpose="mini")
+        for bonds, stranger in (([bond], False), ([], True)):
+            self.folk(bonds=bonds)
+            self.ask("/api/worlds/cards", {"key": "the arlow coast", "ids": ["f1"], "mini": True})
+            self.finished()
+            asked = next(c for c in reversed(self.model.calls) if c[0] == "mini")
+            self.assertEqual("does not know much of" in asked[1], stranger)
+            self.assertEqual("- with Rory: Odran taught Rory to sail. Between them there is real fondness and complete trust." in asked[2], not stranger)
+        self.folk(bonds=[bond])
+        self.parts()
+        self.write("f1")
+        cid = self.finished()["made"][0]["id"]
+        self.assertEqual(self.one()["bonds"], [{**bond, "b": cid}])
+        self.store.delete_character(cid)
+
+    def test_proposed_bonds_come_with_scores(self):
+        self.save()
+        self.suggest([{"name": "Maud Finch", "age": 61, "who": "Runs the Gull."}],
+                     [{"a": "Maud Finch", "b": "Ada", "text": "Maud taught Ada to swim.", "affection": 140, "trust": 30},
+                      {"a": "Maud Finch", "b": "Bo", "text": "Maud barred Bo.", "affection": "low"}])
+        self.assertEqual([(b.get("affection"), b.get("trust")) for b in self.one()["ideas"]["bonds"]], [(100, 30), (None, None)])
 
     MINI = "Looks: Forty, red beard.\nManner: Loud and kind.\nTalks: In sales patter.\nSays: \"Rope?\" \"Always rope.\""
 
@@ -822,7 +893,7 @@ class CastTests(InAWorld, Base):
 
     def test_taken_off_the_list_they_leave_their_groups(self):
         both, alone = self.seat(self.ada, self.bo), self.ask("/api/groups", {"members": ["f1"]})[1]["id"]
-        self.save(folk=[], ties=[])
+        self.save(folk=[], bonds=[])
         self.assertEqual(self.store.group(both)["members"], [self.ada, self.bo])
         self.assertIsNone(self.store.group(alone))
 
@@ -840,7 +911,7 @@ class CastTests(InAWorld, Base):
     def test_a_card_added_by_hand_takes_over_from_the_line_about_them(self):
         self.folk()
         cid = self.store.create_character("Odran Pike", {"name": "Odran Pike", "world": "The Arlow coast"})
-        self.assertEqual((self.one()["folk"], self.one()["ties"][0]["b"]), ([], cid))
+        self.assertEqual((self.one()["folk"], self.one()["bonds"][0]["b"]), ([], cid))
         told = self.engine._perceive(self.store.get_character(self.ada), "timer", {})
         self.assertNotIn("Others who live there", told)
         self.assertIn("You and Odran Pike: Odran owes Ada", told)
@@ -878,7 +949,7 @@ class CastTests(InAWorld, Base):
         for bad in ([{"id": "f1", "name": "", "about": "Who?"}], [self.ODRAN, self.ODRAN], [{**self.ODRAN, "id": 1}],
                     [self.ODRAN, {**self.ODRAN, "id": "f2"}], "Odran"):
             self.assertEqual(self.folk(folk=bad)[0], 400, bad)
-        self.assertEqual(self.folk(folk=[])[0], 400)                    # a tie with somebody no longer on it
+        self.assertEqual(self.folk(folk=[])[0], 400)                    # a bond with somebody no longer on it
 
 
 class RemoveTests(Base):

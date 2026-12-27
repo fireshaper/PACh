@@ -86,12 +86,14 @@ Looks: age, build, face and what they usually wear, in one short sentence.
 Manner: how they are with people, and what they want, in one or two short sentences.
 Talks: how they speak: their turns of phrase, how much they say, what they steer clear of. One short sentence.
 Says: two things {name} might say, in quotation marks, in their own voice and on different subjects.
-Keep to what is given. Where it leaves something open, decide it, and be specific. Nothing about {user}, a real person {name} does not know much of."""
+Keep to what is given. Where it leaves something open, decide it, and be specific."""
+STRANGER = " Nothing about {user}, a real person {name} does not know much of."
 
 
-def mini(model, name: str, idea: str, user: str) -> str:
-    """Have the model write a mini card in one go: a few lines on how somebody looks, is and talks."""
-    text = model.complete("mini", MINI.format(name=name, user=user), idea + f"\n\n# Now write {name}'s mini card").text
+def mini(model, name: str, idea: str, user: str, knows: bool = False) -> str:
+    """Have the model write a mini card in one go: a few lines on how somebody looks, is and talks.
+    `knows` is whether something is written of what is between them and the user."""
+    text = model.complete("mini", (MINI if knows else MINI + STRANGER).format(name=name, user=user), idea + f"\n\n# Now write {name}'s mini card").text
     text = re.sub(r"[*#`]+", "", text)
     kept = [" ".join(l.split()) for l in text.splitlines() if l.strip()]
     first = next((i for i, l in enumerate(kept) if re.match(r"(?i)(looks|manner|talks|says)\s*:", l)), None)

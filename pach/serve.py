@@ -1709,7 +1709,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             return mentioned.view(store, calls_you(), waiting)
 
         def _worlds(self) -> dict:
-            return {**written.view(store), "work": cast.view() if cast else {"busy": False}}
+            return {**written.view(store), "user": calls_you(), "scale": written.SCALE, "steps": written.STEPS, "work": cast.view() if cast else {"busy": False}}
 
         def _world(self, do: str) -> None:
             """The World page's buttons: Save, Remove for a world nobody lives in, and those of its cast:

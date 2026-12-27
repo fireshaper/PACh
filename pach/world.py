@@ -1,18 +1,23 @@
-"""What the user has written down about a world: what it is, its places, and how its people are tied.
+"""What the user has written down about a world: what it is, its places, and the bonds between its people.
 
 A world is a name on characters' cards; two whose cards name the same one can reach each other. What is
 written here is kept beside the cards, once, so everyone in the world is told the same thing: what the
-world is and where its places are. A tie is told to the two it is between, and to nobody else.
+world is and where its places are. A bond is told to the two it is between, and to nobody else.
 
 A world can also hold people with no card: everyone there knows of them, but they have no days of their
 own and cannot be written to. One of them becomes a character by being given a card (cast.py, or a card
-of the same name added by hand), and their ties go with them.
+of the same name added by hand), and their bonds go with them.
 
 Between the two is a mini card: a few lines on how somebody with no card looks and talks. It is enough
 for them to speak in a group conversation (group.py), and nothing more: they have no days and remember
 nothing outside that conversation. Given a card of their own, they take their place in it with them.
 
-A tie is kept with the characters' numbers, or "f1", "f2" for somebody with no card. It is out of use,
+A bond says what is between two people, and how much affection and trust there is, each from 0 to 100
+and the same for both. The scores are the user's to set, and stay where they were put; the two are told
+them in words, since a number in front of a character is a number they will say. The user can be one of
+the two. A score nobody has set is left out, and the words speak for themselves.
+
+A bond is kept with the characters' numbers, "f1", "f2" for somebody with no card, or "you" for the user. It is out of use,
 not gone, while one of the two lives in another world, and it goes when either is removed.
 """
 
@@ -25,11 +30,25 @@ from .cards import fill_macros
 from .store import CharacterConfig, RecordStore
 
 SETTING = "worlds"           # {key: {"name", "about", "places": [{"name", "about"}], "folk": [{"id", "name", "about", "mini"}],
-#                               "ties": [{"a", "b", "text"}], "ideas": {"people", "ties"} waiting to be looked over}}
+#                               "bonds": [{"a", "b", "text", "affection", "trust"}], "ideas": {"people", "bonds"} waiting to be looked over}}
 NAME, ABOUT, PLACE, LINE = 80, 2000, 60, 300      # characters in a name, a description, a place's name, a line about one
 MINI = 1200                  # characters in a mini card
-PLACES, TIES, FOLK = 30, 60, 40        # in one world
-TOLD = 2400                  # characters of ties one character is told
+PLACES, BONDS, FOLK = 30, 120, 40        # in one world
+TOLD = 2400                  # characters of bonds one character is told
+YOU = "you"                  # the user's end of a bond
+SCORES = ("affection", "trust")
+SCALE = {"affection": ["open dislike", "little warmth", "neither warmth nor coldness", "real fondness", "deep affection"],
+         "trust": ["no trust at all", "little trust", "some trust", "a good deal of trust", "complete trust"]}
+# What a score means for how one treats the other. A small model told only "there is no trust" agrees to anything.
+SHOWS = {"affection": ["You cannot stand {name}. You are short and cold with them, and do them no favours.",
+                       "You do not much like {name}. You are polite at best, and offer nothing.", "",
+                       "You are fond of {name}, and glad to see them.",
+                       "{name} is very dear to you, and you are warm with them."],
+         "trust": ["You do not trust {name} at all. You refuse to lend them anything, do them favours that could cost you or tell them anything private, and you doubt what they say.",
+                   "Whatever else you feel, you do not quite trust {name}. Asked for a favour or a loan, you do not agree: you ask what it is for, or find a reason not to. You keep private things to yourself.", "",
+                   "You trust {name}, and take them at their word.",
+                   "You trust {name} completely, and would tell them anything."]}
+STEPS = [15, 40, 60, 85]     # where each of those words gives way to the next
 _lock = threading.Lock()
 
 
@@ -39,7 +58,28 @@ def key(name) -> str:
 
 
 def _all(store: RecordStore) -> dict:
-    return store.setting(SETTING) or {}
+    kept = store.setting(SETTING) or {}
+    for w in kept.values():
+        for part in (w, w.get("ideas") or {}):
+            if "ties" in part:                    # what bonds were called before 1.3
+                part["bonds"] = part.pop("ties")
+    return kept
+
+
+def _level(score: int) -> int:
+    return sum(score >= step for step in STEPS)
+
+
+def feeling(bond: dict, of: str = "you") -> str:
+    """The scores of a bond in words, "" if it has none: "Between you there is real fondness and little trust."."""
+    said = [SCALE[s][_level(bond[s])] for s in SCORES if bond.get(s) is not None]
+    return f"Between {of} there is {' and '.join(said)}." if said else ""
+
+
+def told(bond: dict, of: str = "you") -> str:
+    """A bond as it is told to somebody: what is written of it, then the scores."""
+    text = bond["text"] + ("" if not bond["text"] or bond["text"][-1] in ".!?\"'”’)" else ".")
+    return " ".join(t for t in (text, feeling(bond, of)) if t)
 
 
 def _living(store: RecordStore) -> list[dict]:
@@ -62,18 +102,18 @@ def view(store: RecordStore) -> dict:
             out.setdefault(key(p["world"]), {"key": key(p["world"]), "name": p["world"], "about": "", "places": []})
     for k, w in out.items():
         w["people"] = [p["id"] for p in people if key(p["world"]) == k]
-        w["folk"], ties = _settled(kept.get(k, {}), {p["id"]: p["name"] for p in people if p["id"] in w["people"]})
-        there = {*w["people"], *(f["id"] for f in w["folk"])}
-        w["ties"] = [t for t in ties if t["a"] in there and t["b"] in there]
+        w["folk"], bonds = _settled(kept.get(k, {}), {p["id"]: p["name"] for p in people if p["id"] in w["people"]})
+        there = {YOU, *w["people"], *(f["id"] for f in w["folk"])}
+        w["bonds"] = [t for t in bonds if t["a"] in there and t["b"] in there]
     return {"worlds": sorted(out.values(), key=lambda w: w["key"]), "people": people}
 
 
 def _settled(w: dict, living: dict[int, str]) -> tuple[list[dict], list[dict]]:
-    """The people with no card, and the ties. One who has come to be a character living there, by a card
-    of the same name, is not listed twice: their ties are the character's."""
+    """The people with no card, and the bonds. One who has come to be a character living there, by a card
+    of the same name, is not listed twice: their bonds are the character's."""
     now = {f["id"]: cid for f in w.get("folk", []) for cid, name in living.items() if name.lower() == f["name"].lower()}
-    ties = [{**t, "a": now.get(t["a"], t["a"]), "b": now.get(t["b"], t["b"])} for t in w.get("ties", [])]
-    return [f for f in w.get("folk", []) if f["id"] not in now], [t for t in ties if t["a"] != t["b"]]
+    bonds = [{**t, "a": now.get(t["a"], t["a"]), "b": now.get(t["b"], t["b"])} for t in w.get("bonds", [])]
+    return [f for f in w.get("folk", []) if f["id"] not in now], [t for t in bonds if t["a"] != t["b"]]
 
 
 def one(store: RecordStore, which: str) -> dict | None:
@@ -81,9 +121,9 @@ def one(store: RecordStore, which: str) -> dict | None:
     return next((w for w in view(store)["worlds"] if w["key"] == which), None)
 
 
-def names(store: RecordStore, w: dict) -> dict:
-    """Everybody's name in a world `view` gave, by what a tie calls them."""
-    return {**{c["id"]: c["name"] for c in store.list_characters()}, **{f["id"]: f["name"] for f in w["folk"]}}
+def names(store: RecordStore, w: dict, user: str = "the user") -> dict:
+    """Everybody's name in a world `view` gave, by what a bond calls them."""
+    return {YOU: user, **{c["id"]: c["name"] for c in store.list_characters()}, **{f["id"]: f["name"] for f in w["folk"]}}
 
 
 def _line(value, most: int, what: str) -> str:
@@ -141,6 +181,8 @@ def save(store: RecordStore, body: dict) -> str:
             folk[-1]["mini"] = str(f["mini"] or "").strip()
             if len(folk[-1]["mini"]) > MINI:
                 raise ValueError(f"{who}'s mini card is over {MINI:,} characters")
+    if "ties" in body:
+        raise ValueError("PACh has been updated since this page was opened. Reload the page, and make the change again")
     was, now = str(body.get("key") or ""), key(name)
     with _lock:
         people = {p["id"]: p for p in _living(store)}
@@ -158,7 +200,7 @@ def save(store: RecordStore, body: dict) -> str:
         # Somebody taken out here may have been moved elsewhere meanwhile: then there is nothing to take out.
         leaving = {cid for cid in moves["leave"] if was and key(people[cid]["world"]) == was}
         here = ({cid for cid, p in people.items() if was and key(p["world"]) == was} - leaving) | set(moves["join"])
-        ties, listed = [], {f["id"]: f["name"] for f in folk}
+        bonds, listed = [], {f["id"]: f["name"] for f in folk}
         held = {f["id"]: f for f in kept.get(was, {}).get("folk", [])}
         gone = set(held) - set(listed)
         elsewhere = {f["id"] for k, w in kept.items() if k != was for f in w.get("folk", [])}
@@ -168,26 +210,33 @@ def save(store: RecordStore, body: dict) -> str:
             mini = f.pop("mini", held.get(f["id"], {}).get("mini"))
             if mini:
                 f["mini"] = mini
-        here_or = lambda x: (type(x) is int and x in people) or (type(x) is str and x in listed)
-        called = lambda x: listed[x] if type(x) is str else people[x]["name"]
-        for t in _list(body.get("ties", []), TIES, "ties"):
-            a, b, text = t.get("a"), t.get("b"), _line(t.get("text"), LINE, "a tie")
-            if not text:
+        here_or = lambda x: x == YOU or (type(x) is int and x in people) or (type(x) is str and x in listed)
+        called = lambda x: "you" if x == YOU else listed[x] if type(x) is str else people[x]["name"]
+        pairs = set()
+        for t in _list(body.get("bonds", []), BONDS, "bonds"):
+            a, b, text = t.get("a"), t.get("b"), _line(t.get("text"), LINE, "a bond")
+            scores = {s: t[s] for s in SCORES if t.get(s) is not None}
+            if any(type(v) is not int or not 0 <= v <= 100 for v in scores.values()):
+                raise ValueError("affection and trust go from 0 to 100")
+            if not text and not scores:
                 continue
             if not here_or(a) or not here_or(b):
-                raise ValueError("each tie is between two people: choose both")
+                raise ValueError("each bond is between two people: choose both")
             if a == b:
-                raise ValueError(f"{called(a)} is on both sides of a tie")
+                raise ValueError(f"{called(a)} {'are' if a == YOU else 'is'} on both sides of a bond")
+            if frozenset((a, b)) in pairs:
+                raise ValueError(f"{called(a)} and {called(b)} have two bonds here. Put it all in one")
+            pairs.add(frozenset((a, b)))
             away = [x for x in (a, b) if type(x) is int and x not in here]
             if away:
-                raise ValueError(f"{called(away[0])} has a tie here but does not live in this world")
-            ties.append({"a": a, "b": b, "text": text})
-        # A tie the page was not shown, because one of the two lives elsewhere just now, is kept for them.
+                raise ValueError(f"{called(away[0])} has a bond here but does not live in this world")
+            bonds.append({"a": a, "b": b, "text": text, **scores})
+        # A bond the page was not shown, because one of the two lives elsewhere just now, is kept for them.
         lived = {cid for cid, p in people.items() if was and key(p["world"]) == was}
         before = kept.pop(was, None) or {}
         shown = lambda x: x in lived or type(x) is str
-        ties += [t for t in before.get("ties", []) if not (shown(t["a"]) and shown(t["b"])) and not gone & {t["a"], t["b"]}]
-        kept[now] = {"name": name, "about": about, "places": places, "folk": folk, "ties": ties[:2 * TIES]}
+        bonds += [t for t in before.get("bonds", []) if not (shown(t["a"]) and shown(t["b"])) and not gone & {t["a"], t["b"]}]
+        kept[now] = {"name": name, "about": about, "places": places, "folk": folk, "bonds": bonds[:2 * BONDS]}
         if before.get("ideas") and body.get("settled") is not True:
             kept[now]["ideas"] = before["ideas"]
         store.set_setting(SETTING, kept)
@@ -255,7 +304,7 @@ def keep_ideas(store: RecordStore, which: str, ideas: dict | None) -> None:
         kept, w = _all(store), one(store, which)
         if not w:
             raise KeyError(which)
-        entry = kept.setdefault(which, {"name": w["name"], "about": "", "places": [], "folk": [], "ties": []})
+        entry = kept.setdefault(which, {"name": w["name"], "about": "", "places": [], "folk": [], "bonds": []})
         entry.pop("ideas", None)
         if ideas:
             entry["ideas"] = ideas
@@ -263,14 +312,14 @@ def keep_ideas(store: RecordStore, which: str, ideas: dict | None) -> None:
 
 
 def promote(store: RecordStore, which: str, fid: str, cid: int) -> None:
-    """Somebody with no card is a character now: their ties are the character's, and so is what they said
+    """Somebody with no card is a character now: their bonds are the character's, and so is what they said
     in group conversations, which the character then keeps a note of like anybody else who was there."""
     with _lock:
         kept = _all(store)
         w = kept.get(which)
         if w:
             w["folk"] = [f for f in w.get("folk", []) if f["id"] != fid]
-            for t in w["ties"]:
+            for t in w["bonds"]:
                 for side in "ab":
                     if t[side] == fid:
                         t[side] = cid
@@ -280,12 +329,12 @@ def promote(store: RecordStore, which: str, fid: str, cid: int) -> None:
 
 
 def forget(store: RecordStore, cid: int) -> None:
-    """A character is gone: so are their ties. Their number may be given to somebody else."""
+    """A character is gone: so are their bonds. Their number may be given to somebody else."""
     with _lock:
         kept = _all(store)
-        if any(cid in (t["a"], t["b"]) for w in kept.values() for t in w["ties"]):
+        if any(cid in (t["a"], t["b"]) for w in kept.values() for t in w["bonds"]):
             for w in kept.values():
-                w["ties"] = [t for t in w["ties"] if cid not in (t["a"], t["b"])]
+                w["bonds"] = [t for t in w["bonds"] if cid not in (t["a"], t["b"])]
             store.set_setting(SETTING, kept)
 
 
@@ -314,26 +363,26 @@ def _of(store: RecordStore, char: dict) -> dict | None:
     mine = key(char["seed_card"].get("world"))
     w = _all(store).get(mine) if mine else None
     if w and w.get("folk"):
-        w["folk"], w["ties"] = _settled(w, _here(store, mine))
+        w["folk"], w["bonds"] = _settled(w, _here(store, mine))
     return w
 
 
-def ties(store: RecordStore, char: dict) -> list[dict]:
-    """This character's ties to those who live in the same world: {"id", "name", "text"}."""
-    return _ties(store, char, _of(store, char))
+def bonds(store: RecordStore, char: dict) -> list[dict]:
+    """This character's bonds to those who live in the same world, and to the user: {"id", "name", "text", ...}."""
+    return _bonds(store, char, _of(store, char))
 
 
-def _ties(store: RecordStore, char: dict, w: dict | None) -> list[dict]:
-    mine = [t for t in w["ties"] if char["id"] in (t["a"], t["b"])] if w else []
+def _bonds(store: RecordStore, char: dict, w: dict | None) -> list[dict]:
+    mine = [t for t in w["bonds"] if char["id"] in (t["a"], t["b"])] if w else []
     if not mine:
         return []
-    here = {**_here(store, key(w["name"])), **{f["id"]: f["name"] for f in w.get("folk", [])}}
+    here = {**_here(store, key(w["name"])), **{f["id"]: f["name"] for f in w.get("folk", [])}, YOU: char["config"].user_name}
     out = []
     for t in mine:
         other = t["b"] if t["a"] == char["id"] else t["a"]
         if other in here:
-            out.append({"id": other, "name": here[other], "text": t["text"]})
-    return out
+            out.append({**{s: t.get(s) for s in SCORES}, "id": other, "name": here[other], "text": t["text"]})
+    return sorted(out, key=lambda t: t["id"] != YOU)         # the user first, so that one is never cut
 
 
 def block(store: RecordStore, char: dict) -> list[str]:
@@ -352,15 +401,23 @@ def block(store: RecordStore, char: dict) -> list[str]:
     if len(parts) == 1:
         parts = []
     known, used = [], 0
-    for t in _ties(store, char, w):
-        line = f"- You and {t['name']}: {fill(t['text'])}"
+    for t in _bonds(store, char, w):
+        line = f"- You and {t['name']}: {fill(told(t))}"
         if used + len(line) > TOLD:
             break
         known.append(line)
         used += len(line)
     if known:
-        parts += ["## Who people are to you", "\n".join(known), "These are true. Do not contradict them."]
+        parts += ["## Who people are to you", "\n".join(known), "These are true. Do not contradict them. Let them show in how you treat each of them."]
     return parts
+
+
+def stance(store: RecordStore, char: dict, present: list) -> list[str]:
+    """How this character treats those they are with, from the scores of their bonds. It goes last in a
+    prompt, where a small model heeds it."""
+    lines = [" ".join(line.format(name=b["name"]) for line in (SHOWS[s][_level(b[s])] for s in SCORES if b[s] is not None) if line)
+             for b in bonds(store, char) if b["id"] in present]
+    return [line for line in lines if line]
 
 
 def places(store: RecordStore, char: dict, text: str, most: int = 3) -> str:

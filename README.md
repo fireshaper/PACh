@@ -93,11 +93,14 @@ Characters who live in the same world can write to each other, meet, and share a
 - **People without a card**: everyone there knows of them, but they have no days of their own and cannot be
   written to. They are how a world gets full without wearing out the model server.
 - **Places**: a name, and a line on what everyone knows of it.
-- **Who they are to each other**: siblings, rivals, who owes whom. Both of the two know it, and nobody
-  else is told, so it is not the place for something one is hiding from the other.
+- **Bonds**: what is between two people (siblings, rivals, who owes whom), with a score from 0 to 100 for
+  **Affection** and one for **Trust**. You can have a bond with each of them too. Both of the two know it, and
+  nobody else is told, so it is not the place for something one is hiding from the other. The scores are what
+  the pair share; they are put to the characters in words, such as "real fondness and little trust", and stay
+  where you set them. One you have not set is left out.
 
-**Suggest people** has the model propose up to eight people who fit the world, and how they are tied to each
-other and to those already there. Change or drop any of them, and add the rest to the list. Nobody in the
+**Suggest people** has the model propose up to eight people who fit the world, and the bonds they have with each
+other and with those already there. Change or drop any of them, and add the rest to the list. Nobody in the
 world hears of them before that.
 
 Tick **Choose** beside those who should be more than a name. There are two sizes of card, both written by the
@@ -108,7 +111,7 @@ model from what the page says of them:
   no memory and no messages of their own.
 - **Full character**: a whole card, and a life like anybody else's. It is five or six requests, so allow
   several minutes for each; you can leave the page meanwhile. Somebody with a mini card can be made a full
-  character at any time: the new card is built on the mini one, and they keep their ties, their place in
+  character at any time: the new card is built on the mini one, and they keep their bonds, their place in
   group chats, and a memory of what was said there.
 
 Read a new card through on the character's Card tab. Four to eight full characters is a good start for one world.

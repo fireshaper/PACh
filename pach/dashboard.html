@@ -296,6 +296,12 @@ h2.band { margin-top: 30px; }
 #world .idea .tied { margin: 8px 0 0; color: var(--soft); font-size: 14px; }
 #world .mini { field-sizing: content; height: auto; max-height: none; min-height: 60px; margin: 6px 0 0; }
 #world .part select.count { flex: 0 0 auto; }
+#world .scores { margin-top: 10px; gap: 8px 24px; }
+#world .score { flex: 1 1 260px; display: grid; grid-template-columns: 74px 1fr; align-items: center; gap: 0 10px; font-size: 14px; }
+#world .score b { font-weight: 600; }
+#world .score input { width: 100%; min-width: 0; min-height: 28px; accent-color: var(--accent, #7db8d8); }
+#world .score input.unset { opacity: .45; }
+#world .score output { grid-column: 2; color: var(--soft); font-size: 13px; }
 #world .pick small { display: inline; color: var(--soft); }
 #wizard select.find { appearance: auto; }
 #setup .tools { margin-top: 22px; }
@@ -3033,8 +3039,8 @@ const worldDirty = () => Boolean(wld.form && JSON.stringify(wld.form) !== wld.wa
 function openWorld(key) {
   const w = (wld.all || []).find((x) => x.key === key);
   wld.key = w ? key : null;
-  wld.form = w ? { name: w.name, about: w.about, places: w.places.map((p) => ({ ...p })), folk: w.folk.map((p) => ({ ...p })), ties: w.ties.map((t) => ({ ...t })), people: [...w.people] }
-    : { name: '', about: '', places: [], folk: [], ties: [], people: [] };
+  wld.form = w ? { name: w.name, about: w.about, places: w.places.map((p) => ({ ...p })), folk: w.folk.map((p) => ({ ...p })), bonds: w.bonds.map((t) => ({ ...t })), people: [...w.people] }
+    : { name: '', about: '', places: [], folk: [], bonds: [], people: [] };
   wld.chosen = new Set();
   takeIdeas();
   wld.was = JSON.stringify(wld.form);
@@ -3044,14 +3050,14 @@ function openWorld(key) {
 function takeIdeas() {
   const w = (wld.all || []).find((x) => x.key === wld.key), now = w && w.ideas ? JSON.stringify([w.key, w.ideas]) : '';
   if (now === (wld.ideas ? wld.ideas.from : '')) return;
-  wld.ideas = now ? { from: now, ties: w.ideas.ties, people: w.ideas.people.map((p) => ({ ...p, was: p.name })) } : null;
+  wld.ideas = now ? { from: now, bonds: w.ideas.bonds, people: w.ideas.people.map((p) => ({ ...p, was: p.name })) } : null;
 }
 
 async function askWorlds(path, body) {
   const response = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' });
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error.message);
-  wld.all = answer.worlds; wld.people = answer.people; wld.work = answer.work;
+  wld.all = answer.worlds; wld.people = answer.people; wld.work = answer.work; wld.user = answer.user; wld.scale = answer.scale; wld.steps = answer.steps;
   takeIdeas(); watchWorld();
   return answer;
 }
@@ -3063,7 +3069,7 @@ async function loadWorlds() {
     if (!worldDirty()) openWorld(wld.all.some((w) => w.key === wld.key) ? wld.key : wld.all.length ? wld.all[0].key : null);
     else {      // half done when the page was left: anybody removed since is out of it
       const here = (id) => wld.people.some((p) => p.id === id), was = JSON.parse(wld.was);
-      for (const f of [wld.form, was]) { f.people = f.people.filter(here); f.ties = f.ties.filter((t) => [t.a, t.b].every((x) => typeof x === 'string' || here(x))); }
+      for (const f of [wld.form, was]) { f.people = f.people.filter(here); f.bonds = f.bonds.filter((t) => [t.a, t.b].every((x) => typeof x === 'string' || here(x))); }
       wld.was = JSON.stringify(was);
     }
   } catch (e) { worldFailed(e); }
@@ -3103,7 +3109,7 @@ function keepPlace(redraw) {
   const boxes = () => [...document.querySelectorAll('#world input, #world textarea, #world select')];
   const box = document.activeElement, all = boxes(), at = all.indexOf(box);
   const label = at < 0 ? null : box.getAttribute('aria-label') || box.id, nth = at < 0 ? 0 : all.filter((b) => (b.getAttribute('aria-label') || b.id) === label).indexOf(box);
-  const caret = at < 0 || box.tagName === 'SELECT' || box.type === 'checkbox' ? null : [box.selectionStart, box.selectionEnd, box.scrollTop];
+  const caret = at < 0 || box.tagName === 'SELECT' || ['checkbox', 'range'].includes(box.type) ? null : [box.selectionStart, box.selectionEnd, box.scrollTop];
   redraw();
   const now = at < 0 ? null : boxes().filter((b) => (b.getAttribute('aria-label') || b.id) === label)[nth];
   if (!now) return;
@@ -3126,7 +3132,7 @@ function writeCards(mini) {
   askCast('cards', () => ({ ids: [...wld.chosen], mini })).then(() => { if (wld.work.busy) { wld.chosen = new Set(); drawWorld(); } });
 }
 
-/** Those proposed and not passed over go on the list of people, with their ties, and are saved. */
+/** Those proposed and not passed over go on the list of people, with their bonds, and are saved. */
 async function acceptIdeas() {
   if (wld.busy) return;
   const f = wld.form, ids = {};
@@ -3135,17 +3141,17 @@ async function acceptIdeas() {
     f.folk.push({ id: ids[p.was], name: p.name, about: p.about });
   }
   const known = (name) => ids[name] || (wld.people.find((p) => f.people.includes(p.id) && p.name === name) || f.folk.find((p) => p.name === name) || {}).id;
-  for (const t of wld.ideas.ties) {
+  for (const t of wld.ideas.bonds) {
     const a = known(t.a), b = known(t.b);
     if (!a || !b) continue;
     let text = t.text;
     for (const p of wld.ideas.people) if (p.name !== p.was) text = text.split(p.was).join(p.name).split(p.was.split(' ')[0]).join(p.name.split(' ')[0]);
-    f.ties.push({ a, b, text });
+    f.bonds.push({ ...t, a, b, text });
   }
   await saveWorld(true);
   if (wld.bad) {      // not kept: the list goes back to how it was, and the proposals are still there
     f.folk = f.folk.filter((p) => !Object.values(ids).includes(p.id));
-    f.ties = f.ties.filter((t) => ![t.a, t.b].some((x) => Object.values(ids).includes(x)));
+    f.bonds = f.bonds.filter((t) => ![t.a, t.b].some((x) => Object.values(ids).includes(x)));
     drawWorld();
   }
 }
@@ -3162,7 +3168,7 @@ async function saveWorld(settled) {
   Object.assign(wld, { busy: true, note: null, bad: false });
   drawWorld();
   try {
-    const answer = await askWorlds('api/worlds/save', { key: wld.key || '', name: f.name, about: f.about, places: f.places, folk: f.folk, ties: f.ties, settled: settled === true,
+    const answer = await askWorlds('api/worlds/save', { key: wld.key || '', name: f.name, about: f.about, places: f.places, folk: f.folk, bonds: f.bonds, settled: settled === true,
       join: f.people.filter((id) => !before.includes(id)), leave: before.filter((id) => !f.people.includes(id)) });
     const chosen = wld.chosen;
     openWorld(answer.saved);
@@ -3188,23 +3194,23 @@ function drawCast() {
   const where = mine || !k.key ? '' : ` for ${((wld.all || []).find((w) => w.key === k.key) || { name: 'another world' }).name}`;
   const doing = !k.busy ? null : k.stopping ? 'Stopping once the model has finished what it is writing…'
     : ['cards', 'minis'].includes(k.doing) ? `Writing ${k.who}'s ${k.doing === 'minis' ? 'mini card' : 'card'}${where}${k.part ? `: ${k.part}` : ''}…${k.left ? ` ${k.left} more after this one.` : ''}`
-      : k.doing === 'ties' ? `Working out how they are tied${where}…` : `Thinking of people${where}…`;
+      : k.doing === 'bonds' ? `Working out the bonds between them${where}…` : `Thinking of people${where}…`;
   const made = (k.made || []).flatMap((m, i) => { const c = state.characters.find((x) => x.id === m.id); return c ? [i ? ', ' : '', el('a', { href: `#${addr(c)}/card` }, c.name)] : []; });
   return [el('h2', {}, ideas ? `Proposed (${ideas.people.length})` : 'Have the model think of people'),
     ideas ? rows(ideas.people.map((p) => {
       const field = (key, label, most, long) => el(long ? 'textarea' : 'input', { class: `find${long ? ' long' : ''}`, maxlength: String(most), autocomplete: 'off', rows: long ? '2' : null, 'aria-label': label, value: long ? null : p[key],
         oninput: (ev) => { p[key] = ev.target.value; } }, long ? p[key] : null);
-      const tied = ideas.ties.filter((t) => t.a === p.was || t.b === p.was);
+      const tied = ideas.bonds.filter((t) => t.a === p.was || t.b === p.was);
       return el('div', { class: 'row idea' }, el('div', { class: 'part' }, field('name', 'Name proposed', 60), field('about', 'Who they would be', 300, true),
         el('button', { class: 'chip', 'aria-label': `Not ${p.name}`, onclick: () => {
-          ideas.people = ideas.people.filter((x) => x !== p); ideas.ties = ideas.ties.filter((t) => !tied.includes(t));
+          ideas.people = ideas.people.filter((x) => x !== p); ideas.bonds = ideas.bonds.filter((t) => !tied.includes(t));
           if (ideas.people.length) drawWorld(); else askWorlds('api/worlds/forget-ideas', { key: wld.key }).catch(worldFailed).then(drawWorld);
         } }, 'Not this one')),
-        tied.map((t) => el('p', { class: 'tied' }, t.text)));
+        tied.map((t) => el('p', { class: 'tied' }, t.text, ...['affection', 'trust'].filter((s) => t[s] !== undefined).map((s) => ` · ${s} ${t[s]}`))));
     })) : null,
     ideas ? el('div', { class: 'tools' }, el('button', { class: 'chip on', disabled: wld.busy ? '' : null, onclick: acceptIdeas }, ideas.people.length === 1 ? 'Add them to the world' : `Add these ${ideas.people.length} to the world`),
       el('button', { class: 'chip', onclick: dropIdeas }, 'Throw them away')) : null,
-    ideas ? el('p', { class: 'hint' }, 'Change what you like. Nobody here knows of them until you add them. They go on the list above, with their ties, and none has a card yet.') : null,
+    ideas ? el('p', { class: 'hint' }, 'Change what you like. Nobody here knows of them until you add them. They go on the list above, with their bonds, and none has a card yet.') : null,
     ideas ? null : el('div', { class: 'field' }, el('label', { for: 'w-wish' }, 'What kind of people'),
       el('textarea', { id: 'w-wish', class: 'edit', rows: '3', maxlength: '1000', placeholder: 'Somebody who runs the pub, two people who cannot stand each other, a newcomer. Or nothing at all, and let the model decide.',
         oninput: (ev) => { wld.wish = ev.target.value; } }, wld.wish)),
@@ -3240,19 +3246,32 @@ function drawWorld() {
     onchange: (ev) => {
       if (ev.target.checked) f.people = wld.people.map((x) => x.id).filter((id) => id === p.id || f.people.includes(id));
       else {
-        const lost = f.ties.filter((t) => t.a === p.id || t.b === p.id);
-        if (lost.length && !confirm(`Take ${p.name} out of this world? ${lost.length === 1 ? 'The tie' : `The ${lost.length} ties`} they have here will go too.`)) { ev.target.checked = true; return; }
+        const lost = f.bonds.filter((t) => t.a === p.id || t.b === p.id);
+        if (lost.length && !confirm(`Take ${p.name} out of this world? ${lost.length === 1 ? 'The bond' : `The ${lost.length} bonds`} they have here will go too.`)) { ev.target.checked = true; return; }
         f.people = f.people.filter((id) => id !== p.id);
-        f.ties = f.ties.filter((t) => !lost.includes(t));
+        f.bonds = f.bonds.filter((t) => !lost.includes(t));
       }
       redraw();
     } }), el('span', {}, p.name, p.world && p.world.toLowerCase() !== (wld.key || '') ? el('small', {}, ` (now in ${p.world})`) : null));
-  const who = (t, side) => el('select', { class: 'find', 'aria-label': side === 'a' ? 'One of the two' : 'The other', onchange: (ev) => { t[side] = ev.target.value[0] === 'f' ? ev.target.value : Number(ev.target.value); changed(); } },
-    here.map((p) => el('option', { value: String(p.id), ...(t[side] === p.id ? { selected: '' } : {}) }, p.name)));
+  const who = (t, side) => el('select', { class: 'find', 'aria-label': side === 'a' ? 'One of the two' : 'The other', onchange: (ev) => { t[side] = /^\d/.test(ev.target.value) ? Number(ev.target.value) : ev.target.value; changed(); } },
+    [you, ...here].map((p) => el('option', { value: String(p.id), ...(t[side] === p.id ? { selected: '' } : {}) }, p.name)));
+  const you = { id: 'you', name: wld.user && wld.user !== 'the user' ? `You (${wld.user})` : 'You' };
+  const bonded = (a, b) => f.bonds.some((t) => [t.a, t.b].includes(a) && [t.a, t.b].includes(b));
+  const score = (t, s, label) => {      // one of a bond's two scores; not set until it is moved
+    const said = el('output', {});
+    const range = el('input', { type: 'range', min: '0', max: '100', step: '5', 'aria-label': label, value: String(t[s] ?? 50), oninput: (ev) => { t[s] = Number(ev.target.value); show(); changed(); } });
+    const show = () => {
+      const words = t[s] === undefined ? 'not set' : `${t[s]} · ${wld.scale[s][wld.steps.filter((n) => t[s] >= n).length]}`;
+      said.textContent = words; range.setAttribute('aria-valuetext', words); range.classList.toggle('unset', t[s] === undefined);
+    };
+    range.addEventListener('click', () => { if (t[s] === undefined) { t[s] = Number(range.value); show(); changed(); } });      // left in the middle on purpose
+    show();
+    return el('label', { class: 'score' }, el('b', {}, label), range, said);
+  };
   const pair = () => {      // the first two with nothing between them yet
     here.sort((x, y) => (typeof x.id === 'string') - (typeof y.id === 'string'));
-    for (const [i, a] of here.entries()) for (const b of here.slice(i + 1)) if (!f.ties.some((t) => [t.a, t.b].includes(a.id) && [t.a, t.b].includes(b.id))) return { a: a.id, b: b.id, text: '' };
-    return { a: here[0].id, b: here[1].id, text: '' };
+    for (const [i, a] of here.entries()) for (const b of here.slice(i + 1)) if (!bonded(a.id, b.id)) return { a: a.id, b: b.id, text: '' };
+    return null;
   };
   const empty = wld.key && !(wld.all.find((w) => w.key === wld.key) || { people: [] }).people.length;
   main.replaceChildren(el('div', { id: 'world' }, top,
@@ -3275,9 +3294,9 @@ function drawWorld() {
       el('label', { class: 'pick' }, el('input', { type: 'checkbox', 'aria-label': `Choose ${p.name || `person ${i + 1}`}`, ...(wld.chosen.has(p.id) ? { checked: '' } : {}),
         onchange: (ev) => { wld.chosen[ev.target.checked ? 'add' : 'delete'](p.id); keepPlace(drawWorld); } }), 'Choose'),
       el('button', { class: 'chip', 'aria-label': `Take out ${p.name || `person ${i + 1}`}`, onclick: () => {
-        const lost = f.ties.filter((t) => t.a === p.id || t.b === p.id);
-        if ((lost.length || p.mini) && !confirm(`Take ${p.name} out?${lost.length ? ` ${lost.length === 1 ? 'The tie' : `The ${lost.length} ties`} they have will go too.` : ''}${p.mini ? ' Their mini card is deleted, and they leave any group chat they are in.' : ''}`)) return;
-        f.folk.splice(f.folk.indexOf(p), 1); f.ties = f.ties.filter((t) => !lost.includes(t)); wld.chosen.delete(p.id); redraw();
+        const lost = f.bonds.filter((t) => t.a === p.id || t.b === p.id);
+        if ((lost.length || p.mini) && !confirm(`Take ${p.name} out?${lost.length ? ` ${lost.length === 1 ? 'The bond' : `The ${lost.length} bonds`} they have will go too.` : ''}${p.mini ? ' Their mini card is deleted, and they leave any group chat they are in.' : ''}`)) return;
+        f.folk.splice(f.folk.indexOf(p), 1); f.bonds = f.bonds.filter((t) => !lost.includes(t)); wld.chosen.delete(p.id); redraw();
       } }, 'Take out')),
       p.mini === undefined ? el('button', { class: 'mark', onclick: () => { p.mini = ''; redraw(); const all = document.querySelectorAll('#world .folk1'); all[i].querySelector('.mini').focus(); } }, 'Write a mini card yourself')
         : [el('small', {}, 'Mini card'), el('textarea', { class: 'edit mini', rows: '5', maxlength: '1200', 'aria-label': `${p.name || `Person ${i + 1}`}'s mini card`,
@@ -3294,18 +3313,22 @@ function drawWorld() {
       } }, wld.chosen.size === 1 ? 'Make a full character' : `Make ${wld.chosen.size} full characters`)] : null),
     el('p', { class: 'hint' }, 'Everyone who lives here knows of them, but they have no days of their own and cannot be written to. Choose somebody to give them a card:'),
     el('p', { class: 'hint' }, el('b', {}, 'Mini card: '), 'a few lines, written in one go. They can join a ', el('a', { href: `#${GROUP_NEW}` }, 'group chat'), ' and are quiet otherwise.'),
-    el('p', { class: 'hint' }, el('b', {}, 'Full character: '), 'a whole card and a life of their own. They keep their ties, their mini card is built on, and they remember the group chats they were in. Each asks the model server for something many times a day, so four to eight in a world is a good start.'),
+    el('p', { class: 'hint' }, el('b', {}, 'Full character: '), 'a whole card and a life of their own. They keep their bonds, their mini card is built on, and they remember the group chats they were in. Each asks the model server for something many times a day, so four to eight in a world is a good start.'),
     ...drawCast(),
     el('h2', {}, `Places (${f.places.length})`),
     f.places.length ? rows(f.places.map((p, i) => el('div', { class: 'row part place' }, box(p, 'name', 'Name of the place', 60, { placeholder: 'The Gull' }),
       box(p, 'about', 'What everyone knows of it', 300, { long: true, placeholder: 'The pub on the quay. Quiz on Thursdays, bad heating.' }), drop(f.places, p, p.name || `place ${i + 1}`)))) : null,
     el('div', { class: 'tools' }, el('button', { class: 'chip', disabled: f.places.length >= 30 ? '' : null, onclick: () => add(f.places, { name: '', about: '' }, 'place') }, '+ Add a place')),
     el('p', { class: 'hint' }, 'They all know the names. What you say of a place comes to mind when it is mentioned.'),
-    el('h2', {}, `Who they are to each other (${f.ties.length})`),
-    f.ties.length ? rows(f.ties.map((t) => el('div', { class: 'row part tie' }, who(t, 'a'), who(t, 'b'),
-      box(t, 'text', 'What is between them', 300, { long: true, placeholder: 'Emma is Noah\'s older sister. She lent him the money for the boat.' }), drop(f.ties, t, 'this tie')))) : null,
-    here.length > 1 ? el('div', { class: 'tools' }, el('button', { class: 'chip', disabled: f.ties.length >= 60 ? '' : null, onclick: () => add(f.ties, pair(), 'tie') }, '+ Add a tie')) : null,
-    el('p', { class: 'hint' }, here.length > 1 ? 'Use their names, so it is clear who is who. Both of them know it, and nobody else is told, so do not write here what one hides from the other.' : 'There have to be two or more people here first.'),
+    el('h2', {}, `Bonds (${f.bonds.length})`),
+    f.bonds.length ? rows(f.bonds.map((t) => el('div', { class: 'row bond' }, el('div', { class: 'part' }, who(t, 'a'), who(t, 'b'),
+      box(t, 'text', 'What is between them', 300, { long: true, placeholder: 'Emma is Noah\'s older sister. She lent him the money for the boat.' }), drop(f.bonds, t, 'this bond')),
+      el('div', { class: 'part scores' }, score(t, 'affection', 'Affection'), score(t, 'trust', 'Trust'))))) : null,
+    here.length ? el('div', { class: 'tools' },
+      here.length > 1 ? el('button', { class: 'chip', disabled: f.bonds.length >= 120 || !pair() ? '' : null, onclick: () => { const p = pair(); if (p) add(f.bonds, p, 'bond'); } }, '+ Add a bond') : null,
+      el('button', { class: 'chip', disabled: f.bonds.length >= 120 || !here.some((p) => !bonded('you', p.id)) ? '' : null,
+        onclick: () => { const p = here.find((x) => !bonded('you', x.id)); if (p) add(f.bonds, { a: 'you', b: p.id, text: '' }, 'bond'); } }, '+ Add a bond with you')) : null,
+    el('p', { class: 'hint' }, here.length ? 'Use names, so it is clear who is who. Both of the two know it, and nobody else is told, so do not write here what one hides from the other. Affection and trust are what the two share. They are told them in words, never as numbers, and the scores stay where you put them.' : 'Somebody has to live here first.'),
     el('div', { class: 'tools' }, save, empty ? el('button', { class: 'chip danger', onclick: removeWorld }, 'Remove this world') : null, note, dirty)));
   changed();
 }
