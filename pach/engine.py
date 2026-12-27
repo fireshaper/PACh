@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import ahead, calendar, cards, everyday, habits, holidays, memory, things
+from . import ahead, calendar, cards, everyday, habits, holidays, memory, things, world
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .pictures import ASKED as _PICTURE_ASKED
@@ -894,6 +894,7 @@ class TickEngine:
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
         parts += self._taught(char, "chat")
+        parts += world.block(self.store, char)
         lore = self._background(char, recent + " " + names + " " + group["place"], lines[-1]["text"] if lines else "")
         if lore:
             parts += ["## Background that may be relevant", lore]
@@ -1056,8 +1057,8 @@ class TickEngine:
         worlds: dict[str, dict] = {}
         for c in self.store.list_characters():
             char = self.store.get_character(c["id"])
-            world = " ".join(str(char["seed_card"].get("world") or "").split())
-            worlds.setdefault(world.lower() or f"~{c['id']}", {"world": world, "members": []})["members"].append(char)
+            named = " ".join(str(char["seed_card"].get("world") or "").split())
+            worlds.setdefault(named.lower() or f"~{c['id']}", {"world": named, "members": []})["members"].append(char)
         for key, found in worlds.items():
             members = found["members"]
             place = found["world"] or members[0]["name"]
@@ -1623,12 +1624,24 @@ class TickEngine:
                       "Nothing like these again: not the subject, and not the manner."]
         return parts
 
+    def _near(self, char: dict, most: int) -> list[dict]:
+        """Which of a well-peopled world she has in mind: those she was last in touch with, and always
+        one she has not spoken to yet, somebody she is tied to first."""
+        everyone = self.store.neighbours(char["id"])
+        if len(everyone) <= most:
+            return everyone
+        last = {n["id"]: (self.store.between(char["id"], n["id"], 1) or [{"id": 0}])[-1]["id"] for n in everyone}
+        tied = {t["id"] for t in world.ties(self.store, char)}
+        met = sorted((n for n in everyone if last[n["id"]]), key=lambda n: -last[n["id"]])
+        new = sorted((n for n in everyone if not last[n["id"]]), key=lambda n: n["id"] not in tied)
+        return (met[:most - 1] + new + met[most - 1:])[:most]
+
     def _peers_block(self, char: dict, chat: bool) -> list[str]:
         """The other characters in her world and what has passed between them. At a wake-up: who she
         can reach and where each exchange stands. In a reply to the user: what was said lately, as news."""
         cid, user = char["id"], char["config"].user_name
         now, parts = self.clock.now(), []
-        for n in (self.store.neighbours(cid) if self.peer_cap else [])[:4]:
+        for n in self._near(char, 4) if self.peer_cap else []:
             thread = self.store.between(cid, n["id"], 3 if chat else 6)
             said = "\n".join(f"- ({self._stamp(char, e['ts'], '%a %d %b, %H:%M')}) "
                              + (e["text"][:400] if e["provenance"] == "peer" else "You: " + e["text"].partition(": ")[2][:400])
@@ -1720,6 +1733,7 @@ class TickEngine:
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
         parts += self._taught(char, "chat")
+        parts += world.block(self.store, char)
         late: list[str] = []
         lore = self._background(char, " ".join(m["content"] for m in history[-4:]), history[-1]["content"])
         if lore:
@@ -2162,7 +2176,8 @@ class TickEngine:
         the message she is answering, is about in other words."""
         skip = memory.names(char["name"], char["config"].user_name)
         near = everyday.near(char["seed_card"], asked, f"{char['name']} {char['config'].user_name}")
-        lines = [cards.match_lore(char["seed_card"], text, near=near, most=everyday.MOST)]
+        lines = [cards.match_lore(char["seed_card"], text, near=near, most=everyday.MOST),
+                 world.places(self.store, char, text)]
         # What she saved herself carries its day, so "has finished" reads as then and not as now.
         # What the user pinned is how things are, whenever it was said.
         lines += [f"- {m['text']}" if m["pinned"] else f"- ({self._stamp(char, m['created_at'], '%d %b')}) {m['text']}"
@@ -2607,6 +2622,7 @@ class TickEngine:
                  "## Who you are", cards.card_block(char["seed_card"]) or char["name"]]
         if char["seed_card"].get("mes_example"):
             parts += ["## How you talk (examples)", char["seed_card"]["mes_example"][:1000]]
+        parts += world.block(self.store, char)
         about = next((n["about"] for n in self.store.neighbours(cid) if n["id"] == other["id"]), "")
         lore = self._background(char, other["name"] + " " + place)
         if about or lore:
@@ -3008,7 +3024,7 @@ class TickEngine:
             f"Trigger: {trigger} ({why}) {json.dumps(payload) if payload else ''}".rstrip(),
             "## Who you are",
             cards.card_block(card) or char["name"],
-        ]
+        ] + world.block(self.store, char)
         peers = self._peers_block(char, chat=False)
         # Their names go in with what is looked up, so what her card says of them is in front of her.
         lore = self._background(char, " ".join([e["text"] for e in chats[-4:] + life[-3:]]

@@ -83,6 +83,20 @@ If PACh does not start, `docker compose logs pach` shows why. An error about ope
 permission denied usually means the data folder has the wrong owner: repeat step 2, then
 `docker compose restart pach`.
 
+## Building a world
+
+Characters who live in the same world can write to each other, meet, and share a morning paper. The
+**Worlds** page is where you set one up:
+
+- **What it is**: a short description that everyone who lives there knows.
+- **People**: tick who lives there. A character lives in one world at a time.
+- **Places**: a name, and a line on what everyone knows of it.
+- **Who they are to each other**: siblings, rivals, who owes whom. Both of the two know it, and nobody
+  else is told, so it is not the place for something one is hiding from the other.
+
+Changing a world's name here changes it on every card. The description is sent to the model with every
+request, so a short paragraph works better than a page.
+
 ## Running a second PACh on the same machine
 
 Each one needs its own `PACH_NAME`, `PACH_PORT`, `KOKORO_PORT` and `PACH_DATA`, for example:

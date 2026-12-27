@@ -11,6 +11,7 @@ import re
 import threading
 import time
 
+from . import world as written
 from .engine import TickEngine
 from .store import RecordStore
 from .talk import MAX_TEXT, Busy
@@ -46,7 +47,9 @@ class Groups:
             key = " ".join(world.lower().split())
             if key:
                 seen.setdefault(key, {"world": world, "members": []})["members"].append({"id": c["id"], "name": c["name"]})
-        return [w for w in seen.values() if len(w["members"]) >= 2]
+        kept = self.store.setting(written.SETTING) or {}
+        return [{**w, "places": [p["name"] for p in kept.get(key, {}).get("places", [])]}
+                for key, w in seen.items() if len(w["members"]) >= 2]
 
     def listing(self) -> list[dict]:
         out = []

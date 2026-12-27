@@ -501,6 +501,130 @@ class SameWorldTests(Base):
         self.assertEqual([n["name"] for n in self.store.neighbours(self.ada)], ["Eve"])
 
 
+class WorldPageTests(Base):
+    """What the user writes down about a world, and which of its people are told what."""
+
+    def setUp(self):
+        super().setUp()
+        person = lambda name, about, lives: self.store.create_character(
+            name, {"name": name, "description": about, "world": lives, "lore": []}, CharacterConfig(user_name="Rory"))
+        self.ada = person("Ada", "Ada keeps the light.", "The Arlow coast")
+        self.bo = person("Bo", "Bo mends clocks.", "the arlow  coast")
+        self.cy = person("Cy", "Cy sells rope.", "The Arlow coast")
+        self.eve = person("Eve", "Eve flies cargo.", "")
+        self.server = make_server(self.store, self.engine, port=0)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (self.server.shutdown(), self.server.server_close()))
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def ask(self, path, body=None):
+        req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.load(resp)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.load(e)
+
+    def save(self, **more):
+        body = {"key": "the arlow coast", "name": "The Arlow coast", "about": "A cold coast. {{user}} rents a room there.",
+                "places": [{"name": "The Gull", "about": "A pub with a bad stove."}, {"name": "Skerry", "about": "A rock with a light."}],
+                "ties": [{"a": self.ada, "b": self.bo, "text": "Bo is Ada's older brother."}]}
+        return self.ask("/api/worlds/save", {**body, **more})
+
+    def lives(self, cid):
+        return self.store.get_character(cid)["seed_card"]["world"]
+
+    def test_a_world_named_on_cards_is_there_to_be_written_about(self):
+        _, seen = self.ask("/api/worlds")
+        self.assertEqual([(w["name"], w["people"], w["about"]) for w in seen["worlds"]],
+                         [("The Arlow coast", [self.ada, self.bo, self.cy], "")])
+        status, seen = self.save()
+        self.assertEqual((status, seen["saved"]), (200, "the arlow coast"))
+        self.assertEqual(seen["worlds"][0]["ties"], [{"a": self.ada, "b": self.bo, "text": "Bo is Ada's older brother."}])
+        self.assertEqual(self.lives(self.bo), "The Arlow coast")          # spelled one way from now on
+
+    def test_everyone_is_told_of_the_world_and_a_tie_only_to_the_two_it_is_between(self):
+        self.save()
+        for cid, told in ((self.ada, True), (self.bo, True), (self.cy, False)):
+            self.script("Quiet enough.", purpose="chat")
+            self.engine.chat(cid, "How is the Gull these days?")
+            said = next(c for c in reversed(self.model.calls) if c[0] == "chat")
+            text = "\n".join(map(str, said[1:]))
+            self.assertIn("A cold coast. Rory rents a room there.", text)
+            self.assertIn("The Gull; Skerry", text)
+            self.assertIn("The Gull: A pub with a bad stove.", text)
+            self.assertNotIn("A rock with a light.", text)                 # nobody spoke of it
+            self.assertEqual("Bo is Ada's older brother." in text, told)
+            self.assertEqual("Bo is Ada's older brother." in self.engine._perceive(self.store.get_character(cid), "timer", {}), told)
+        self.assertNotIn("Where you live", self.engine._perceive(self.store.get_character(self.eve), "timer", {}))
+        meet = self.engine._meet_system(self.store.get_character(self.ada), self.store.get_character(self.bo), "the Gull", False)
+        self.assertIn("You and Bo: Bo is Ada's older brother.", meet)
+        self.assertIn("A pub with a bad stove.", meet)
+
+    def test_a_group_knows_the_world(self):
+        from pach.group import Groups
+        self.save()
+        groups = Groups(self.store, self.engine)
+        self.assertEqual(groups.worlds()[0]["places"], ["The Gull", "Skerry"])
+        gid = groups.create([self.ada, self.cy], place="the Gull")["id"]
+        self.script("The stove is out again.", purpose="chat")
+        groups.send(gid, "Evening, Ada.")
+        self.assertIn("A pub with a bad stove.", next(c for c in reversed(self.model.calls) if c[0] == "chat")[1])
+
+    def test_people_are_moved_in_and_out(self):
+        self.save(join=[self.eve], ties=[{"a": self.eve, "b": self.cy, "text": "Eve owes Cy money."}], leave=[self.bo])
+        self.assertEqual((self.lives(self.eve), self.lives(self.bo)), ("The Arlow coast", ""))
+        status, seen = self.save(leave=[self.cy], ties=[{"a": self.eve, "b": self.cy, "text": "Eve owes Cy money."}])
+        self.assertEqual(status, 400)
+        self.assertIn("Cy has a tie here", seen["error"]["message"])
+        self.assertEqual(self.lives(self.cy), "The Arlow coast")           # none of it was done
+
+    def test_a_new_name_goes_on_every_card(self):
+        self.save()
+        self.assertEqual(self.save(name="Arlow")[1]["saved"], "arlow")
+        self.assertEqual({self.lives(c) for c in (self.ada, self.bo, self.cy)}, {"Arlow"})
+        self.assertEqual([w["key"] for w in self.ask("/api/worlds")[1]["worlds"]], ["arlow"])
+        self.assertEqual(self.ask("/api/worlds/save", {"name": "ARLOW"})[0], 400)          # there is one already
+        self.assertEqual(self.save()[0], 400)                                              # and the old one is gone
+
+    def test_a_tie_rests_while_one_of_them_is_away_and_goes_when_one_is_removed(self):
+        from pach import world
+        self.save()
+        self.store.change_card(self.bo, {"world": "The Belt"}, "by hand")
+        self.assertEqual(world.ties(self.store, self.store.get_character(self.ada)), [])
+        self.save(ties=[])                                                 # the page did not show it
+        self.store.change_card(self.bo, {"world": "The Arlow coast"}, "by hand")
+        self.assertEqual([t["name"] for t in world.ties(self.store, self.store.get_character(self.ada))], ["Bo"])
+        self.assertEqual(self.ask(f"/api/characters/{self.bo}/remove", {"name": "Bo"})[0], 200)
+        self.assertEqual(self.store.setting("worlds")["the arlow coast"]["ties"], [])
+
+    def test_a_world_is_removed_only_when_nobody_lives_there(self):
+        self.save()
+        self.assertEqual(self.ask("/api/worlds/remove", {"key": "the arlow coast"})[0], 400)
+        self.save(leave=[self.ada, self.bo, self.cy], ties=[])
+        self.assertEqual(self.ask("/api/worlds/remove", {"key": "the arlow coast"})[1]["worlds"], [])
+        self.assertEqual(self.ask("/api/worlds/remove", {"key": "the arlow coast"})[0], 404)
+
+    def test_what_will_not_do_is_said_and_nothing_is_kept(self):
+        for bad in ({"name": " "}, {"about": "x" * 2001}, {"places": "Skerry"}, {"places": [{"name": "", "about": "A pub."}]},
+                    {"places": [{"name": "The Gull"}, {"name": "gull"}]}, {"places": [{"name": f"p{i}"} for i in range(31)]},
+                    {"ties": [{"a": self.ada, "b": self.ada, "text": "Herself."}]}, {"ties": [{"a": self.ada, "b": 99, "text": "Who?"}]},
+                    {"ties": [{"a": self.ada, "text": "Nobody."}]}, {"join": [99]}, {"join": [True]}, {"key": "nowhere"}):
+            self.assertEqual(self.save(**bad)[0], 400, bad)
+        self.assertIsNone(self.store.setting("worlds"))
+
+    def test_in_a_full_world_the_ones_last_spoken_to_come_first_and_somebody_new_is_always_there(self):
+        more = [self.store.create_character(n, {"name": n, "world": "The Arlow coast"}) for n in ("Di", "Fay", "Gus")]
+        self.save(join=[], ties=[{"a": self.ada, "b": more[2], "text": "Gus is Ada's uncle."}])
+        near = lambda: [n["name"] for n in self.engine._near(self.store.get_character(self.ada), 4)]
+        self.assertEqual(near()[0], "Gus")
+        for cid in (self.bo, self.cy, more[0], more[1]):
+            self.store.add_event(self.ada, "peer", "To them: Hello.", meta={"with": cid})
+        self.assertEqual(near(), ["Fay", "Di", "Cy", "Gus"])
+
+
 class RemoveTests(Base):
     """Removing a character for good, from the dashboard."""
 

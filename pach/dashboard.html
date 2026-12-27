@@ -276,17 +276,23 @@ h2 .mark + .mark { margin-left: 12px; }
 .widget .none { margin: 0; text-align: left; font-size: 13px; }
 h2.band { margin-top: 30px; }
 #setup { max-width: 520px; }
-:is(#setup, #wizard, #writer) .field { margin: 18px 0 0; }
-:is(#setup, #wizard, #writer) .field label { display: block; font: 600 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--soft); margin-bottom: 5px; }
-:is(#setup, #wizard, #writer) .field .find { display: block; width: 100%; border-radius: 10px; padding: 9px 12px; font-size: 16px; }
-:is(#setup, #wizard, #writer) .field .hint { display: block; margin-top: 5px; }
+:is(#setup, #wizard, #writer, #world) .field { margin: 18px 0 0; }
+:is(#setup, #wizard, #writer, #world) .field label { display: block; font: 600 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--soft); margin-bottom: 5px; }
+:is(#setup, #wizard, #writer, #world) .field .find { display: block; width: 100%; border-radius: 10px; padding: 9px 12px; font-size: 16px; }
+:is(#setup, #wizard, #writer, #world) .field .hint { display: block; margin-top: 5px; }
 #writer .edit { min-height: 0; font: 15px/1.55 var(--serif); border-color: var(--line, var(--soft)); margin-bottom: 6px; }
 .row.folk { display: block; }
 .row.folk p { margin: 4px 0; }
 .row.folk summary { cursor: pointer; color: var(--soft); font: 13px var(--sans); }
 .row.folk blockquote { margin: 8px 0; padding-left: 12px; border-left: 2px solid var(--soft); font-size: 15px; }
 .row.folk blockquote small { display: block; color: var(--soft); }
-#wizard, #writer { max-width: 760px; }
+#wizard, #writer, #world { max-width: 760px; }
+#world .edit { min-height: 0; font: 15px/1.55 var(--serif); border-color: var(--line, var(--soft)); }
+#world .part { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#world .part .find { flex: 1 1 130px; min-width: 0; border-radius: 10px; padding: 9px 12px; font-size: 16px; }
+#world .part .long { flex: 3 1 260px; }
+#world .part select.find { appearance: auto; }
+#world .pick small { display: inline; color: var(--soft); }
 #wizard select.find { appearance: auto; }
 #setup .tools { margin-top: 22px; }
 .fresh { display: inline-block; font: 600 11px var(--sans); letter-spacing: .04em; color: var(--bg); background: var(--warn);
@@ -438,6 +444,7 @@ const SETTINGS = '!settings';      // the page for every character; no name make
 const WIZARD = '!setup';           // getting started: the servers PACh talks to, one at a time
 const alone = () => state.characters.length === 1;
 const everyName = () => (alone() ? 'Overview' : 'Everyone');      // what that page is called
+const WORLD = '!world';            // what is written about each world: its places, and who its people are to each other
 const EVERYONE = '!everyone';      // every character's feed, joined into one
 const GROUP = '!group-', GROUP_NEW = '!group-new';      // a group conversation's page, and the page that makes one
 /** Where a character is, after the #: their name in plain letters. One whose name has none, or comes out
@@ -584,6 +591,7 @@ function drawSide() {
       el('span', {}, el('b', {}, g.name), el('small', {}, g.last ? `${ago(g.last.ts)} · ${g.last.text}` : 'nothing said yet')))),
     state.characters.length > 1 ? el('button', { class: `add${sel === GROUP_NEW ? ' on' : ''}`,
       onclick: () => { location.hash = GROUP_NEW; } }, '+ New group') : null,
+    state.characters.length ? el('button', { class: `add${sel === WORLD ? ' on' : ''}`, onclick: () => { location.hash = WORLD; } }, 'Worlds') : null,
     el('button', { class: `add${sel === SETTINGS ? ' on' : ''}`, onclick: () => { location.hash = SETTINGS; } }, 'Settings'),
     el('button', { class: 'add', onclick: flipTheme, title: 'Kept on this browser' },
       document.documentElement.dataset.theme === 'dark' ? 'Light mode' : 'Dark mode'),
@@ -2144,7 +2152,8 @@ function field(c, key, title) {
       el('p', { class: text ? 'prose' : 'none' }, text || 'None named.'),
       el('p', { class: 'hint' }, !text ? `Give ${c.name} and another character the same world name here and they can get in touch with each other without you, a few times a day at most.`
         : c.neighbours.length ? `Also in this world, and able to get in touch with ${c.name}: ${c.neighbours.join(', ')}.`
-          : `No other character names this world yet. Give another the same name, spelled the same, and the two can get in touch.`)];
+          : `No other character names this world yet. Give another the same name, spelled the same, and the two can get in touch.`,
+        ' ', el('a', { href: `#${WORLD}`, onclick: () => { if (!worldDirty()) wld.key = text ? text.toLowerCase().split(/\s+/).join(' ') : null; } }, text ? 'Describe this world, its places and its people.' : 'Set up a world.'))];
   }
   if (key === 'looks') {
     return [el('h2', {}, title, el('button', { class: 'mark',
@@ -2998,8 +3007,8 @@ function drawNewGroup() {
   const section = (w) => {
     const ticks = w.members.map((m, i) => [m, el('input', { type: 'checkbox', ...(i < 6 ? { checked: '' } : {}) })]);
     const name = el('input', { class: 'find', autocomplete: 'off', 'aria-label': 'What to call the group', placeholder: 'What to call the group (optional)' });
-    const place = el('input', { class: 'find', autocomplete: 'off', 'aria-label': 'Where you all are', placeholder: 'Where you all are, such as: the harbour tavern (optional)' });
-    return [el('h2', {}, w.world),
+    const place = el('input', { class: 'find', autocomplete: 'off', 'aria-label': 'Where you all are', placeholder: 'Where you all are, such as: the harbour tavern (optional)', list: `places-${slug(w.world)}` });
+    return [el('h2', {}, w.world), el('datalist', { id: `places-${slug(w.world)}` }, (w.places || []).map((p) => el('option', { value: p }))),
       el('div', { class: 'rows' }, el('div', { class: 'row' }, ticks.map(([m, box]) => el('label', { class: 'pick' }, box, m.name)))),
       el('div', { class: 'tools' }, name, place,
         el('button', { class: 'chip on', onclick: () => makeGroup(w, ticks.filter(([, box]) => box.checked).map(([m]) => m.id), name.value, place.value) }, 'Start the group'))];
@@ -3007,9 +3016,137 @@ function drawNewGroup() {
   document.getElementById('main').replaceChildren(el('div', { id: 'newgroup' },
     el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'New group'),
       el('div', { class: 'sub' }, 'A conversation with two or more characters at once, all in one place with you.'))),
-    worlds.length ? worlds.flatMap(section) : el('p', { class: 'none' }, 'A group is for characters whose cards name the same world. Give two or more of them the same World on their Card tab, and they can be brought together here.'),
+    worlds.length ? worlds.flatMap(section) : el('p', { class: 'none' }, 'A group is for characters whose cards name the same world. Put two or more of them in one world on the Worlds page, and they can be brought together here.'),
     groupNote ? el('p', { class: 'hint bad' }, groupNote) : null,
     el('p', { class: 'hint' }, 'Each of them answers from their own card and memory, and keeps their own note of the conversation once it has gone quiet. When you name someone, they answer; when you name nobody, the one who has been quiet longest does; say "everyone" and they all do. Six at most: every line is a whole request to the model, and counts against that character\'s chat budget for the day.')));
+}
+
+/* ---- worlds: what each is, its places, and who its people are to each other ---- */
+let wld = { all: null, people: [], key: null, form: null, was: '', busy: false, note: null, bad: false };      // key: the world open, null for a new one
+const worldDirty = () => Boolean(wld.form && JSON.stringify(wld.form) !== wld.was);
+
+/** Put one world's words into the boxes; null for a new one. */
+function openWorld(key) {
+  const w = (wld.all || []).find((x) => x.key === key);
+  wld.key = w ? key : null;
+  wld.form = w ? { name: w.name, about: w.about, places: w.places.map((p) => ({ ...p })), ties: w.ties.map((t) => ({ ...t })), people: [...w.people] }
+    : { name: '', about: '', places: [], ties: [], people: [] };
+  wld.was = JSON.stringify(wld.form);
+}
+
+async function askWorlds(path, body) {
+  const response = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' });
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error.message);
+  wld.all = answer.worlds; wld.people = answer.people;
+  return answer;
+}
+const worldFailed = (e) => { wld.note = `${e.message[0].toUpperCase()}${e.message.slice(1)}.`; wld.bad = true; };
+
+async function loadWorlds() {
+  try {
+    await askWorlds('api/worlds');
+    if (!worldDirty()) openWorld(wld.all.some((w) => w.key === wld.key) ? wld.key : wld.all.length ? wld.all[0].key : null);
+    else {      // half done when the page was left: anybody removed since is out of it
+      const here = (id) => wld.people.some((p) => p.id === id), was = JSON.parse(wld.was);
+      for (const f of [wld.form, was]) { f.people = f.people.filter(here); f.ties = f.ties.filter((t) => here(t.a) && here(t.b)); }
+      wld.was = JSON.stringify(was);
+    }
+  } catch (e) { worldFailed(e); }
+  drawWorld();
+}
+
+function turnWorld(key) {
+  if (wld.busy || (worldDirty() && !confirm('Throw away what you have not saved?'))) return;
+  wld.note = null;
+  openWorld(key);
+  drawWorld();
+}
+
+async function saveWorld() {
+  if (wld.busy) return;
+  const f = wld.form, before = JSON.parse(wld.was).people;
+  Object.assign(wld, { busy: true, note: null, bad: false });
+  drawWorld();
+  try {
+    const answer = await askWorlds('api/worlds/save', { key: wld.key || '', name: f.name, about: f.about, places: f.places, ties: f.ties,
+      join: f.people.filter((id) => !before.includes(id)), leave: before.filter((id) => !f.people.includes(id)) });
+    openWorld(answer.saved);
+    wld.note = 'Saved. They know it from their next reply or wake-up.';
+  } catch (e) { worldFailed(e); }
+  wld.busy = false;
+  drawWorld();
+  refresh();
+}
+
+async function removeWorld() {
+  if (wld.busy || !confirm(`Remove ${JSON.parse(wld.was).name}?\n\nIts description and places are deleted. This cannot be undone.`)) return;
+  wld.note = null; wld.bad = false;
+  try { await askWorlds('api/worlds/remove', { key: wld.key }); openWorld(wld.all.length ? wld.all[0].key : null); } catch (e) { worldFailed(e); }
+  drawWorld();
+}
+
+function drawWorld() {
+  if (sel !== WORLD) return;      // an answer that came after the page was left
+  document.documentElement.style.removeProperty('--hue');
+  document.title = 'Worlds · PACh';
+  const main = document.getElementById('main'), f = wld.form;
+  const top = el('div', { class: 'head' }, el('div', {}, el('h1', {}, 'Worlds'),
+    el('div', { class: 'sub' }, 'Where your characters live, and who they are to each other.')));
+  const note = wld.note ? el('span', { class: wld.bad ? 'hint bad' : 'hint' }, wld.note) : null;
+  if (!f) return main.replaceChildren(el('div', { id: 'world' }, top, note || el('p', { class: 'hint' }, 'Loading…')));
+  const dirty = el('span', { class: 'hint' });
+  const save = el('button', { class: 'chip on', onclick: saveWorld }, wld.busy ? 'Saving…' : 'Save');
+  const changed = () => { const d = worldDirty(); dirty.textContent = d ? 'Not saved yet.' : ''; save.disabled = wld.busy || !d; };
+  const redraw = () => { wld.note = null; drawWorld(); };
+  const box = (of, field, label, most, more = {}) => el('input', { class: `find${more.long ? ' long' : ''}`, maxlength: String(most), autocomplete: 'off',
+    'aria-label': label, placeholder: more.placeholder || label, value: of[field], oninput: (ev) => { of[field] = ev.target.value; changed(); } });
+  const here = wld.people.filter((p) => f.people.includes(p.id));
+  const drop = (list, item, what) => el('button', { class: 'chip', 'aria-label': `Take out ${what}`, onclick: () => { list.splice(list.indexOf(item), 1); redraw(); } }, 'Take out');
+  const add = (list, item, mark) => { list.push(item); redraw(); const all = document.querySelectorAll(`#world .${mark} .find:first-child`); all[all.length - 1].focus(); };
+  const live = (p) => el('label', { class: 'pick' }, el('input', { type: 'checkbox', ...(f.people.includes(p.id) ? { checked: '' } : {}),
+    onchange: (ev) => {
+      if (ev.target.checked) f.people = wld.people.map((x) => x.id).filter((id) => id === p.id || f.people.includes(id));
+      else {
+        const lost = f.ties.filter((t) => t.a === p.id || t.b === p.id);
+        if (lost.length && !confirm(`Take ${p.name} out of this world? ${lost.length === 1 ? 'The tie' : `The ${lost.length} ties`} they have here will go too.`)) { ev.target.checked = true; return; }
+        f.people = f.people.filter((id) => id !== p.id);
+        f.ties = f.ties.filter((t) => !lost.includes(t));
+      }
+      redraw();
+    } }), el('span', {}, p.name, p.world && p.world.toLowerCase() !== (wld.key || '') ? el('small', {}, ` (now in ${p.world})`) : null));
+  const who = (t, side) => el('select', { class: 'find', 'aria-label': side === 'a' ? 'One of the two' : 'The other', onchange: (ev) => { t[side] = Number(ev.target.value); changed(); } },
+    here.map((p) => el('option', { value: String(p.id), ...(t[side] === p.id ? { selected: '' } : {}) }, p.name)));
+  const pair = () => {      // the first two with nothing between them yet
+    for (const a of here) for (const b of here) if (a.id < b.id && !f.ties.some((t) => [t.a, t.b].includes(a.id) && [t.a, t.b].includes(b.id))) return { a: a.id, b: b.id, text: '' };
+    return { a: here[0].id, b: here[1].id, text: '' };
+  };
+  const empty = wld.key && !(wld.all.find((w) => w.key === wld.key) || { people: [] }).people.length;
+  main.replaceChildren(el('div', { id: 'world' }, top,
+    wld.all.length ? el('div', { class: 'tools' },
+      wld.all.map((w) => el('button', { class: `chip${w.key === wld.key ? ' on' : ''}`, 'aria-pressed': String(w.key === wld.key), onclick: () => turnWorld(w.key) }, w.name)),
+      el('button', { class: `chip${wld.key ? '' : ' on'}`, 'aria-pressed': String(!wld.key), onclick: () => turnWorld(null) }, '+ New world')) : null,
+    el('div', { class: 'field' }, el('label', { for: 'w-name' }, 'Name'),
+      el('input', { id: 'w-name', class: 'find', maxlength: '80', autocomplete: 'off', placeholder: 'Arlow Harbour', value: f.name, oninput: (ev) => { f.name = ev.target.value; changed(); } })),
+    el('div', { class: 'field' }, el('label', { for: 'w-about' }, 'What it is'),
+      el('textarea', { id: 'w-about', class: 'edit', rows: '6', maxlength: '2000', placeholder: 'A fishing town on a cold coast, about nine hundred people. The cannery closed two winters ago and everyone knows everyone.',
+        oninput: (ev) => { f.about = ev.target.value; changed(); } }, f.about),
+      el('small', { class: 'hint' }, `Everyone who lives here is told this each time they speak, so a short paragraph works best. Write only what they would all know. {{user}} is filled in with your name, if you want a part in it.`)),
+    el('h2', {}, 'People'),
+    el('div', { class: 'rows' }, el('div', { class: 'row' }, wld.people.map(live))),
+    el('p', { class: 'hint' }, 'Those who live in one world can write to each other and meet, and share a morning paper. A character lives in one world at a time.'),
+    el('h2', {}, `Places (${f.places.length})`),
+    f.places.length ? rows(f.places.map((p, i) => el('div', { class: 'row part place' }, box(p, 'name', 'Name of the place', 60, { placeholder: 'The Gull' }),
+      box(p, 'about', 'What everyone knows of it', 300, { long: true, placeholder: 'The pub on the quay. Quiz on Thursdays, bad heating.' }), drop(f.places, p, p.name || `place ${i + 1}`)))) : null,
+    el('div', { class: 'tools' }, el('button', { class: 'chip', disabled: f.places.length >= 30 ? '' : null, onclick: () => add(f.places, { name: '', about: '' }, 'place') }, '+ Add a place')),
+    el('p', { class: 'hint' }, 'They all know the names. What you say of a place comes to mind when it is mentioned.'),
+    el('h2', {}, `Who they are to each other (${f.ties.length})`),
+    f.ties.length ? rows(f.ties.map((t) => el('div', { class: 'row part tie' }, who(t, 'a'), who(t, 'b'),
+      box(t, 'text', 'What is between them', 300, { long: true, placeholder: 'Emma is Noah\'s older sister. She lent him the money for the boat.' }), drop(f.ties, t, 'this tie')))) : null,
+    here.length > 1 ? el('div', { class: 'tools' }, el('button', { class: 'chip', disabled: f.ties.length >= 60 ? '' : null, onclick: () => add(f.ties, pair(), 'tie') }, '+ Add a tie')) : null,
+    el('p', { class: 'hint' }, here.length > 1 ? 'Use their names, so it is clear who is who. Both of them know it, and nobody else is told, so do not write here what one hides from the other.' : 'Two or more people have to live here first.'),
+    el('div', { class: 'tools' }, save, empty ? el('button', { class: 'chip danger', onclick: removeWorld }, 'Remove this world') : null, note, dirty)));
+  changed();
 }
 
 function drawBody() {
@@ -3353,7 +3490,12 @@ function drawPage() {
     }
   } else if (sel === WIZARD) { if (!document.getElementById('wizard')) drawWizard(); }
   else if (sel === '+') { const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting'); drawAdd(); }
-  else if (sel === GROUP_NEW) {     // drawn once: nothing is rebuilt under the boxes being filled in
+  else if (sel === WORLD) {         // drawn once, like the settings; what was typed and not saved is still there
+    if (!document.getElementById('world')) {
+      const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting');
+      wld.note = null; drawWorld(); loadWorlds();
+    }
+  } else if (sel === GROUP_NEW) {     // drawn once: nothing is rebuilt under the boxes being filled in
     if (!document.getElementById('newgroup')) {
       const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting'); drawNewGroup();
     }

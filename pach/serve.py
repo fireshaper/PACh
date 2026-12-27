@@ -33,7 +33,7 @@ from .engine import TickEngine, _local
 from .models import (DemoModel, ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, is_quiet, notify_from_start, publish
-from . import habits, holidays, people as mentioned, push, things, writer
+from . import habits, holidays, people as mentioned, push, things, world as written, writer
 from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
@@ -829,6 +829,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 self._snapshot(path.rsplit("/", 1)[1])
             elif path == "/api/people":
                 self._json(200, self._people())
+            elif path == "/api/worlds":
+                self._json(200, written.view(store))
             elif path == "/api/cards/template":
                 # A blank card to fill in. It is kept out of the cards folder, where it would wait to be added.
                 self._send(200, Path(__file__).with_name("template.json").read_bytes(), "application/json; charset=utf-8",
@@ -1660,6 +1662,24 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             waiting = [c.get("name", "") for c in waiting_cards(store, card_folders, card_files)]
             return mentioned.view(store, calls_you(), waiting)
 
+        def _world(self, do: str) -> None:
+            """The World page's Save, and its Remove for a world nobody lives in."""
+            body = self._object()
+            if body is None:
+                return
+            try:
+                if do == "remove":
+                    name = written.remove(store, str(body.get("key") or ""))
+                    print(f"[{time.strftime('%H:%M')}] dashboard  world removed: {name}", flush=True)
+                    return self._json(200, written.view(store))
+                saved = written.save(store, body)
+            except KeyError:
+                return self._error(404, "no such world")
+            except ValueError as e:
+                return self._error(400, str(e))
+            print(f"[{time.strftime('%H:%M')}] dashboard  world saved: {saved}", flush=True)
+            self._json(200, {**written.view(store), "saved": saved})
+
         def _find_people(self) -> None:
             """The Add page's "Look for people": read one character through for the people they mention.
             One at a time, so the page can say how far it has got."""
@@ -1800,6 +1820,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._error(400, f"to remove {name}, send their name exactly")
             engine.remove(int(cid))
             mentioned.forget(store, int(cid))
+            written.forget(store, int(cid))
             if talk:
                 talk.forget(int(cid))
             if avatars:
@@ -1996,6 +2017,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._remove_card()
             if path == "/api/cards/write":
                 return self._write_card()
+            if path in ("/api/worlds/save", "/api/worlds/remove"):
+                return self._world(path.rsplit("/", 1)[1])
             if path == "/api/people/find":
                 return self._find_people()
             if path == "/api/people/dismiss":
