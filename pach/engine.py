@@ -29,7 +29,7 @@ from .voice import ASKED as _VOICE_ASKED
 from .store import CharacterConfig, RecordStore
 from .tools import ENDED as _ENDED
 from .tools import sealed as _sealed
-from .tools import MEET_KEEP, Tool, ToolContext, ToolError, _contained, _same_subject, _words, default_tools
+from .tools import MEET_KEEP, Tool, ToolContext, ToolError, _contained, _same_subject, _words, default_tools, spoken
 
 AHEAD_KEPT = 12                    # things the user has coming up that are kept at once
 AHEAD_ASK = timedelta(days=3)      # how long after the day it is still natural to ask how it went
@@ -173,6 +173,12 @@ GUEST_ALONE = """You are {name}. You are in a conversation with {user}{place}.
 Write only what {name} says and does next, in {name}'s own voice: one to four sentences, with no "{name}:" in front. Answer what was just said. Do not write {user}'s words or actions, do not narrate time passing, and do not repeat what has already been said. Say only what {name} would know."""
 GROUP_NOTE = """You are {name}. You have just been talking with {others} and {user}, all together{place}. Below is what was said.
 Write the note of it for your own record, as "I": one to three sentences on what was talked about and what you made of it, naming who was there. Only what is in the conversation below; no greeting, no heading, no quotation marks."""
+# Asked for after the conversation, not only before it: a transcript with nothing after it is carried
+# on by a roleplaying model, with a next line or one of those already in it, and that became the note.
+NOTE_ASK = ("What was said:\n\n{said}\n\n[That is the end of it, and everyone has gone. Do not add to it. Now write "
+            "{name}'s own note looking back on it, in the past tense, as \"I\": \"I\" is {name}, and nobody else. Tell it "
+            "in new words, to yourself, and do not copy any line of it or speak to anyone.]")
+NOTE_RETRY = "\n\n[That was a line of the conversation, not a note about it. Begin with \"I talked with\" or \"I met\".]"
 GROUP_QUIET = timedelta(minutes=10)     # how long a group conversation has gone quiet before each keeps a note of it
 NIGHT_MINOR = "It is not worth waking anyone over; you can tell {user} about it when you next talk."
 
@@ -1144,12 +1150,27 @@ class TickEngine:
         """The model's note of these lines, as this character: (the note, or nothing; the tokens)."""
         others, place = self._group_people(group, char["id"])
         user = char["config"].user_name
-        said = "\n".join(f"{user if l['who'] == 'user' else l['name']}: {l['text'][:400]}" for l in lines[-40:])
-        raw, used = self._call(self.main, "groupnote", GROUP_NOTE.format(
+        return self._look_back("groupnote", GROUP_NOTE.format(
             name=char["name"], others=_listed([o["name"] for o in others]), user=user, place=place),
-            said, char["id"], 1.0, tick_id, audit)
-        note = " ".join(re.split(r"(?<=[.!?])\s+", raw.strip().strip('"'))[:3])[:500]
-        return (note if len(note) >= 15 and _FIRST_PERSON.search(note) else ""), used
+            char, [(user if l["who"] == "user" else l["name"], l["text"]) for l in lines[-40:]], tick_id, audit)
+
+    def _look_back(self, purpose: str, system: str, char: dict, lines: list[tuple[str, str]], tick_id: int,
+                   audit: list) -> tuple[str, int]:
+        """The model's note of a conversation, given as (who, what they said): (the note, or nothing; the
+        tokens). It is shown in the feed as something she wrote, so a line of the conversation will not
+        do. She is asked a second time, and after that it is for the caller to say something plain."""
+        ask = NOTE_ASK.format(name=char["name"], said="\n".join(f"{who}: {text[:400]}" for who, text in lines))
+        others, tokens = {who for who, _ in lines} - {char["name"]}, 0
+        for again in ("", NOTE_RETRY):
+            if again and self._available(char["id"], char["config"]) <= 0:
+                break
+            raw, used = self._call(self.main, purpose, system, ask + again, char["id"], 1.0, tick_id, audit)
+            tokens += used
+            own = habits.own_words(raw.strip().strip('"'), char["name"], others)
+            note = " ".join(re.split(r"(?<=[.!?])\s+", own.strip())[:3])[:500]
+            if len(note) >= 15 and _FIRST_PERSON.search(note) and not spoken(note, [text for _, text in lines]):
+                return note, tokens
+        return "", tokens
 
     def _group_note(self, cid: int) -> TickResult:
         """The wake-up after a group conversation: a note of it in this character's own record, in
@@ -2854,16 +2875,15 @@ class TickEngine:
             for x in (a, b):
                 self.store.end_tick(ticks[x], "idle", tokens[x], audit)
             return TickResult(ticks[a], "idle", tokens=tokens[a])
-        said = "\n".join(f"{chars[l['who']]['name']}: {l['text']}" for l in lines)
         notes = {}
         for x, y in ((a, b), (b, a)):
             note = ""
             if not interrupted() and self._available(x, chars[x]["config"]) > 0:
-                raw, used = self._call(self.main, "meetnote", MEET_NOTE.format(
-                    name=chars[x]["name"], other=chars[y]["name"], place=m["place"]), said, x, 1.0, ticks[x], audit)
+                note, used = self._look_back("meetnote", MEET_NOTE.format(
+                    name=chars[x]["name"], other=chars[y]["name"], place=m["place"]), chars[x],
+                    [(chars[l["who"]]["name"], l["text"]) for l in lines], ticks[x], audit)
                 tokens[x] += used
-                note = " ".join(re.split(r"(?<=[.!?])\s+", raw.strip().strip('"'))[:3])[:500]
-            if len(note) < 15 or not _FIRST_PERSON.search(note):
+            if not note:
                 note = f"I met {chars[y]['name']} at {m['place']}, as we had arranged."
             notes[str(x)] = self.store.add_event(x, "life", note, ticks[x], importance=0.6,
                                                  meta={"meeting": m["id"], "with": y})

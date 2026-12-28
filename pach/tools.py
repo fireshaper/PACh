@@ -414,6 +414,24 @@ def _own_part(text: str, thread: list[dict], names: tuple[str, ...]) -> str:
     return " ".join(kept) if any(_sentence(s, names)[0] for s in kept) else ""
 
 
+def said_back(text: str, lines: list[str]) -> bool:
+    """Whether any sentence of this is one of these lines handed back, whoever said it. What was done
+    around the words ("*smiles*") may have been left off."""
+    lines = [l for l in lines if l.strip()]
+    lines += [re.sub(r"\*[^*]*\*", " ", l) for l in lines if "*" in l]
+    text = " ".join(re.sub(r"\*[^*]*\*", " ", text).split())
+    return (_own_part(text, [{"text": f": {l}"} for l in lines], ()) != text
+            or any(len(l) >= 20 and _contained(text, l, 0.6) for l in lines))
+
+
+def spoken(text: str, lines: list[str]) -> bool:
+    """Whether what should be a note of a conversation is a piece of it instead: a line that was said,
+    or a new one said to somebody. A note for one's own record has no "you" in it, unless it is quoted."""
+    told = re.sub(r"[\"\u201c][^\"\u201d]*[\"\u201d]", " ", text)
+    return (text.lstrip().startswith("*") or bool(re.search(r"(?i)\b(?:you|your|yours|y'all)\b", told))
+            or said_back(text, lines))
+
+
 def message_character(ctx: ToolContext, args: dict) -> str:
     """Say something to another character in the same world. Every limit on it is here, in code: it is
     two models talking to each other, and nothing else would stop them."""
@@ -599,6 +617,13 @@ def note_event(ctx: ToolContext, args: dict) -> str:
     said = [e["text"] for e in ctx.store.events_of_types(ctx.character_id, ("chat",), 6) if e["provenance"] == "self"]
     if any(_contained(text, s, 0.4) or _same_subject(text, s) for s in said):
         raise ToolError("that is what you said in conversation, not something that has happened since; "
+                        "note something new from your own day, or sleep")
+    # Nor is what the user said to her, or anything said in a group she was in.
+    heard = [e["text"] for e in ctx.store.events_of_types(ctx.character_id, ("chat",), 12) if e["provenance"] == "user"]
+    heard += [l["text"] for g in ctx.store.groups() if ctx.character_id in g["members"]
+              for l in ctx.store.group_lines(g["id"], 40) if l["who"] != "note"]
+    if said_back(text, heard):
+        raise ToolError("that is what was said in a conversation, not something that has happened since; "
                         "note something new from your own day, or sleep")
     ctx.store.add_event(ctx.character_id, "life", text, ctx.tick_id, importance=0.5)
     return "noted"

@@ -4412,6 +4412,37 @@ class GroupTests(Base):
             self.assertIn("can wait", notes[1])
             self.assertFalse(self.store.setting(f"renote:{cid}"))
 
+    def test_a_line_of_the_conversation_is_never_kept_as_a_note(self):
+        gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]
+        self.script("*smiles* I would love to come, and I will bring my oldest lantern.", "I can carry the chairs.", purpose="chat")
+        self.groups.send(gid, "Ada and Bo, I am having a cookout on Saturday and I bought a new grill for it!")
+        # Ada hands back the user's line and then her own; Bo says a new one, and then writes a note.
+        self.script("I am having a cookout on Saturday and I bought a new grill for it!",
+                    "I would love to come, and I will bring my oldest lantern.",
+                    "I will see you both on Saturday, then!",
+                    "Bo: I talked with Ada and Rory about a cookout, and offered to help with the chairs.", purpose="groupnote")
+        self.clock.advance(timedelta(minutes=11))
+        self.sched.run_due()
+        note = lambda c: [e["text"] for e in self.store.events_of_types(c, ("life",), 5) if e["meta"].get("group") == gid]
+        self.assertEqual(note(self.ada), ["I spent a while talking with Bo and Rory, all together at the harbour tavern."])
+        self.assertEqual(note(self.bo), ["I talked with Ada and Rory about a cookout, and offered to help with the chairs."])
+        # Nor can she write one down herself later on.
+        from pach.tools import ToolContext, ToolError, note_event
+        ctx = ToolContext(self.store, self.clock, self.ada, self.store.get_character(self.ada)["config"], None,
+                          self.engine.workspace_root / "x", name="Ada")
+        for line in ("I am having a cookout on Saturday and I bought a new grill for it!", "I can carry the chairs."):
+            with self.assertRaisesRegex(ToolError, "said in a conversation"):
+                note_event(ctx, {"text": line})
+
+    def test_a_note_may_speak_of_what_was_said(self):
+        from pach.tools import spoken
+        lines = ["I got the job! I start on Monday.", "I knew you would! We have to celebrate."]
+        for note in ("I talked with Bo and Rory. Rory got the job and starts on Monday, and I said we have to celebrate.",
+                     'I heard Rory got the job. I told them "I knew you would" and meant it.'):
+            self.assertFalse(spoken(note, lines), note)
+        for line in ("I got the job! I start on Monday.", "We have to celebrate.", "I'm so happy for you, Rory."):
+            self.assertTrue(spoken(line, lines), line)
+
     def test_once_it_is_quiet_each_keeps_their_own_note_of_it(self):
         gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]
         self.script("I have kept the Skerry light for nine winters now and never missed a night.", "Good.", purpose="chat")
