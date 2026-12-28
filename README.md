@@ -31,7 +31,7 @@ bonds between them and with you. The model can suggest people to fill it. See
 1. Clone the repository and go into its folder:
 
    ```bash
-   git clone https://gitea.belowland.com/rory/PACh.git
+   git clone https://github.com/fireshaper/PACh.git
    cd PACh
    ```
 
