@@ -20,6 +20,12 @@ OpenAI API, such as KoboldCpp or llama.cpp.
 
 ![A morning paper with short articles about the day two characters had](docs/images/paper.png)
 
+**Worlds.** Set up the place your characters share: what it is, where its people go, who lives there, and the
+bonds between them and with you. The model can suggest people to fill it. See
+[Building a world](#building-a-world).
+
+![The Worlds page for the Tessel Reach: its description, who lives there, and a bond between Teo and Nkechi with scores for affection and trust](docs/images/worlds.png)
+
 ## First-time setup (Docker)
 
 1. Clone the repository and go into its folder:
