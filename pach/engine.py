@@ -925,7 +925,8 @@ class TickEngine:
         name, user = char["name"], cfg.user_name
         others, place = self._group_people(group, cid, user)
         names = _listed([o["name"] for o in others])
-        lines = [l for l in self.store.group_lines(gid, 60) if l["who"] != "note" and l["id"] != skip]
+        spoken = [l for l in self.store.group_lines(gid, 60) if l["who"] != "note"]
+        lines = [l for l in spoken if l["id"] != skip]
         recent = " ".join(l["text"] for l in lines[-4:])
 
         card, ident, rel = char["seed_card"], self.store.identity(cid), self.store.get_relationship(cid, "user")
@@ -955,7 +956,8 @@ class TickEngine:
                 parts += [f"## What you know of {o['name']}"] + [p for p in (known.get(o["id"]), said) if p]
         # What she holds from talking with the user alone, as it is used there: what she has said of her
         # own life (so she does not contradict it in company), her things, and older moments.
-        here = " ".join(l["text"] for l in lines)          # what she said in this room is in front of her already
+        # What she said in this room is in front of her already, and a line being written again is unsaid.
+        here = " ".join(l["text"] for l in spoken)
         told = [t for t in self._told_before(char, recent, None) if t["text"] not in here]
         if told:
             parts += ["## What you have told people before",
@@ -970,7 +972,9 @@ class TickEngine:
                       f"These were between you and {user}. The others here were not there."]
         parts += ["## Now", self.now_line(char)] + self._time_of_year(char)
         parts += self._mood_block(cid, user)
-        life = self.store.events_of_types(cid, ("life",), 5)
+        # Her own note of what is in front of her adds nothing, and may be of words since changed.
+        life = [e for e in self.store.events_of_types(cid, ("life",), 5)
+                if e["meta"].get("group") != gid or not spoken or e["ts"] < spoken[0]["ts"]]
         if life:
             parts += ["## What has been happening with you lately",
                       "\n".join(f"- ({self._stamp(char, e['ts'], '%a %d %b, %H:%M')}) {e['text'][:400]}" for e in life)]
@@ -1106,6 +1110,47 @@ class TickEngine:
                 continue             # a mini card has no record to keep a note in
             self.store.replace_pending(m, "group_note", self.clock.now() + GROUP_QUIET)
 
+    def _stretches(self, cid: int, gid: int) -> list[tuple[int, list[dict]]]:
+        """The notes this character has kept of a group conversation, each as its id and what was said
+        in the stretch it is of. A note says which line it goes up to; those from before that was
+        kept go by the time."""
+        lines, out, after = [l for l in self.store.group_lines(gid) if l["who"] != "note"], [], 0
+        for e in self.store.events_of_types(cid, ("life",), 1000):
+            if e["meta"].get("group") == gid:
+                upto = e["meta"].get("upto") or max((l["id"] for l in lines if l["ts"] <= e["ts"]), default=0)
+                out.append((e["id"], [l for l in lines if after < l["id"] <= upto]))
+                after = max(after, upto)
+        return out
+
+    def group_changed(self, gid: int, line_id: int) -> None:
+        """A line in the group has other words now. Whoever has kept a note of it is held to the new
+        ones at once, and writes the note afresh when the group has gone quiet."""
+        group = self.store.group(gid)
+        for cid in (group["members"] if group else []):
+            if isinstance(cid, str) or group["noted"].get(cid, 0) < line_id:
+                continue            # not noted yet: the note will be of the words as they are now
+            event, lines = next((s for s in self._stretches(cid, gid) if any(l["id"] == line_id for l in s[1])), (None, []))
+            if not event:
+                continue
+            self.store.delete_told(cid, event_id=event)
+            self._keep_told(self.store.get_character(cid), event, " ".join(
+                l["text"] for l in lines if l["speaker_id"] == cid and l["who"] == "self"))
+            stale = self.store.setting(f"renote:{cid}") or []
+            if [gid, event] not in stale:
+                self.store.set_setting(f"renote:{cid}", stale + [[gid, event]])
+            self.store.replace_pending(cid, "group_note", self.clock.now() + GROUP_QUIET)
+
+    def _write_group_note(self, char: dict, group: dict, lines: list[dict], tick_id: int, audit: list) -> tuple[str, int]:
+        """The model's note of these lines, as this character: (the note, or nothing; the tokens)."""
+        others, place = self._group_people(group, char["id"])
+        user = char["config"].user_name
+        said = "\n".join(f"{user if l['who'] == 'user' else l['name']}: {l['text'][:400]}" for l in lines[-40:])
+        raw, used = self._call(self.main, "groupnote", GROUP_NOTE.format(
+            name=char["name"], others=_listed([o["name"] for o in others]), user=user, place=place),
+            said, char["id"], 1.0, tick_id, audit)
+        note = " ".join(re.split(r"(?<=[.!?])\s+", raw.strip().strip('"'))[:3])[:500]
+        return (note if len(note) >= 15 and _FIRST_PERSON.search(note) else ""), used
+
     def _group_note(self, cid: int) -> TickResult:
         """The wake-up after a group conversation: a note of it in this character's own record, in
         their own words, for every group that has said something they have not noted yet."""
@@ -1114,6 +1159,25 @@ class TickEngine:
         except KeyError:
             return TickResult(None, "idle")
         now, tick_id, tokens, audit, wrote = self.clock.now(), None, 0, [], False
+        # Notes of lines that have been changed since. With nothing to spend they wait for the next time.
+        for gid, eid in self.store.setting(f"renote:{cid}") or []:
+            if char["status"] == "paused" or self._available(cid, char["config"]) <= 0:
+                break
+            group = self.store.group(gid)
+            lines = dict(self._stretches(cid, gid)).get(eid) if group else None
+            self.store.set_setting(f"renote:{cid}", [s for s in self.store.setting(f"renote:{cid}") or [] if s != [gid, eid]])
+            if not lines:
+                continue
+            tick_id = tick_id or self.store.start_tick(cid, "group_note")
+            try:
+                note, used = self._write_group_note(char, group, lines, tick_id, audit)
+            except ModelError:
+                self.store.set_setting(f"renote:{cid}", (self.store.setting(f"renote:{cid}") or []) + [[gid, eid]])
+                raise
+            tokens += used
+            if note:
+                self.store.update_event_text(eid, note)
+                wrote = True
         for group in self.store.groups():
             if cid not in group["members"]:
                 continue
@@ -1129,18 +1193,19 @@ class TickEngine:
             tick_id = tick_id or self.store.start_tick(cid, "group_note")
             note = ""
             if char["status"] != "paused" and self._available(cid, char["config"]) > 0:
-                said = "\n".join(f"{user if l['who'] == 'user' else l['name']}: {l['text'][:400]}" for l in lines[-40:])
-                raw, used = self._call(self.main, "groupnote", GROUP_NOTE.format(
-                    name=char["name"], others=names, user=user, place=place), said, cid, 1.0, tick_id, audit)
+                note, used = self._write_group_note(char, group, lines, tick_id, audit)
                 tokens += used
-                note = " ".join(re.split(r"(?<=[.!?])\s+", raw.strip().strip('"'))[:3])[:500]
-            if len(note) < 15 or not _FIRST_PERSON.search(note):
+            if not note:
                 note = f"I spent a while talking with {names} and {user}, all together{place}."
             event = self.store.add_event(cid, "life", note, tick_id, importance=0.6,
-                                         meta={"group": group["id"], "with_user": True})
+                                         meta={"group": group["id"], "with_user": True, "upto": lines[-1]["id"]})
             # What they said of their own life there has to stay true afterwards, as in any conversation.
             self._keep_told(char, event, " ".join(l["text"] for l in lines if l["speaker_id"] == cid and l["who"] == "self"))
             self.store.set_group_noted(group["id"], cid, lines[-1]["id"])
+            for l in lines:             # changed while the note was being written
+                now_says = self.store.group_line(group["id"], l["id"])
+                if now_says and now_says["text"] != l["text"]:
+                    self.group_changed(group["id"], l["id"])
             wrote = True
         if tick_id:
             self.store.end_tick(tick_id, "acted" if wrote else "idle", tokens, audit)

@@ -88,6 +88,9 @@ note** lets you say what the new one should keep to, such as "Teo has a son". Th
 chat and is used once; tick **Remember this** to have the character keep it as a memory. Both work in group
 chats, but somebody with only a mini card has no memory to keep it in.
 
+**Edit**, under anything a character said, lets you put it in your own words. In a group chat, when it is not
+the last line, **Save and rewrite the last line** has whoever spoke last answer the new words instead.
+
 ## Building a world
 
 Characters who live in the same world can write to each other, meet, and share a morning paper. The

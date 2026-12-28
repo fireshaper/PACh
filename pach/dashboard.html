@@ -2924,7 +2924,8 @@ function bandGrow() {
   band.box.style.height = `${Math.min(band.box.scrollHeight + 2, 200)}px`;
 }
 
-async function bandReword() {
+/** Save the user's wording of a line; with `on`, have the last line written again to follow from it. */
+async function bandReword(on) {
   const mine = band, r = band.reword;
   const text = r.box.value.trim();
   if (!text) { r.note = 'Give the new wording, or cancel.'; return drawBandLines(); }
@@ -2936,6 +2937,7 @@ async function bandReword() {
     if (!response.ok) { r.note = answer.error.message[0].toUpperCase() + answer.error.message.slice(1) + '.'; return drawBandLines(); }
     mine.reword = null;
     takeBand(answer);
+    if (on && mine.can.again && !mine.writing) return bandAgain();
   } catch { r.note = 'PACh did not answer. The line is as it was.'; }
   if (band === mine) drawBandLines();
 }
@@ -2949,12 +2951,16 @@ function bandRewordBox(l) {
       if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) bandReword();
     });
   }
+  const last = band.lines.filter((x) => x.who !== 'note').pop();
+  const more = band.can && band.can.again && last.id !== l.id;      // there is a later line to follow from this one
   return el('div', { class: 'line hers' }, r.box,
     el('div', { class: 'tools' },
       el('button', { class: 'chip on', onclick: () => bandReword() }, 'Save'),
+      more ? el('button', { class: 'chip', title: `Save this, and have ${last.name} write the last line again to follow from it`,
+        onclick: () => bandReword(true) }, 'Save and rewrite the last line') : null,
       el('button', { class: 'chip', onclick: () => { band.reword = null; drawBandLines(); } }, 'Cancel'),
       el('span', { class: r.note ? 'hint bad' : 'hint' }, r.note
-        || `From now on this is what ${l.name} said. Nothing new is written.`)));
+        || `From now on this is what ${l.name} said, and what is written next follows from it.`)));
 }
 
 function drawBandLines(toEnd) {

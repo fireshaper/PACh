@@ -4365,6 +4365,53 @@ class GroupTests(Base):
             self.groups.again(gid, "Ada", True)
         self.assertFalse(self.groups.view(gid)["writing"])
 
+    def test_the_last_line_written_again_follows_from_an_earlier_one_that_was_edited(self):
+        gid = self.groups.create([self.ada, self.bo])["id"]
+        self.script("I was born on Skerry island itself.", "Skerry born, then.", "A Carrow girl!", purpose="chat")
+        self.groups.send(gid, "Ada, where are you from?")
+        first = self.groups.speak(gid, self.bo)["lines"][1]
+        self.groups.reword(gid, first["id"], "I was born in Carrow, over the water.")
+        view = self.groups.again(gid)
+        self.assertEqual([t for _, t in self.lines(view)][1:], ["I was born in Carrow, over the water.", "A Carrow girl!"])
+        asked = str(self.model.calls[-1])
+        self.assertIn("born in Carrow", asked)
+        self.assertNotIn("born on Skerry", asked)
+
+    def test_a_line_edited_after_it_was_noted_leaves_nothing_of_the_old_one(self):
+        gid = self.groups.create([self.ada, self.bo])["id"]
+        self.script("I was born on Skerry during the winter gales.", "Skerry born, then.", purpose="chat")
+        self.groups.send(gid, "Ada, where are you from?")
+        first = self.groups.speak(gid, self.bo)["lines"][1]
+        self.script("I told Bo and Rory I was born on Skerry.", "I heard from Ada she was born on Skerry.", purpose="groupnote")
+        self.clock.advance(timedelta(minutes=11))
+        self.sched.run_due()
+        self.assertIn("Skerry", self.store.told(self.ada)[0]["text"])
+        # A stretch of its own, later: its note is not touched.
+        self.script("My lamp wants new oil before Tuesday.", purpose="chat")
+        self.groups.send(gid, "Ada, what are you up to?")
+        self.script("I told them the lamp wants oil.", "I heard about my friend's lamp.", purpose="groupnote")
+        self.clock.advance(timedelta(minutes=11))
+        self.sched.run_due()
+
+        self.groups.reword(gid, first["id"], "I was born in Carrow during the summer regatta.")
+        told = [t["text"] for t in self.store.told(self.ada)]
+        self.assertTrue(any("Carrow" in t for t in told))
+        self.assertFalse(any("Skerry" in t for t in told))
+        self.script("The lamp can wait.", purpose="chat")
+        self.groups.again(gid)
+        self.assertNotIn("born on Skerry", str(self.model.calls[-1]))
+        self.assertNotIn("My lamp wants new oil", str(self.model.calls[-1]))      # the line being replaced is unsaid
+        self.script("I told Bo and Rory I was born in Carrow.", "I told them it can wait.",
+                    "I heard from Ada she was born in Carrow.", "I heard the lamp can wait.", purpose="groupnote")
+        self.clock.advance(timedelta(minutes=11))
+        self.sched.run_due()
+        for cid in (self.ada, self.bo):
+            notes = [e["text"] for e in self.store.events_of_types(cid, ("life",), 9) if e["meta"].get("group") == gid]
+            self.assertEqual(len(notes), 2)
+            self.assertIn("Carrow", notes[0])
+            self.assertIn("can wait", notes[1])
+            self.assertFalse(self.store.setting(f"renote:{cid}"))
+
     def test_once_it_is_quiet_each_keeps_their_own_note_of_it(self):
         gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]
         self.script("I have kept the Skerry light for nine winters now and never missed a night.", "Good.", purpose="chat")

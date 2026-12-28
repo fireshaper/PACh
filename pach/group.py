@@ -200,6 +200,7 @@ class Groups:
                     break
                 elif replace:
                     self.store.update_group_line(replace["id"], result.reply)
+                    self.engine.group_changed(gid, replace["id"])
                     self.log(f"group      {name}: {result.reply[:90]!r}  ({result.tokens} tok)")
                 else:
                     self.store.add_group_line(gid, "self", result.reply, cid, name)
@@ -269,7 +270,8 @@ class Groups:
         return self._run(gid, [speaker], replace=spoken[-1], note=note)
 
     def reword(self, gid: int, line_id: int, text: str) -> dict:
-        """The user rewrites one of the characters' lines. Nothing is asked of the model."""
+        """The user rewrites one of the characters' lines, the last or any before it. Nothing is asked
+        of the model; whatever is written afterwards, the last line again included, follows from it."""
         self._need(gid)
         text = text.strip()
         line = self.store.group_line(gid, line_id)
@@ -282,6 +284,8 @@ class Groups:
         with self._lock:
             if gid in self._writing:
                 raise Busy()
-        self.store.update_group_line(line_id, text)
+        if text != line["text"]:
+            self.store.update_group_line(line_id, text)
+            self.engine.group_changed(gid, line_id)
         self._touch()
         return self.view(gid)
