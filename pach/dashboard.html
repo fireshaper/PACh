@@ -142,7 +142,14 @@ a.chip { display: inline-block; text-decoration: none; }
 .more { color: var(--faint); font-size: 13px; text-align: center; margin: 24px 0; }
 
 /* lists */
-h2 { font: 600 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--soft); margin: 28px 0 10px; }
+h2 { font: 600 22px/1.25 var(--serif); color: var(--ink); margin: 36px 0 10px; }
+.group { font: 600 17px/1.3 var(--serif); color: var(--ink); margin: 26px 0 8px; }      /* a part of what an h2 names */
+h2 + .none, h2 + .prose { margin: 0; }
+h2 + .hint, h2 + .tools, .hint + .group { margin-top: 0; } .hint + .group { margin-top: 24px; }
+.rows + .hint, .tools + .hint, .prose + .hint, .none + .hint, .opt + .hint, .avatar + .hint { margin-top: 8px; }
+.opt { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin: 8px 0; }
+.opt input[type=checkbox] { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.opt span { flex: 1; min-width: 0; } .opt select.find { flex: 0 1 auto; appearance: auto; border-radius: 10px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font: 16px/1.5 var(--serif);
   overflow-wrap: anywhere; }
@@ -161,7 +168,7 @@ h2 { font: 600 12px var(--sans); letter-spacing: .1em; text-transform: uppercase
 @media (hover: none) { .marks { opacity: 1; } }
 .mark { border: 0; background: none; border-radius: 999px; padding: 1px 9px; font: 12px var(--sans); color: var(--faint); cursor: pointer;
   text-transform: none; letter-spacing: 0; }
-h2 .mark { margin-left: 8px; color: var(--accent); }
+h2 .mark { margin-left: 8px; color: var(--accent); font-size: 14px; vertical-align: 2px; }
 .edit { display: block; width: 100%; min-height: 220px; resize: vertical; background: var(--panel); border: 1px solid var(--accent);
   border-radius: 12px; padding: 14px 18px; font: 16px/1.6 var(--serif); outline: none; }
 .mark:hover, .mark:focus-visible { background: var(--tint); color: var(--ink); }
@@ -177,11 +184,11 @@ h2 .mark + .mark { margin-left: 12px; }
 .rows { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .row { padding: 11px 16px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .row:first-child { border-top: 0; }
-.row small { display: block; color: var(--soft); font-size: 12px; margin-top: 2px; }
+.row small { display: block; color: var(--soft); font-size: 13px; margin-top: 2px; }
 .prose { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px;
   font: 16px/1.6 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; }
 .none { color: var(--faint); font-style: italic; padding: 6px 0; }
-.hint { color: var(--soft); font-size: 13px; margin-top: 22px; }
+.hint { color: var(--soft); font-size: 13.5px; margin-top: 22px; }
 .tools .hint { margin-top: 0; } .hint.bad { color: var(--bad); }
 .hint code { font: 12px var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
 
@@ -218,7 +225,7 @@ h2 .mark + .mark { margin-left: 12px; }
 .mixrow .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; }
 .mixrow .slide { flex: 2 1 160px; min-width: 120px; accent-color: var(--accent); }
 .mixrow .share { flex: none; width: 44px; text-align: right; font-variant-numeric: tabular-nums; color: var(--soft); }
-.mixgroup { margin: 14px 0 0; font: 600 12px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--soft); }
+.mixgroup { margin: 16px 0 0; font: 600 15px var(--sans); }
 .tools.voices { margin: 6px 0 0; }
 .chip:disabled { opacity: .45; cursor: default; }
 .pic.voice audio { display: block; width: min(100%, 340px); height: 40px; margin-bottom: 6px; }
@@ -277,7 +284,7 @@ h2 .mark + .mark { margin-left: 12px; }
 h2.band { margin-top: 30px; }
 #setup { max-width: 520px; }
 :is(#setup, #wizard, #writer, #world) .field { margin: 18px 0 0; }
-:is(#setup, #wizard, #writer, #world) .field label { display: block; font: 600 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--soft); margin-bottom: 5px; }
+:is(#setup, #wizard, #writer, #world) .field label { display: block; font: 600 15px var(--sans); margin-bottom: 5px; }
 :is(#setup, #wizard, #writer, #world) .field .find { display: block; width: 100%; border-radius: 10px; padding: 9px 12px; font-size: 16px; }
 :is(#setup, #wizard, #writer, #world) .field .hint { display: block; margin-top: 5px; }
 #writer .edit { min-height: 0; font: 15px/1.55 var(--serif); border-color: var(--line, var(--soft)); margin-bottom: 6px; }
@@ -306,6 +313,13 @@ h2.band { margin-top: 30px; }
 #world .score output { grid-column: 2; color: var(--soft); font-size: 13px; }
 #world .pick small { display: inline; color: var(--soft); }
 #wizard select.find { appearance: auto; }
+#settings .tabs { margin-top: 12px; }
+#settings .tab .unsaved { color: var(--warn); }
+#settings h2 { margin-top: 24px; }
+#settings .row .calls, #body .row .calls { flex: 0 0 170px; }      /* a number or a name: the room is for what it means */
+#settings .rows .row, #body .rows .row.cardfile { padding-top: 13px; padding-bottom: 13px; }
+/* Save stays in reach however long the section is. */
+#settings .savebar { position: sticky; bottom: var(--guide-h, 0px); z-index: 2; margin: 0; padding: 12px 0; background: var(--bg); }
 #setup .tools { margin-top: 22px; }
 .fresh { display: inline-block; font: 600 11px var(--sans); letter-spacing: .04em; color: var(--bg); background: var(--warn);
   border-radius: 999px; padding: 1px 8px; margin-left: 8px; vertical-align: middle; white-space: nowrap; }
@@ -514,6 +528,7 @@ async function avatarDo(c, body) {
   drawBody();
 }
 
+/** A character's own picture, and how it is made. */
 function drawAvatar(c) {
   const a = c.avatar;
   if (!a) return [];
@@ -543,10 +558,15 @@ function drawAvatar(c) {
           a.source === 'drawn' ? ' Draw it again when it would look different' : ` Let PACh draw ${c.name}, and draw again when it would look different`) : null,
         a.can_draw && a.auto && !a.unasked ? el('p', { class: 'hint' }, 'Drawing is turned off for every character on the Settings page, so nothing is drawn unless you press the button.') : null)),
     el('p', { class: 'hint' }, a.can_draw
-      ? `A drawn picture is of ${c.name} as they are now: from how they look in pictures (above), anything among their belongings that would show on them (a scarf, a hat, glasses, a necklace), and the season or a holiday that is near. With the box ticked it is drawn again when one of those changes, and not otherwise. ${a.card ? 'Unticked, the picture stays as it is.' : ''}`
-      : 'A picture you send is kept as it is: a PNG, JPEG or WebP file, 8 MB at most. With an image server linked on the Settings page, PACh can also draw one, and draw it again as their belongings and the time of year change.'),
+      ? `A drawn picture is of ${c.name} as they are now: from how they look in pictures (below), anything among their belongings that would show on them (a scarf, a hat, glasses, a necklace), and the season or a holiday that is near. With the box ticked it is drawn again when one of those changes, and not otherwise. ${a.card ? 'Unticked, the picture stays as it is.' : ''}`
+      : 'A picture you send is kept as it is: a PNG, JPEG or WebP file, 8 MB at most. With an image server linked on the Settings page, PACh can also draw one, and draw it again as their belongings and the time of year change.')];
+}
+
+/** When they write first, and whether you are told. */
+function drawReach(c) {
+  return [
     el('h2', {}, 'Writing to you first'),
-    el('label', { class: 'hint' }, `How often ${c.name} is prompted to write first `,
+    el('label', { class: 'opt' }, `How often ${c.name} is prompted to write first `,
       el('select', { id: 'reach', class: 'find', onchange: async (ev) => {
         try { await fetch(`api/characters/${c.id}/reach`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ how: ev.target.value }) }); } catch {}
         await refresh(); drawBody();
@@ -554,18 +574,22 @@ function drawAvatar(c) {
         .map(([v, t]) => el('option', { value: v, ...(c.reach === v ? { selected: '' } : {}) }, t)))),
     el('p', { class: 'hint' }, `When ${c.name} has not written first in that long, one wake-up is spent on writing to you, about something from their list, their day or a dream. They can still decide they have nothing to say. It waits while you are talking, in the quiet hours on the Settings page, and until you have answered the last message they started. The daily limit of messages started still counts. Never prompted leaves it to ${c.name}, who may still write now and then.`),
     el('h2', {}, 'Notifications'),
-    el('label', { class: 'hint' }, el('input', { type: 'checkbox', ...(c.notify ? { checked: '' } : {}),
+    el('label', { class: 'opt' }, el('input', { type: 'checkbox', ...(c.notify ? { checked: '' } : {}),
       onchange: async (ev) => {
         try { await fetch(`api/characters/${c.id}/notify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: ev.target.checked }) }); } catch {}
         await refresh(); drawBody();
-      } }), ` Tell me when ${c.name} writes first`),
-    el('p', { class: 'hint' }, `Unticked, nothing is sent to your phone or browser for ${c.name}: what they write waits on the Chat tab, and is counted beside their name. Whether any notifications are sent at all, and the quiet hours, are on the Settings page for everyone.`),
+      } }), el('span', {}, `Tell me when ${c.name} writes first`)),
+    el('p', { class: 'hint' }, `Unticked, nothing is sent to your phone or browser for ${c.name}: what they write waits on the Chat tab, and is counted beside their name. Whether any notifications are sent at all, and the quiet hours, are on the Settings page for everyone.`)];
+}
+
+function drawCovered(c) {
+  return [
     el('h2', {}, 'Pictures in the chat'),
-    el('label', { class: 'hint' }, el('input', { type: 'checkbox', ...(c.hide_pictures ? { checked: '' } : {}),
+    el('label', { class: 'opt' }, el('input', { type: 'checkbox', ...(c.hide_pictures ? { checked: '' } : {}),
       onchange: async (ev) => {
         try { await fetch(`api/characters/${c.id}/hide-pictures`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: ev.target.checked }) }); } catch {}
         await refresh(); drawBody();
-      } }), ` Keep the pictures ${c.name} sends covered until I press Show picture`),
+      } }), el('span', {}, `Keep the pictures ${c.name} sends covered until I press Show picture`)),
     el('p', { class: 'hint' }, `Covered, a picture is not loaded at all until you ask for it, on any device. One you have shown stays shown on that browser; Hide picture covers it again. It does not change what ${c.name} sends, and their own picture above is not covered.`)];
 }
 
@@ -985,6 +1009,26 @@ SETTING_GROUPS.notify = { title: 'Notifications', saved: 'Saved. Press Test to s
     ['quiet_from', 'Quiet from', 'the hour, 0 to 23, by the server\'s clock'],
     ['quiet_until', 'Until', 'the hour, 0 to 23']] };
 
+// The sub-headings each section is read under, and the settings beneath each, in order. Every setting is in one.
+const SETTING_PARTS = {
+  model: [['The server', ['url', 'model', 'triage_model']], ['How replies are written', ['temperature', 'top_p', 'json_mode', 'extra']]],
+  behaviour: [['New characters', ['user_name']],
+    ['Waking and sleeping', ['wake_minutes', 'sleep', 'sleep_from', 'sleep_until', 'night_events', 'dreams']],
+    ['Their own lives', ['arcs', 'arc_from', 'arc_to', 'moods', 'rhythm']],
+    ['With each other', ['peer_messages', 'meetings', 'paper']],
+    ['With you', ['visits']],
+    ['The time of year', ['holidays', 'south', 'own_days']]],
+  pictures: [['The server', ['url', 'checkpoint']], ['When they are drawn', ['chance', 'portraits']],
+    ['How they look', ['style', 'negative', 'width', 'height', 'steps', 'cfg_scale', 'sampler_name', 'extra']]],
+  voice: [['The server', ['url']], ['How they sound', ['voice', 'speed']], ['When they are sent', ['chance']]],
+  notify: [['Where they are sent', ['url', 'topic', 'link']], ['What you are told of', ['first', 'paper']], ['Quiet hours', ['quiet', 'quiet_from', 'quiet_until']]],
+};
+const SETTING_TABS = [['model', 'Model'], ['behaviour', 'Behaviour'], ['pictures', 'Pictures'], ['voice', 'Voice'], ['notify', 'Notifications'],
+  ['password', 'Password'], ['backup', 'Backup'], ['start', 'Getting started']];
+let setTab = 'model';      // the section of the Settings page being read, named in the address: #!settings/voice
+const setTabs = () => SETTING_TABS.filter(([id]) => (id === 'password' ? state.password || state.locked : !SETTING_GROUPS[id] || !sets || sets.failed || sets[id]));
+const unsaved = (g) => Boolean(sets && sets[g] && sets[g].was !== undefined && sets[g].was !== JSON.stringify(sets[g].form));
+
 /** Take what the server says the settings are. A note goes with the group that was just saved. */
 function takeSettings(answer, saved, note) {
   const before = sets && !sets.failed ? sets : {};
@@ -998,7 +1042,7 @@ function takeSettings(answer, saved, note) {
     }
     // Only the group that was saved is read again from the server: what is half typed in another stays.
     sets[g] = before[g] && saved && saved !== g ? { ...before[g], ...answer[g], form: before[g].form }
-      : { ...answer[g], form, note: g === saved ? note : null, bad: false, test: before[g] ? before[g].test : null };
+      : { ...answer[g], form, was: JSON.stringify(form), note: g === saved ? note : null, bad: false, test: before[g] ? before[g].test : null };
   }
 }
 
@@ -1144,10 +1188,10 @@ function settingsGroup(g) {
         title: 'Say a few words in this voice, at the address and speed typed here', onclick: hearSetting }, p.hearing ? 'Saying it…' : 'Hear it') : null);
   };
   return [el('h2', {}, G.title),
-    g === 'behaviour' ? null : el('p', { class: 'hint', style: 'margin-top:0' }, settingsStatus(g, p)),
+    el('p', { class: 'hint' }, g === 'behaviour' ? 'How characters live when you are not talking to them.' : settingsStatus(g, p)),
     settingsTested(g, p.test),
-    rows(G.fields.map(row)),
-    el('div', { class: 'tools' },
+    ...SETTING_PARTS[g].flatMap(([name, keys]) => [el('h3', { class: 'group' }, name), rows(keys.map((key) => row(G.fields.find((f) => f[0] === key))))]),
+    el('div', { class: 'tools savebar' },
       el('button', { class: 'chip on', onclick: () => saveSettings(g) }, `Save ${G.title.toLowerCase()}`),
       p.set_here.length ? el('button', { class: 'chip', onclick: () => {
         if (confirm(`Forget what was saved here for the ${G.title.toLowerCase()} and go back to what PACh was started with (the .env file)?`)) saveSettings(g, { reset: true });
@@ -1286,7 +1330,7 @@ function drawPush() {
       push.where === 'on' ? el('button', { class: 'chip', onclick: pushTest }, 'Test') : null,
       push.where === 'on' ? el('button', { class: 'chip', onclick: pushOff }, 'Turn off for this browser') : null,
       push.note ? el('span', { class: push.bad ? 'hint bad' : 'hint' }, push.note) : null) : null,
-    el('p', { class: 'hint' }, 'Each browser, and each device PACh is installed on as an app, is turned on by itself, from this page on that device. The two switches under Notifications above (when a character writes first, a morning paper) apply here too. No ntfy server is needed. What a character wrote is fetched from this PACh by the browser; the browser maker\'s push service is only told that there is something, and this PACh\'s address.')];
+    el('p', { class: 'hint' }, 'Each browser, and each device PACh is installed on as an app, is turned on by itself, from this page on that device. The two switches above, under What you are told of, apply here too. No ntfy server is needed. What a character wrote is fetched from this PACh by the browser; the browser maker\'s push service is only told that there is something, and this PACh\'s address.')];
 }
 
 /** The page for what is the same for every character. Typed values are kept in each group's form across redraws. */
@@ -1301,18 +1345,13 @@ function drawSettings() {
     return main.replaceChildren(el('div', { id: 'settings' }, head,
       el('p', { class: sets ? 'hint bad' : 'none' }, sets ? 'PACh did not answer. Open this page again to retry.' : 'Loading…')));
   }
-  main.replaceChildren(el('div', { id: 'settings' }, head,
-    ...Object.keys(SETTING_GROUPS).flatMap(settingsGroup).filter(Boolean),
-    ...drawPush(),
+  if (!setTabs().some(([id]) => id === setTab)) setTab = 'model';
+  const groups = Boolean(SETTING_GROUPS[setTab]);
+  const parts = () => (setTab === 'password' ? [
     ...drawPassword(),
     state.locked ? el('h2', {}, 'Signed in') : null,
     state.locked ? el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: signOut }, 'Sign out of this browser')) : null,
-    state.locked ? el('p', { class: 'hint' }, 'A sign-in lasts a month on each browser. SillyTavern is not signed out: it sends the password itself, as its Custom API Key.') : null,
-    el('h2', {}, 'Getting started'),
-    el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: () => { wiz = null; location.hash = WIZARD; } }, 'Go through the first steps again'),
-      canGuide() ? el('button', { class: 'chip', onclick: tourStart }, guideHere() ? 'Take Teo\'s tour' : 'Add Teo and take his tour') : null,
-      el('span', { class: 'hint bad tournote' })),
-    el('p', { class: 'hint' }, `The model server, the image server and the voice server, asked for one at a time and tested as you go.${canGuide() ? ' Teo\'s tour goes through the pages, with him explaining each.' : ''}`),
+    state.locked ? el('p', { class: 'hint' }, 'A sign-in lasts a month on each browser. SillyTavern is not signed out: it sends the password itself, as its Custom API Key.') : null,] : setTab === 'backup' ? [
     el('h2', {}, 'Backup'),
     el('div', { class: 'tools' }, el('a', { class: 'chip on', href: 'api/backup', download: '' }, 'Download a backup')),
     el('p', { class: 'hint' }, 'One zip file with everything PACh keeps: the whole record (conversations, notes, memories, these settings), the pictures and voice notes characters have sent, the files they keep, and each character\'s card as a JSON file. PACh goes on running while it is made. A README inside says how to put it back. The password and the API key are not in it, but your conversations are: keep it somewhere private.'),
@@ -1321,9 +1360,22 @@ function drawSettings() {
       ? state.snapshots.map(s => el('a', { class: 'chip', href: 'api/snapshots/' + s.name, download: '' },
           `${new Date(s.day + 'T12:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} · ${(s.size / 1e6).toFixed(1)} MB`))
       : el('span', { class: 'hint' }, 'None yet. The first is made tonight, after 3 in the morning.')) : null,
-    state.snapshots ? el('p', { class: 'hint' }, 'PACh copies its record every night, after 3 in the morning, and keeps the copies on the server in the snapshots folder beside the record: the last three nights, and one from the week before. Each holds the record, the cards and the files characters keep, but not pictures or voice notes, which the backup above has. Put one back the way its README says. They are on the same disk as the record, so they guard against a mistake, not against losing the disk.') : null,
-    el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. The port and the API key are not here: they stay in the .env file. Each character\'s own voice, picture tags, looks and daily limits are on their Card tab.'),
+    state.snapshots ? el('p', { class: 'hint' }, 'PACh copies its record every night, after 3 in the morning, and keeps the copies on the server in the snapshots folder beside the record: the last three nights, and one from the week before. Each holds the record, the cards and the files characters keep, but not pictures or voice notes, which the backup above has. Put one back the way its README says. They are on the same disk as the record, so they guard against a mistake, not against losing the disk.') : null,] : setTab === 'start' ? [
+    el('h2', {}, 'Getting started'),
+    el('div', { class: 'tools' }, el('button', { class: 'chip', onclick: () => { wiz = null; location.hash = WIZARD; } }, 'Go through the first steps again'),
+      canGuide() ? el('button', { class: 'chip', onclick: tourStart }, guideHere() ? 'Take Teo\'s tour' : 'Add Teo and take his tour') : null,
+      el('span', { class: 'hint bad tournote' })),
+    el('p', { class: 'hint' }, `The model server, the image server and the voice server, asked for one at a time and tested as you go.${canGuide() ? ' Teo\'s tour goes through the pages, with him explaining each.' : ''}`),] : [...settingsGroup(setTab), ...(setTab === 'notify' ? drawPush() : [])]);
+  const tabs = el('div', { class: 'tabs' }, setTabs().map(([id, label]) =>
+    el('button', { class: `tab${setTab === id ? ' on' : ''}`, 'aria-current': setTab === id ? 'page' : null, onclick: () => { location.hash = `${SETTINGS}/${id}`; } },
+      label, unsaved(id) ? el('span', { class: 'unsaved' }, 'not saved') : null)));
+  const along = document.querySelector('#settings .tabs')?.scrollLeft || 0;
+  main.replaceChildren(el('div', { id: 'settings', 'data-tab': setTab }, head, tabs, ...parts().filter(Boolean),
+    groups ? el('p', { class: 'hint' }, 'Settings start as what the .env file says. One saved here is marked "set here" and wins over the file from then on; the rest go on following the file. The port and the API key are not here: they stay in the .env file. Each character\'s own voice, picture tags, looks and daily limits are on their Settings tab.') : null,
     el('p', { class: 'hint' }, `This is PACh ${state.version}.`)));
+  fitHead();
+  tabs.scrollLeft = along;       // on a phone the tabs are wider than the screen
+  tabs.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 
 function drawHead(c) {
@@ -1368,6 +1420,12 @@ function drawTools() {
   if (tab === 'feed') {
     box.append(...KINDS.map(([id, label]) => el('button', { class: `chip${kind === id ? ' on' : ''}`,
       onclick: () => { kind = id; drawMain(); } }, label)));
+  }
+  if (tab === 'own') {
+    box.append(...OWN_PARTS.map(([id, label]) => el('button', { class: `chip${ownPart === id ? ' on' : ''}`, 'aria-pressed': String(ownPart === id),
+      onclick: () => {
+        if (editing && (!editing.tab || editing.tab === 'own')) editing.part ||= ownPart;      // left unfinished: it is there to come back to
+        ownPart = id; drawMain(); } }, label)));
   }
   if (tab === 'feed' || tab === 'memories') {
     box.append(el('input', { class: 'find', id: 'find', type: 'search', value: query,
@@ -2144,7 +2202,7 @@ function voiceMixer(c, title) {
     ...Object.keys(groups).sort().flatMap((g) => [el('h3', { class: 'mixgroup' }, g),
       el('div', { class: 'tools voices' }, groups[g].sort().map((id) => el('button', { class: `chip${chosen(id) ? ' on' : ''}`, 'aria-pressed': String(Boolean(chosen(id))),
         disabled: !chosen(id) && mix.length >= MIX_MOST ? '' : null, title: id, onclick: () => toggle(id) }, voiceKind(id).name)))]),
-    !all.length && !e.asking ? el('p', { class: 'hint' }, 'The voice server\'s list of voices is not known yet. Press Test under Voice on the Settings page, then come back.') : null];
+    !all.length && !e.asking ? el('p', { class: 'hint' }, 'The voice server\'s list of voices is not known yet. Press Test on the Settings page, under Voice, then come back.') : null];
 }
 
 /** One part of the card: its text and an Edit button, or the box it is being rewritten in. */
@@ -2316,13 +2374,18 @@ function drawCard(c) {
   ];
 }
 
-/** What PACh adds for this character, beyond the card: who they can reach, how they look and sound, what they are held to. */
+const OWN_PARTS = [['looks', 'How they look'], ['talks', 'How they talk'], ['reach', 'Writing to you'], ['time', 'Time and limits'], ['over', 'Start over or remove']];
+let ownPart = 'looks';      // the part of a character's Settings tab being read
+
+/** What PACh adds for this character, beyond the card: how they look and sound, when they write, what they are held to. */
 function drawOwn(c) {
   const taught = c.marked.slice().reverse();
   const day = (iso) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-  return [
-    ...FIELDS.filter(([key]) => !FROM_CARD.includes(key)).flatMap(([key, title]) => field(c, key, title)),
-    ...drawAvatar(c),
+  const from = (...keys) => FIELDS.filter(([key]) => keys.includes(key)).flatMap(([key, title]) => field(c, key, title));
+  if (ownPart === 'looks') return [...drawAvatar(c), ...from('looks', 'picture_tags'), ...drawCovered(c)];
+  if (ownPart === 'reach') return drawReach(c);
+  if (ownPart === 'time') return [...from('calendar'), ...limits(c)];
+  if (ownPart === 'talks') return [...from('voice', 'habits'),
     el('h2', {}, `Marked by you (${taught.length})`),
     rows(taught.map((e) => el('div', { class: 'row' },
       el('button', { class: 'mark', onclick: () => setMark(c, e, 'none') }, 'Clear'),
@@ -2330,15 +2393,15 @@ function drawOwn(c) {
       el('small', {}, el('b', { style: `color: var(--${e.mark})` }, e.mark === 'good' ? 'More like this' : 'Not like this'),
         ` · ${e.type === 'chat' ? `said to ${c.user}` : 'a note about their day'} · ${day(e.ts)}`))),
       `Nothing yet. On the Feed tab, press "More like this" or "Not like this" under a note or a line of ${c.name}'s.`),
-    el('p', { class: 'hint' }, `${c.name} is shown a few of the ones you liked as examples to follow, and the last few you did not as things to avoid. A new note too close to one marked "Not like this" is refused.`),
-    ...limits(c),
+    el('p', { class: 'hint' }, `${c.name} is shown a few of the ones you liked as examples to follow, and the last few you did not as things to avoid. A new note too close to one marked "Not like this" is refused.`)];
+  return [
     el('h2', {}, `Start ${c.name} over`),
     el('div', { class: 'tools' },
       el('button', { class: 'chip danger', onclick: () => startOver(c) }, `Start ${c.name} over…`),
       el('label', { class: 'hint' }, el('input', { type: 'checkbox', ...(overKeep ? { checked: '' } : {}),
         onchange: (ev) => { overKeep = ev.target.checked; } }), ' Keep the memories I pinned'),
       overNote && overNote.id === c.id ? el('span', { class: `hint${overNote.text.endsWith('started over.') ? '' : ' bad'}` }, overNote.text) : null),
-    el('p', { class: 'hint' }, `Puts ${c.name} back to the day they were added: conversations, memories, notes, belongings, plans, pictures and voice notes are deleted, and other characters forget their exchanges with ${c.name}. The card as it stands now, everything on this Settings page and the group conversations ${c.name} is in are kept. A paused character stays paused.`),
+    el('p', { class: 'hint' }, `Puts ${c.name} back to the day they were added: conversations, memories, notes, belongings, plans, pictures and voice notes are deleted, and other characters forget their exchanges with ${c.name}. The card as it stands now, everything on this Settings tab and the group conversations ${c.name} is in are kept. A paused character stays paused.`),
     el('h2', {}, `Remove ${c.name}`),
     el('div', { class: 'tools' },
       el('button', { class: 'chip danger', onclick: () => removeCharacter(c) }, `Remove ${c.name} for good…`),
@@ -3628,7 +3691,7 @@ const TOUR = [
   { tab: 'memories', name: 'Memories', says: 'What I\'ve decided is worth keeping. If I\'ve got something wrong, press the × and it\'s gone. If there\'s something I must never forget, type !remember and the fact in our chat.' },
   { tab: 'mind', name: 'On Teo\'s mind', says: 'What I\'m in the middle of, how I feel about it, what I mean to ask you, and what I know about you. You can take things off the list. I\'d rather you didn\'t read all of it, but it\'s your ship.' },
   { tab: 'card', name: 'Card', says: 'Who I am, on paper: my history, how I talk, and the lorebook, which is everything I know about my corner of space. Press Edit on any part to change it. Go easy, I\'m rather attached to it.' },
-  { tab: 'own', name: 'Teo\'s settings', says: 'My picture, my voice, and how much I may do in a day. At the bottom you can start me over from the beginning, or remove me for good. No hard feelings. Every character has this page.' },
+  { tab: 'own', name: 'Teo\'s settings', says: 'My picture, my voice, and how much I may do in a day. Under Start over or remove you can take me back to the beginning, or be rid of me for good. No hard feelings. Every character has this page.' },
   { page: EVERYONE, wall: 'wall', name: 'Overview', says: 'The bridge. How everyone aboard is, what they\'re up to and what\'s new since you last looked. PACh opens here, so it\'s a good first stop of a morning.' },
   { page: EVERYONE, wall: 'paper', name: 'The paper', says: 'Each morning there\'s a paper about what we all did the day before. The first one needs a day to write about, so look in tomorrow.' },
   { page: '+', name: 'Add a character', says: () => `This is how you take on more crew.${state.cards.some((c) => c.file === 'nkechi.json') ? ' Nkechi is waiting there now. She runs the docks at Carrow, she knows me, and she\'ll tell you I exaggerate.' : ''} You can also send a card file, or have the model write someone new. Once there are two of us from the same world, we keep in touch, and you can start a group to talk to us together.` },
@@ -3730,7 +3793,9 @@ function drawPage() {
   if (sel !== EVERYONE) everyOpen = false;
   drawSide();
   if (sel === SETTINGS) {       // drawn once, then only when something on it is pressed: nothing is rebuilt under typing
-    if (!document.getElementById('settings')) {
+    const shown = document.getElementById('settings');
+    if (shown && sets && !sets.failed && shown.dataset.tab !== setTab) drawSettings();
+    if (!shown) {
       const main = document.getElementById('main'); main.dataset.chat = ''; main.classList.remove('chatting');
       sets = null; drawSettings(); loadSettings();
     }
@@ -3754,6 +3819,7 @@ function readHash() {
   const before = `${sel}/${tab}`;
   const old = tab;
   sel = who || sel;
+  if (sel === SETTINGS) setTab = SETTING_TABS.some(([id]) => id === what) ? what : 'model';
   tab = ['chat', 'feed', 'memories', 'mind', 'card', 'own'].includes(what) && !(sel && sel[0] === '!') ? what : 'feed';
   if (`${sel}/${tab}` === before) return;
   query = '';
@@ -3762,7 +3828,7 @@ function readHash() {
 /** Whether something half rewritten is on screen, so that nothing may be redrawn under it. */
 function editingHere() {
   const c = editing && state && current();
-  return Boolean(c && c.id === editing.id && (!editing.tab || editing.tab === tab));
+  return Boolean(c && c.id === editing.id && (!editing.tab || editing.tab === tab) && (tab !== 'own' || !editing.part || editing.part === ownPart));
 }
 
 /** Drop what was typed to characters and groups that are gone: their numbers are given out again. */
