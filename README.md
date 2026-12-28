@@ -174,3 +174,4 @@ towards that version, not yet released.
 
 - [SHARING.md](SHARING.md): a second PACh for another person on the same machine.
 - [.env.example](.env.example): all the settings.
+- [LICENSE](LICENSE): MIT. Use it, change it and share it, keeping the copyright notice.
