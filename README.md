@@ -1,3 +1,5 @@
+![PACh: a glowing light inside a speech bubble, with smaller lights joined by lines around it](docs/images/banner.png)
+
 # PACh
 
 PACh runs characters that remember you, have days of their own, and sometimes write to you first.
