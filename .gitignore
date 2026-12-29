@@ -10,3 +10,6 @@ cards/*
 *.egg-info/
 .env
 password.txt
+# What windows/build.py makes.
+windows/files/
+windows/out/

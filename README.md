@@ -28,6 +28,31 @@ bonds between them and with you. The model can suggest people to fill it. See
 
 ![The Worlds page for the Tessel Reach: its description, who lives there, and a bond between Teo and Nkechi with scores for affection and trust](docs/images/worlds.png)
 
+## Windows
+
+Download `PACh-<version>-setup.exe` from the [Releases page](https://github.com/fireshaper/PACh/releases) and run
+it. You need neither Docker nor Python, and it does not ask for administrator rights. The installer is not
+signed, so Windows may say it does not know the publisher: choose **More info**, then **Run anyway**.
+
+PACh opens in your browser and asks for a name and a password, then for the address of your model server. If
+KoboldCpp runs on the same computer, that is `http://localhost:5001/v1`.
+
+- **It runs by the clock.** Click PACh's icon there to open it, or right-click it to quit. Characters live their
+  days while PACh is running, so by default it starts when you sign in to Windows.
+- **Updating:** run the newer installer. Your characters are kept.
+- **Your data** is in `%LOCALAPPDATA%\PACh`, with a log of what PACh has been doing. Uninstalling asks whether
+  to delete it, and keeps it unless you say so.
+- **Only this computer can reach it.** To use PACh from your phone, run it with Docker, as below.
+- **Voice notes need a Kokoro server,** which the installer does not include. Everything else works without one.
+  If you have one, give its address in the first setup, or later on the Settings page under **Voice**. With
+  Docker Desktop you can run one on the same computer, and its address is then `http://localhost:8880`:
+
+  ```bash
+  docker run -d --name kokoro --restart unless-stopped -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest
+  ```
+
+To build the installer yourself, see the top of [windows/build.py](windows/build.py).
+
 ## First-time setup (Docker)
 
 1. Clone the repository and go into its folder:
