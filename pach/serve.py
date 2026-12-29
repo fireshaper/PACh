@@ -502,7 +502,7 @@ def cards_on_disk(folders) -> list[dict]:
             if key not in _read_cards:
                 try:
                     card = load_card(path)
-                    _read_cards[key] = {"name": card["name"], "lore": len(card["lore"])}
+                    _read_cards[key] = {"name": card["name"], "lore": len(card["lore"]), "world": card["world"]}
                 except Exception as e:      # a broken file is shown as broken, not hidden
                     _read_cards[key] = {"error": f"{type(e).__name__}: {e}"[:200]}
             found[path.name] = {"file": path.name, "path": str(path), **_read_cards[key]}
@@ -517,7 +517,8 @@ def waiting_cards(store: RecordStore, folders, card_files: dict[int, str]) -> li
     for card in cards_on_disk(folders):
         cid = ids.get(card.get("name", "").lower())
         if cid is None:
-            waiting.append(card)
+            # In a world where the user is somebody, that is what the character will call them.
+            waiting.append({**card, "calls": written.called(store, card.get("world"), "")})
         else:
             card_files.setdefault(cid, card["path"])
     return waiting
@@ -574,13 +575,15 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
         one sent from the browser, so that it can be read again."""
         if store.find_character(name) is not None:
             raise ValueError(f"there is already a character called {name}")
-        loaded = normalize(card, calls_you())
+        loaded = normalize(card)
+        user = written.called(store, loaded["world"], calls_you())
+        loaded = normalize(card, user)
         path = None
         if uploads:
             Path(uploads).mkdir(parents=True, exist_ok=True)
             path = card_place(Path(uploads), name, ".json")
             path.write_text(json.dumps(card, ensure_ascii=False, indent=2) + "\n", "utf-8")
-        cid = store.create_character(loaded["name"], loaded, CharacterConfig(user_name=calls_you()))
+        cid = store.create_character(loaded["name"], loaded, CharacterConfig(user_name=user))
         if path:
             card_files[cid] = str(path)
         say(f"world      {name} has a card now, and is a character")
@@ -1649,6 +1652,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             if "error" in card:
                 return self._error(400, f"{card['file']} cannot be read: {card['error']}")
             calls = " ".join(str(asked.get("user_name") or calls_you()).split())[:60] or calls_you()
+            calls = card["calls"] or calls
             loaded = load_card(card["path"], calls)
             cid = store.create_character(loaded["name"], loaded, CharacterConfig(user_name=calls))
             card_files[cid] = card["path"]
@@ -1693,20 +1697,21 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             parts = body.get("parts") if isinstance(body.get("parts"), dict) else {}
             if not name:
                 return self._error(400, "a name for the character, please")
+            user = written.called(store, text("world", 80), calls_you())
             if part == "file":      # the finished card, as the file the upload takes
                 if not str(parts.get("description") or "").strip():
                     return self._error(400, "the card needs at least a description")
-                return self._json(200, {"card": writer.card_file(name, parts, calls_you(), text("world", 80))})
+                return self._json(200, {"card": writer.card_file(name, parts, user, text("world", 80))})
             if part not in writer.PARTS:
                 return self._error(400, "no such part of a card")
             so_far = {p: str(parts.get(p) or "")[:6000] for p in writer.PARTS}
             try:
-                written = writer.write(engine.main, name, text("idea", 3000), part, so_far, calls_you())
+                made = writer.write(engine.main, name, text("idea", 3000), part, so_far, user)
             except (ModelError, ValueError) as e:
                 return self._error(502, f"the model did not write it: {e}"[:300])
             print(f"[{time.strftime('%H:%M')}] dashboard  wrote the {writer.PARTS[part][0].lower()} of a card for {name}",
                   flush=True)
-            self._json(200, {"part": part, "text": written})
+            self._json(200, {"part": part, "text": made})
 
         def _people(self) -> dict:
             """Who the characters have spoken of that has no card yet."""
@@ -2241,10 +2246,12 @@ def import_cards(store: RecordStore, paths: list[str], user_name: str, refresh: 
     """
     files: dict[int, str] = {}
     for path in paths:
-        card = load_card(path, user_name)
+        card = load_card(path)
+        calls = written.called(store, card["world"], user_name)
+        card = load_card(path, calls)
         cid = store.find_character(card["name"])
         if cid is None:
-            cid = store.create_character(card["name"], card, CharacterConfig(user_name=user_name))
+            cid = store.create_character(card["name"], card, CharacterConfig(user_name=calls))
             print(f"Imported {card['name']} from {path} ({len(card['lore'])} lore entries)")
         elif whole:
             changed = reimport_card(store, cid, path)

@@ -130,6 +130,8 @@ Characters who live in the same world can write to each other, meet, and share a
 **Worlds** page is where you set one up:
 
 - **What it is**: a short description that everyone who lives there knows.
+- **Who you are here**: the name everyone there calls you, and a few lines on what they all know of you. You can be
+  the new doctor in one world and yourself in another. Leave it empty to be called what each of them calls you now.
 - **People**: tick who lives there. A character lives in one world at a time.
 - **People without a card**: everyone there knows of them, but they have no days of their own and cannot be
   written to. They are how a world gets full without wearing out the model server.

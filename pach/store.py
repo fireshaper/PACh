@@ -381,7 +381,20 @@ class RecordStore:
             raise KeyError(f"no character {cid}")
         row["seed_card"] = json.loads(row["seed_card"])
         row["config"] = CharacterConfig.from_json(row["config"])
+        # Somebody else in the world she lives in (world.py), the user goes by that name to her. What was
+        # written before still has the one they were added with, so that is kept to hand.
+        here = " ".join(str(row["seed_card"].get("world") or "").lower().split())
+        name = (((self.setting("worlds") or {}).get(here) or {}).get("you") or {}).get("name") if here else ""
+        row["was_called"] = row["config"].user_name if name and name != row["config"].user_name else ""
+        if name:
+            row["config"].user_name = name
         return row
+
+    def _own_config(self, cid: int) -> CharacterConfig:
+        """Her settings as they are kept, to be changed: the name is the one the user was added with."""
+        char = self.get_character(cid)
+        char["config"].user_name = char["was_called"] or char["config"].user_name
+        return char["config"]
 
     def replace_lore(self, cid: int, lore: list[dict]) -> int:
         """Swap the card's lore entries for a newer set; returns how many there were before.
@@ -405,7 +418,7 @@ class RecordStore:
         """Turn one of a character's own on-or-off settings on or off."""
         if name not in self.SWITCHES:
             raise KeyError(name)
-        cfg = self.get_character(cid)["config"]
+        cfg = self._own_config(cid)
         setattr(cfg, name, bool(on))
         self._exec("UPDATE characters SET config=? WHERE id=?", (cfg.to_json(), cid))
 
@@ -415,7 +428,7 @@ class RecordStore:
         """How often this character is prompted to write to the user first."""
         if how not in self.REACHES:
             raise ValueError(f"one of: {', '.join(self.REACHES)}")
-        cfg = self.get_character(cid)["config"]
+        cfg = self._own_config(cid)
         cfg.reach = how
         self._exec("UPDATE characters SET config=? WHERE id=?", (cfg.to_json(), cid))
 
@@ -456,7 +469,7 @@ class RecordStore:
 
     def set_limits(self, cid: int, values: dict) -> list[str]:
         """Change a character's daily limits. Returns the names of those that changed; the feed says what to what."""
-        cfg = self.get_character(cid)["config"]
+        cfg = self._own_config(cid)
         changed = [k for k, v in values.items() if k in self.LIMITS and getattr(cfg, k) != v]
         if changed:
             was = {k: getattr(cfg, k) for k in changed}

@@ -578,6 +578,82 @@ class WorldPageTests(InAWorld, Base):
         groups.send(gid, "Evening, Ada.")
         self.assertIn("A pub with a bad stove.", next(c for c in reversed(self.model.calls) if c[0] == "chat")[1])
 
+    def test_the_user_can_be_somebody_else_in_a_world(self):
+        from pach.group import Groups
+        self.script("Evening.", purpose="chat")
+        self.engine.chat(self.ada, "I am home.")
+        me = {"name": "Dr. Vale", "about": "{{user}} is the new doctor."}
+        self.assertEqual(self.save(you=me)[1]["worlds"][0]["you"], me)
+        self.save()                                             # a page that knows nothing of it leaves it alone
+        name = lambda cid: self.store.get_character(cid)["config"].user_name
+        self.assertEqual([name(c) for c in (self.ada, self.bo, self.eve)], ["Dr. Vale", "Dr. Vale", "Rory"])
+        self.script("Good evening, doctor.", purpose="chat")
+        self.engine.chat(self.ada, "How is the light?")
+        said = next(c for c in reversed(self.model.calls) if c[0] == "chat")[1]
+        self.assertIn("You are Ada, talking with Dr. Vale.", said)
+        self.assertIn("conversation\nTheir name is Dr. Vale. Dr. Vale is the new doctor.", said)
+        # What was said and noted under the other name is about the same person, and is shown that way.
+        self.store.add_event(self.ada, "life", "Rory's boots are by the door.", None)
+        seen = lambda: self.engine._perceive(self.store.get_character(self.ada), "timer", {})
+        self.assertIn("## Who Dr. Vale is", seen())
+        self.script("Mind the boots.", purpose="chat")
+        self.engine.chat(self.ada, [{"role": "user", "content": "Rory here."}, {"role": "assistant", "content": "Come in, Rory."},
+                                    {"role": "user", "content": "Is it wet out?"}])
+        call = next(c for c in reversed(self.model.calls) if c[0] == "chat")
+        self.assertIn("Dr. Vale's boots are by the door.", call[1])
+        self.assertIn("Come in, Dr. Vale.", str(call[2]))
+        self.assertIn("Rory here.", str(call[2]))                # their own words stay as they wrote them
+        # Where somebody else there has that name, it is explained and not swapped.
+        self.assertNotIn('is who "Rory" means', seen())
+        self.save(folk=[{"id": "f9", "name": "Rory Finn", "about": ""}])
+        self.assertIn('Dr. Vale is who "Rory" means', seen())
+        self.save(folk=[])
+        self.assertNotIn("Vale", self.engine._perceive(self.store.get_character(self.eve), "timer", {}))
+        # Changing one of her settings does not write the name down as the one she was added with.
+        self.store.set_reach(self.ada, "often")
+        self.store.set_switch(self.ada, "notify", False)
+        self.store.change_card(self.ada, {"world": ""}, "by hand")
+        self.assertEqual((name(self.ada), self.store.get_character(self.ada)["config"].reach), ("Rory", "often"))
+        self.store.change_card(self.ada, {"world": "The Arlow coast"}, "by hand")
+        # Somebody with a mini card knows it too, with nobody else there to say.
+        self.save(folk=[{"id": "f1", "name": "Odran Pike", "about": "Sells rope to {{user}}.", "mini": "Loud."}])
+        groups = Groups(self.store, self.engine)
+        groups.user = lambda: "Rory"
+        gid = groups.create(["f1"])["id"]
+        self.script("Rope, doctor?", purpose="chat")
+        groups.send(gid, "Evening.")
+        said = next(c for c in reversed(self.model.calls) if c[0] == "chat")[1]
+        self.assertIn("Dr. Vale is the new doctor.", said)
+        self.assertNotIn("Rory", said)
+        # It goes with the world's name, and with an empty box.
+        self.save(name="Arlow", folk=[])
+        self.assertEqual(name(self.bo), "Dr. Vale")
+        self.save(key="arlow", name="Arlow", you={"name": "", "about": ""})
+        self.assertEqual(name(self.bo), "Rory")
+        self.assertNotIn("you", self.store.setting("worlds")["arlow"])
+        for bad in ({"name": "Bo"}, {"name": "x" * 61}, {"about": "x" * 601}, "Vale"):
+            self.assertEqual(self.save(key="arlow", name="Arlow", you=bad)[0], 400, bad)
+
+    def test_a_card_added_to_a_world_where_the_user_is_somebody_calls_them_that(self):
+        folder = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
+        card = {"spec": "chara_card_v2", "data": {"name": "Fen", "description": "Fen is a friend of {{user}}.",
+                                                  "extensions": {"pach": {"world": "the arlow coast"}}}}
+        (folder / "fen.json").write_text(json.dumps(card), "utf-8")
+        self.save(you={"name": "Dr. Vale", "about": ""})
+        server = make_server(self.store, self.engine, port=0, card_folders=[folder])
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        self.base = f"http://127.0.0.1:{server.server_address[1]}"
+        self.assertEqual(self.ask("/api/state")[1]["cards"][0]["calls"], "Dr. Vale")
+        cid = self.ask("/api/cards/add", {"file": "fen.json", "user_name": "Rory"})[1]["id"]
+        char = self.store.get_character(cid)
+        self.assertEqual((char["seed_card"]["description"], char["was_called"]), ("Fen is a friend of Dr. Vale.", ""))
+        # And a card written on the page is written about them by that name.
+        self.script("Gil owes Dr. Vale money.", purpose="card")
+        self.assertEqual(self.ask("/api/cards/write", {"name": "Gil", "part": "description", "idea": "", "parts": {},
+                                                       "world": "The Arlow coast"})[0], 200)
+        self.assertIn("Dr. Vale", str(self.model.calls[-1]))
+
     def test_people_are_moved_in_and_out(self):
         self.save(join=[self.eve], bonds=[{"a": self.eve, "b": self.cy, "text": "Eve owes Cy money."}], leave=[self.bo])
         self.assertEqual((self.lives(self.eve), self.lives(self.bo)), ("The Arlow coast", ""))

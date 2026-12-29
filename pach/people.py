@@ -208,6 +208,7 @@ def view(store: RecordStore, user: str, waiting: list[str] = ()) -> dict:
     kept = store.setting(SETTING) or {}
     chars = {c["id"]: store.get_character(c["id"]) for c in store.list_characters()}
     taken = [c["name"] for c in chars.values()] + [w for w in waiting if w]
+    taken += [n for c in chars.values() for n in (c["config"].user_name, c["was_called"]) if n and n != "the user"]
     out: list[dict] = []
     for cid, char in chars.items():
         found = kept.get("found", {}).get(str(cid)) or []

@@ -62,6 +62,8 @@ def _scene(store: RecordStore, w: dict) -> tuple[str, list[dict]]:
     said = [f"# The world: {w['name']}", w["about"] or "(nothing more is written about it)"]
     if w["places"]:
         said.append("Places: " + "; ".join(p["name"] + (f" ({p['about']})" if p["about"] else "") for p in w["places"]))
+    if w["you"]["about"]:
+        said.append(f"{w['you']['name'] or '{{user}}'}, who is not to be listed: {w['you']['about']}")
     here = []
     for cid in w["people"]:
         char = store.get_character(cid)
@@ -141,6 +143,8 @@ def idea(store: RecordStore, w: dict, person: dict, user: str) -> str:
     said = [f"{person['name']} lives in {w['name']}. {person['about']}".strip()]
     if w["about"]:
         said.append(f"About {w['name']}: {w['about']}")
+    if w["you"]["about"]:
+        said.append(f"Who {names[world.YOU]} is there, as everyone knows: {w['you']['about']}")
     bonds = [t for t in w["bonds"] if person["id"] in (t["a"], t["b"])]
     if bonds:
         said.append("How they stand with others, all of it true:\n" + "\n".join(
@@ -206,7 +210,7 @@ class Cast:
             raise KeyError(key)
 
         def job():
-            found = propose(self.store, self.model(), key, count, wish, self.user(), lambda what: self._say(doing=what),
+            found = propose(self.store, self.model(), key, count, wish, world.called(self.store, key, self.user()), lambda what: self._say(doing=what),
                             lambda: self._stop)
             if found and not self._stop:
                 world.keep_ideas(self.store, key, found)
@@ -235,7 +239,8 @@ class Cast:
                 if person is None:
                     continue             # taken off the list meanwhile
                 self._say(who=person["name"], left=len(ids) - n - 1)
-                user, parts, said = self.user(), {}, idea(self.store, w, person, self.user())
+                user, parts = world.called(self.store, key, self.user()), {}
+                said = idea(self.store, w, person, user)
                 if mini:
                     said = idea(self.store, w, {**person, "mini": ""}, user)       # written afresh, not from the last one
                     text = writer.mini(self.model(), person["name"], said, user,

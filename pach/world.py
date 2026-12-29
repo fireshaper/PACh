@@ -19,6 +19,10 @@ the two. A score nobody has set is left out, and the words speak for themselves.
 
 A bond is kept with the characters' numbers, "f1", "f2" for somebody with no card, or "you" for the user. It is out of use,
 not gone, while one of the two lives in another world, and it goes when either is removed.
+
+The user can be somebody else in each world: a name, which everybody living there calls them by in place
+of the one they were added with (store.get_character), and a few lines on who they are, which everybody
+there knows.
 """
 
 from __future__ import annotations
@@ -30,9 +34,11 @@ from .cards import fill_macros
 from .store import CharacterConfig, RecordStore
 
 SETTING = "worlds"           # {key: {"name", "about", "places": [{"name", "about"}], "folk": [{"id", "name", "about", "mini"}],
+#                               "you": {"name", "about"},
 #                               "bonds": [{"a", "b", "text", "affection", "trust"}], "ideas": {"people", "bonds"} waiting to be looked over}}
 NAME, ABOUT, PLACE, LINE = 80, 2000, 60, 300      # characters in a name, a description, a place's name, a line about one
 MINI = 1200                  # characters in a mini card
+WHO = 600                    # characters on who the user is in a world
 PLACES, BONDS, FOLK = 30, 120, 40        # in one world
 TOLD = 2400                  # characters of bonds one character is told
 YOU = "you"                  # the user's end of a bond
@@ -48,7 +54,12 @@ SHOWS = {"affection": ["You cannot stand {name}. You are short and cold with the
                    "Whatever else you feel, you do not quite trust {name}. Asked for a favour or a loan, you do not agree: you ask what it is for, or find a reason not to. You keep private things to yourself.", "",
                    "You trust {name}, and take them at their word.",
                    "You trust {name} completely, and would tell them anything."]}
+# Names that are words as well: swapping one for another would spoil the sentences around it.
+WORDS = set("""will may mark art rose hope grace faith joy bill pat sky june april august dawn ash frank grant chase
+    drew rob sue penny ruby violet daisy lily ivy olive holly heather hunter mason cooper carter page paige miles dean
+    jack max guy gene gale victor christian you me friend stranger captain doctor sir boss master""".split())
 STEPS = [15, 40, 60, 85]     # where each of those words gives way to the next
+NOBODY = {"name": "", "about": ""}       # the user, in a world where nothing is said of them
 _lock = threading.Lock()
 
 
@@ -94,12 +105,12 @@ def view(store: RecordStore) -> dict:
     """Every world there is, named on a card or written down here, and everybody who could live in one."""
     people, kept, out = _living(store), _all(store), {}
     for k, w in kept.items():
-        out[k] = {"key": k, "name": w["name"], "about": w["about"], "places": w["places"]}
+        out[k] = {"key": k, "name": w["name"], "about": w["about"], "places": w["places"], "you": w.get("you") or dict(NOBODY)}
         if w.get("ideas"):
             out[k]["ideas"] = w["ideas"]
     for p in people:
         if p["world"]:
-            out.setdefault(key(p["world"]), {"key": key(p["world"]), "name": p["world"], "about": "", "places": []})
+            out.setdefault(key(p["world"]), {"key": key(p["world"]), "name": p["world"], "about": "", "places": [], "you": dict(NOBODY)})
     for k, w in out.items():
         w["people"] = [p["id"] for p in people if key(p["world"]) == k]
         w["folk"], bonds = _settled(kept.get(k, {}), {p["id"]: p["name"] for p in people if p["id"] in w["people"]})
@@ -121,9 +132,14 @@ def one(store: RecordStore, which: str) -> dict | None:
     return next((w for w in view(store)["worlds"] if w["key"] == which), None)
 
 
+def called(store: RecordStore, which, user: str) -> str:
+    """What the user goes by in this world, however its name is typed; `user` where they are nobody else."""
+    return ((_all(store).get(key(which)) or {}).get("you") or {}).get("name") or user
+
+
 def names(store: RecordStore, w: dict, user: str = "the user") -> dict:
     """Everybody's name in a world `view` gave, by what a bond calls them."""
-    return {YOU: user, **{c["id"]: c["name"] for c in store.list_characters()}, **{f["id"]: f["name"] for f in w["folk"]}}
+    return {YOU: w["you"]["name"] or user, **{c["id"]: c["name"] for c in store.list_characters()}, **{f["id"]: f["name"] for f in w["folk"]}}
 
 
 def _line(value, most: int, what: str) -> str:
@@ -153,6 +169,13 @@ def save(store: RecordStore, body: dict) -> str:
     about = str(body.get("about") or "").strip()
     if len(about) > ABOUT:
         raise ValueError(f"the description is over {ABOUT} characters")
+    you = body.get("you")        # not sent, it is left as it is
+    if you is not None:
+        if not isinstance(you, dict):
+            raise ValueError("who you are here must be a name and a description")
+        you = {"name": _line(you.get("name"), PLACE, "your name"), "about": str(you.get("about") or "").strip()}
+        if len(you["about"]) > WHO:
+            raise ValueError(f"who you are here is over {WHO} characters")
     places, seen = [], set()
     for p in _list(body.get("places", []), PLACES, "places"):
         called, said = _line(p.get("name"), PLACE, "a place's name"), _line(p.get("about"), LINE, "what is said of a place")
@@ -200,6 +223,9 @@ def save(store: RecordStore, body: dict) -> str:
         # Somebody taken out here may have been moved elsewhere meanwhile: then there is nothing to take out.
         leaving = {cid for cid in moves["leave"] if was and key(people[cid]["world"]) == was}
         here = ({cid for cid, p in people.items() if was and key(p["world"]) == was} - leaving) | set(moves["join"])
+        mine = ((you or kept.get(was, {}).get("you") or NOBODY)["name"]).lower()
+        if mine and mine in {*called, *(people[c]["name"].lower() for c in here)}:
+            raise ValueError("your name here is that of somebody who lives here. One of you needs another")
         bonds, listed = [], {f["id"]: f["name"] for f in folk}
         held = {f["id"]: f for f in kept.get(was, {}).get("folk", [])}
         gone = set(held) - set(listed)
@@ -237,6 +263,9 @@ def save(store: RecordStore, body: dict) -> str:
         shown = lambda x: x in lived or type(x) is str
         bonds += [t for t in before.get("bonds", []) if not (shown(t["a"]) and shown(t["b"])) and not gone & {t["a"], t["b"]}]
         kept[now] = {"name": name, "about": about, "places": places, "folk": folk, "bonds": bonds[:2 * BONDS]}
+        you = before.get("you") if you is None else you
+        if you and (you["name"] or you["about"]):
+            kept[now]["you"] = you
         if before.get("ideas") and body.get("settled") is not True:
             kept[now]["ideas"] = before["ideas"]
         store.set_setting(SETTING, kept)
@@ -276,6 +305,7 @@ def guest(store: RecordStore, fid: str, user: str) -> dict | None:
     for w in _all(store).values():
         for f in w.get("folk", []):
             if f["id"] == fid and f.get("mini"):
+                user = user and ((w.get("you") or {}).get("name") or user)
                 about, mini = (fill_macros(f[part], f["name"], user) if user else f[part] for part in ("about", "mini"))
                 return {"id": fid, "name": f["name"], "status": "mini", "config": CharacterConfig(user_name=user),
                         "seed_card": {"name": f["name"], "description": f"{about}\n{mini}".strip(), "about": about,
@@ -385,9 +415,52 @@ def _bonds(store: RecordStore, char: dict, w: dict | None) -> list[dict]:
     return sorted(out, key=lambda t: t["id"] != YOU)         # the user first, so that one is never cut
 
 
-def block(store: RecordStore, char: dict) -> list[str]:
+def who(store: RecordStore, char: dict) -> str:
+    """Who the user is in this character's world, as everyone there knows. "" where nothing is said of them."""
+    you, user = (_of(store, char) or {}).get("you") or NOBODY, char["config"].user_name
+    if not you["name"] and not you["about"]:
+        return ""
+    known = f"Their name is {user}." if user != "the user" else ""
+    return " ".join(t for t in (known, fill_macros(you["about"], char["name"], user)) if t)
+
+
+def sure(store: RecordStore, char: dict) -> list[str]:
+    """The same for the end of a prompt, beside the reminder not to make up what the user never said: a
+    small model takes that to cover their name and what they do as well."""
+    known = who(store, char)
+    return [f"This you do know, and need not ask: {known} If asked, say so."] if known else []
+
+
+def _before(store: RecordStore, char: dict) -> str:
+    """The name the user had to this character before they were somebody in the world, where it can be
+    put right by swapping one for the other. Not if it is somebody else's there as well, or a plain word."""
+    old = char.get("was_called") or ""
+    if not old or old.lower() in WORDS:
+        return ""
+    w = _of(store, char) or {}
+    there = [*_here(store, key(char["seed_card"].get("world"))).values(), *(f["name"] for f in w.get("folk", []))]
+    return "" if any(old.lower() in (n.lower(), n.lower().split()[0]) for n in there) else old
+
+
+def renamed(store: RecordStore, char: dict, text: str) -> str:
+    """What this character is about to be shown, with the user under the name they go by now: her card, her
+    memories and what was said were written while they had the other."""
+    old = _before(store, char)
+    if not old or not text:
+        return text
+    return re.sub(rf"(?<!\w){re.escape(old)}(?!\w)", lambda _: char["config"].user_name, text, flags=re.I if old == "the user" else 0)
+
+
+def turns_renamed(store: RecordStore, char: dict, turns: list[dict]) -> list[dict]:
+    """The same for a conversation. Only her own side: what the user wrote is as they wrote it."""
+    if not _before(store, char):
+        return turns
+    return [{**t, "content": renamed(store, char, t["content"])} if t["role"] == "assistant" else t for t in turns]
+
+
+def block(store: RecordStore, char: dict, you: bool = True) -> list[str]:
     """The world as this character knows it, the same at every request: what it is, the names of its
-    places, and who the people in it are to them."""
+    places, and who the people in it are to them. `you` is whether to say who the user is as well."""
     w = _of(store, char)
     if not w:
         return []
@@ -400,6 +473,11 @@ def block(store: RecordStore, char: dict) -> list[str]:
         parts += ["Others who live there: " + "; ".join(others) + "."] if others else []
     if len(parts) == 1:
         parts = []
+    user, mine = char["config"].user_name, who(store, char) if you else ""
+    if mine:
+        parts += [f"## Who {user} is", mine, "Everyone who lives there knows this, and it is true."]
+    if char.get("was_called") and not _before(store, char):       # on her card, and in what was said and noted before
+        parts.append(f"{user} is who \"{char['was_called']}\" means wherever it is written here. They are one person: call them {user}.")
     known, used = [], 0
     for t in _bonds(store, char, w):
         line = f"- You and {t['name']}: {fill(told(t))}"

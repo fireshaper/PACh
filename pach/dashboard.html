@@ -757,7 +757,7 @@ async function writePart(part) {
   let ok = false;
   try {
     const response = await fetch('api/cards/write', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: draft.name, idea: draft.idea, part, parts: draft.parts }) });
+      body: JSON.stringify({ name: draft.name, idea: draft.idea, part, parts: draft.parts, world: draft.world || '' }) });
     const answer = await response.json();
     if (!response.ok) throw new Error(answer.error.message);
     draft.parts[part] = answer.text;
@@ -918,8 +918,8 @@ function drawAdd() {
     ? el('div', { class: 'row' }, el('b', {}, card.file), el('small', { class: 'hint bad' }, `Cannot be read: ${card.error}`), remove(card))
     : el('div', { class: 'row cardfile' },
       el('div', {}, el('b', {}, card.name), el('small', {}, `${card.file} · ${card.lore} lorebook entr${card.lore === 1 ? 'y' : 'ies'}`)),
-      el('span', { class: 'hint' }, 'calls you'),
-      el('input', { class: 'find calls', 'aria-label': `What ${card.name} calls you`, value: callsYou[card.file] ?? state.user_name,
+      card.calls ? el('span', { class: 'hint' }, `calls you ${card.calls}, as everyone in ${card.world} does`) : el('span', { class: 'hint' }, 'calls you'),
+      card.calls ? null : el('input', { class: 'find calls', 'aria-label': `What ${card.name} calls you`, value: callsYou[card.file] ?? state.user_name,
         oninput: (ev) => { callsYou[card.file] = ev.target.value; } }),
       el('button', { class: 'chip on', onclick: () => addCard(card) }, 'Add'), remove(card)));
   document.getElementById('main').replaceChildren(
@@ -928,7 +928,7 @@ function drawAdd() {
     ...[state.characters.length ? null : tourOffer()].filter(Boolean),
     el('h2', {}, `Card files waiting (${state.cards.length})`),
     rows(state.cards.map(row), 'None. Every card file PACh can see already has its character.'),
-    el('p', { class: 'hint' }, 'The name a character calls you is fixed once they are added. Card files copied into the cards folder on the server show up here within a few seconds; nothing is added until you press Add. Remove deletes a card you sent from a browser; one in the cards folder is deleted there.'),
+    el('p', { class: 'hint' }, 'The name a character calls you is fixed once they are added, unless their world has another name for you: see Who you are here on the Worlds page. Card files copied into the cards folder on the server show up here within a few seconds; nothing is added until you press Add. Remove deletes a card you sent from a browser; one in the cards folder is deleted there.'),
     el('h2', {}, 'Send a card file from this computer'),
     el('div', { class: 'tools' },
       state.can_upload ? el('button', { class: 'chip', onclick: () => picker.click() }, 'Choose a .json or .png card…')
@@ -972,7 +972,7 @@ const SETTING_GROUPS = {
 SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character lives by it from their next wake-up.',
   numbers: ['wake_minutes', 'sleep_from', 'sleep_until', 'night_events', 'dreams', 'arc_from', 'arc_to', 'peer_messages', 'meetings'],
   needed: ['wake_minutes', 'sleep_from', 'sleep_until', 'night_events', 'dreams', 'arc_from', 'arc_to', 'peer_messages', 'meetings'], lists: () => ({}), fields: [
-    ['user_name', 'What new characters call you', 'The name offered when you add a character. Those already added keep the name they know you by.'],
+    ['user_name', 'What new characters call you', 'The name offered when you add a character. Those already added keep the name they know you by. To go by another name in one world, see Who you are here on the Worlds page.'],
     ['wake_minutes', 'Looked in on about every', 'minutes, 10 to 240, while awake. The time between is never the same twice: with 30 it is anywhere from 20 to 40. Most looks cost nothing: the model is asked only when the part of the day has changed, something in their life is due to move, or it has been quiet a while. Not while you are talking to them. Asleep, it is once an hour.'],
     ['sleep', 'They sleep', 'Characters nobody is talking to are asleep between the two hours below, and do nothing until morning.', 'check'],
     ['sleep_from', 'Asleep from', 'the hour, 0 to 23, by the server\'s clock'],
@@ -3164,8 +3164,8 @@ const worldDirty = () => Boolean(wld.form && JSON.stringify(wld.form) !== wld.wa
 function openWorld(key) {
   const w = (wld.all || []).find((x) => x.key === key);
   wld.key = w ? key : null;
-  wld.form = w ? { name: w.name, about: w.about, places: w.places.map((p) => ({ ...p })), folk: w.folk.map((p) => ({ ...p })), bonds: w.bonds.map((t) => ({ ...t })), people: [...w.people] }
-    : { name: '', about: '', places: [], folk: [], bonds: [], people: [] };
+  wld.form = w ? { name: w.name, about: w.about, you: { ...w.you }, places: w.places.map((p) => ({ ...p })), folk: w.folk.map((p) => ({ ...p })), bonds: w.bonds.map((t) => ({ ...t })), people: [...w.people] }
+    : { name: '', about: '', you: { name: '', about: '' }, places: [], folk: [], bonds: [], people: [] };
   wld.chosen = new Set();
   takeIdeas();
   wld.was = JSON.stringify(wld.form);
@@ -3293,7 +3293,7 @@ async function saveWorld(settled) {
   Object.assign(wld, { busy: true, note: null, bad: false });
   drawWorld();
   try {
-    const answer = await askWorlds('api/worlds/save', { key: wld.key || '', name: f.name, about: f.about, places: f.places, folk: f.folk, bonds: f.bonds, settled: settled === true,
+    const answer = await askWorlds('api/worlds/save', { key: wld.key || '', name: f.name, about: f.about, you: f.you, places: f.places, folk: f.folk, bonds: f.bonds, settled: settled === true,
       join: f.people.filter((id) => !before.includes(id)), leave: before.filter((id) => !f.people.includes(id)) });
     const chosen = wld.chosen;
     openWorld(answer.saved);
@@ -3380,7 +3380,8 @@ function drawWorld() {
     } }), el('span', {}, p.name, p.world && p.world.toLowerCase() !== (wld.key || '') ? el('small', {}, ` (now in ${p.world})`) : null));
   const who = (t, side) => el('select', { class: 'find', 'aria-label': side === 'a' ? 'One of the two' : 'The other', onchange: (ev) => { t[side] = /^\d/.test(ev.target.value) ? Number(ev.target.value) : ev.target.value; changed(); } },
     [you, ...here].map((p) => el('option', { value: String(p.id), ...(t[side] === p.id ? { selected: '' } : {}) }, p.name)));
-  const you = { id: 'you', name: wld.user && wld.user !== 'the user' ? `You (${wld.user})` : 'You' };
+  const mine = f.you.name.trim() || (wld.user !== 'the user' && wld.user);
+  const you = { id: 'you', name: mine ? `You (${mine})` : 'You' };
   const bonded = (a, b) => f.bonds.some((t) => [t.a, t.b].includes(a) && [t.a, t.b].includes(b));
   const score = (t, s, label) => {      // one of a bond's two scores; not set until it is moved
     const said = el('output', {});
@@ -3409,6 +3410,14 @@ function drawWorld() {
       el('textarea', { id: 'w-about', class: 'edit', rows: '6', maxlength: '2000', placeholder: 'A fishing town on a cold coast, about nine hundred people. The cannery closed two winters ago and everyone knows everyone.',
         oninput: (ev) => { f.about = ev.target.value; changed(); } }, f.about),
       el('small', { class: 'hint' }, `Everyone who lives here is told this each time they speak, so a short paragraph works best. Write only what they would all know. {{user}} is filled in with your name, if you want a part in it.`)),
+    el('h2', {}, 'Who you are here'),
+    el('div', { class: 'field' }, el('label', { for: 'w-you' }, 'Your name'),
+      el('input', { id: 'w-you', class: 'find', maxlength: '60', autocomplete: 'off', placeholder: wld.user && wld.user !== 'the user' ? wld.user : 'The name they know you by', value: f.you.name,
+        oninput: (ev) => { f.you.name = ev.target.value; changed(); } })),
+    el('div', { class: 'field' }, el('label', { for: 'w-you-about' }, 'What everyone knows of you'),
+      el('textarea', { id: 'w-you-about', class: 'edit', rows: '3', maxlength: '600', placeholder: 'The new doctor. Came from the city in the spring, rents the room over the chandlery, and has not said why.',
+        oninput: (ev) => { f.you.about = ev.target.value; changed(); } }, f.you.about),
+      el('small', { class: 'hint' }, 'Everyone who lives here calls you by this name and knows this about you, and nobody in another world does. Leave the name empty to be called what each of them calls you now. If they knew you by another name before, they take it to be the same person, and keep what they remember of you.')),
     el('h2', {}, 'People'),
     el('div', { class: 'rows' }, el('div', { class: 'row' }, wld.people.map(live))),
     el('p', { class: 'hint' }, 'Those who live in one world can write to each other and meet, and share a morning paper. A character lives in one world at a time.'),

@@ -942,7 +942,7 @@ class TickEngine:
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
         parts += self._taught(char, "chat")
-        parts += world.block(self.store, char)
+        parts += world.block(self.store, char, you=False)
         lore = self._background(char, recent + " " + names + " " + group["place"], lines[-1]["text"] if lines else "")
         if lore:
             parts += ["## Background that may be relevant", lore]
@@ -950,7 +950,7 @@ class TickEngine:
         if ident["notes"]:
             parts += ["## Your own notes", ident["notes"]]
         parts += [f"## Everything you know about {user} beyond this conversation",
-                  (rel["summary"] if rel and rel["summary"] else "Nothing yet.")
+                  (" ".join(t for t in (world.who(self.store, char), (rel or {}).get("summary")) if t) or "Nothing yet.")
                   + f" That is all of it. Anything else about {user} is something you have not been told."]
         known = {n["id"]: n["about"] for n in self.store.neighbours(cid)}
         known.update({o["id"]: o["seed_card"]["about"] for o in others if isinstance(o["id"], str)})
@@ -984,13 +984,13 @@ class TickEngine:
         if life:
             parts += ["## What has been happening with you lately",
                       "\n".join(f"- ({self._stamp(char, e['ts'], '%a %d %b, %H:%M')}) {e['text'][:400]}" for e in life)]
-        parts += ["## Before you answer", CHAT_HONESTY.format(user=user),
+        parts += ["## Before you answer", CHAT_HONESTY.format(user=user), *world.sure(self.store, char),
                   *world.stance(self.store, char, [world.YOU] + [o["id"] for o in others]),
                   f"Write {name}'s next line only. Everyone else speaks for themselves."]
-        system = "\n".join(parts)
+        system = world.renamed(self.store, char, "\n".join(parts))
 
         window, turns = self._group_turns(lines, char, names, user, place)
-        turns = _directed(turns, note, name, user)
+        turns = world.turns_renamed(self.store, char, _directed(turns, note, name, user))
         voices = [o["name"] for o in others] + [user]
 
         def clean(raw: str, last: bool = False) -> str:
@@ -1079,6 +1079,7 @@ class TickEngine:
         char = world.guest(self.store, fid, user)
         if not group or not char or fid not in group["members"]:
             return TickResult(None, "error", error="not in this group")
+        user = char["config"].user_name
         others, place = self._group_people(group, fid, user)
         full = next((o for o in others if isinstance(o["id"], int)), None)
         if full:
@@ -1100,7 +1101,7 @@ class TickEngine:
         # A world with a calendar of its own has it on its characters' cards.
         dated = full or next((self.store.get_character(c) for c in world.residents(self.store, char)), char)
         parts += ["## Now", self.now_line(dated)] + self._time_of_year(dated)
-        parts += ["## Before you answer", CHAT_HONESTY.format(user=user),
+        parts += ["## Before you answer", CHAT_HONESTY.format(user=user), *world.sure(self.store, char),
                   *world.stance(self.store, char, [world.YOU] + [o["id"] for o in others]),
                   f"Write {name}'s next line only. Everyone else speaks for themselves."]
         system = "\n".join(parts)
@@ -1470,6 +1471,8 @@ class TickEngine:
 
     def _call(self, model: ModelBackend, purpose: str, system: str, user: str, cid: int,
               weight: float, tick_id: int | None, audit: list, leave_out: list[str] = ()) -> tuple[str, int]:
+        char = self.store.get_character(cid)
+        system, user = (world.renamed(self.store, char, t) for t in (system, user))
         reply = model.complete(purpose, system, user, **({"banned": list(leave_out)} if leave_out else {}))
         self.store.charge(cid, "auto", math.ceil(reply.tokens * weight), purpose, tick_id)
         audit.append({"purpose": purpose, "system": system, "user": user,
@@ -1602,6 +1605,8 @@ class TickEngine:
 
         # `head` goes ahead of the conversation and `late` after it; `system` is the two as one, as
         # it is kept on record and as a reply asked for a second time is given it.
+        system, late = (world.renamed(self.store, char, t) for t in (system, late))
+        window = world.turns_renamed(self.store, char, window)
         head, system = system, system + "\n" + late
         earlier = opening + [m["content"] for m in window[-6:]]
         own_turns = opening + [m["content"] for m in before + window if m["role"] == "assistant"]
@@ -1960,7 +1965,7 @@ class TickEngine:
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
         parts += self._taught(char, "chat")
-        parts += world.block(self.store, char)
+        parts += world.block(self.store, char, you=False)
         late: list[str] = []
         lore = self._background(char, " ".join(m["content"] for m in history[-4:]), history[-1]["content"])
         if lore:
@@ -1977,7 +1982,7 @@ class TickEngine:
             parts += ["## Your own notes", ident["notes"]]
         # Always present and explicitly complete, so a gap reads as "not told" and not as "fill this in".
         parts += [f"## Everything you know about {user} beyond this conversation",
-                  (rel["summary"] if rel and rel["summary"] else "Nothing yet.")
+                  (" ".join(t for t in (world.who(self.store, char), (rel or {}).get("summary")) if t) or "Nothing yet.")
                   + f" That is all of it. Anything else about {user} is something you have not been told."]
         if before:
             parts += [f"## Your last conversation with {user}, which ended {_ago(before[1])} ago",
@@ -2041,7 +2046,7 @@ class TickEngine:
                       f"{user} is asking to hear you. Your reply goes out as a voice note by itself: write "
                       "what you say to them, as you would say it aloud. Do not say you are unable to."]
         # Last, where it carries most weight with small models.
-        late += ["## Before you answer", CHAT_HONESTY.format(user=user), *world.stance(self.store, char, [world.YOU])]
+        late += ["## Before you answer", CHAT_HONESTY.format(user=user), *world.sure(self.store, char), *world.stance(self.store, char, [world.YOU])]
         if news:
             # Said again at the very end: mid-prompt, a small model answers "all is well" and moves on.
             late.append(f"You and {user} have not spoken for {_ago(gap)}. After answering them, tell them one "
@@ -2262,7 +2267,7 @@ class TickEngine:
                + f"\n\n{user}'s newest message: {said[:600]}\n\nWhere is {user} now? Answer with the JSON object only.")
         system = PRESENCE_SYSTEM.format(name=char["name"], user=user)
         try:
-            reply = self.main.complete("presence", system, ask)
+            reply = self.main.complete("presence", *(world.renamed(self.store, char, t) for t in (system, ask)))
         except ModelError:
             return 0                      # the reply still goes out; where they are stays as it was
         self.store.charge(cid, "chat", reply.tokens, "presence", tick_id)
@@ -2434,7 +2439,8 @@ class TickEngine:
             last = None
             if len(chats) == 2 and chats[0]["provenance"] == "user" and chats[1]["provenance"] == "self":
                 cut = lambda e, who: e["text"][len(who) + 2:] if e["text"].startswith(who + ": ") else e["text"]
-                last = {"user": cut(chats[0], char["config"].user_name), "reply": cut(chats[1], char["name"]),
+                last = {"user": chats[0]["text"].partition(": ")[2] or chats[0]["text"],     # whatever name they had then
+                        "reply": cut(chats[1], char["name"]),
                         "ts": chats[1]["ts"],
                         "age": int((self.clock.now() - parse(chats[1]["ts"])).total_seconds())}
             return "(PACh:pending " + json.dumps({"character": char["name"], "last": last,
@@ -2888,7 +2894,7 @@ class TickEngine:
                     turns[-1]["content"] += "\n" + l["text"]
                 else:
                     turns.append({"role": role, "content": l["text"]})
-            reply = self.main.chat(system, turns, 220)
+            reply = self.main.chat(world.renamed(self.store, chars[who], system), world.turns_renamed(self.store, chars[who], turns), 220)
             self.store.charge(who, "auto", reply.tokens, "meeting", ticks[who])
             tokens[who] += reply.tokens
             text = habits.own_words(reply.text, chars[who]["name"], [chars[whom]["name"]])
@@ -3378,7 +3384,7 @@ class TickEngine:
             return False
         ident = self.store.identity(cid)
         rel = self.store.get_relationship(cid, "user")
-        known_about = (rel or {}).get("summary") or ""
+        known_about = world.renamed(self.store, char, (rel or {}).get("summary") or "")
         # Her earlier notes and what she already knows about the user are deliberately not shown: a small
         # model copies them back as its answer and reports nothing new. Notes are written fresh; what
         # lasts is kept in the record by code, which also drops anything already known.

@@ -115,6 +115,8 @@ class Talk:
                 for e in before:
                     who = "user" if e["provenance"] == "user" else "self"
                     name = char["config"].user_name if who == "user" else char["name"]
+                    if who == "user" and char["was_called"] and e["text"].startswith(char["was_called"] + ": "):
+                        name = char["was_called"]        # said before they went by another name in her world
                     text = e["text"][len(name) + 2:] if e["text"].startswith(name + ": ") else e["text"]
                     if text.strip():
                         opening.append((e["ts"], 0, who, text, None))
@@ -413,7 +415,7 @@ class Talk:
     @staticmethod
     def _unnamed(text: str, char: dict) -> str:
         """Without her name or the user's: to an image server a name is a stray word, or a real person."""
-        for name in (char["name"], char["config"].user_name):
+        for name in (char["name"], char["config"].user_name, char.get("was_called")):
             if name and name.lower() != "the user":
                 text = re.sub(rf"\b{re.escape(name)}(?:'s)?\b", "", text, flags=re.I)
         return re.sub(r"\s*,(?:\s*,)+", ",", " ".join(text.split())).strip(" ,")
