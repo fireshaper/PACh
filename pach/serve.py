@@ -791,8 +791,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 for person in people:
                     # What keeps coming back in her latest lines, to offer for the list of habits to drop.
                     hers = [l["text"] for l in store.lines(person["id"], 60) if l["who"] == "self"]
-                    person["habit_ideas"] = habits.suggest(
-                        hers, habits.parse(person["card"].get("habits")), (person["name"], calls_you()))
+                    posts = [e["text"] for e in store.events_of_types(person["id"], ("life",), habits.LOOK_BACK)]
+                    known, called = habits.parse(person["card"].get("habits")), (person["name"], calls_you())
+                    person["habit_ideas"] = habits.suggest(hers, known, called)
+                    person["habit_ideas"] += [{**i, "posts": True} for i in habits.suggest(
+                        posts, known + [i["phrase"] for i in person["habit_ideas"]], called, 4)]
                     wake = engine.asleep_until(person["id"]) if engine else None
                     person["asleep_until"] = wake.isoformat() if wake else None
                     person["usual"] = engine.usual_part(person["id"]) if engine and not wake else None

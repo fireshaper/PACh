@@ -3261,6 +3261,87 @@ class TalkTests(Base):
             server.shutdown()
             server.server_close()
 
+    def test_a_stock_feeling_is_kept_out_of_post_after_post(self):
+        from pach import habits
+        posts = ["The kettle boiled over. My heart flutters with excitement as I set out the cups.",
+                 "A letter came from the coast. My heart flutters with excitement at the thought of opening it.",
+                 "I mended the gate, my heart fluttering with excitement."]
+        found = habits.stock(posts)
+        self.assertIn("heart flutters", found)
+        self.assertEqual([habits.lean(p, found) for p in posts],
+                         ["The kettle boiled over. I set out the cups.", "A letter came from the coast.", "I mended the gate."])
+        for said, left in (("As I open the crate, my heart flutters with excitement.", "I open the crate."),
+                           ("It held. My heart flutters with excitement, knowing I can go.", "It held."),
+                           ("My heart flutters with excitement.", ""), ("My heart flutters when Nkechi signs the papers.", "Nkechi signs the papers."),
+                           ("Nothing came today.", "Nothing came today.")):
+            self.assertEqual(habits.lean(said, found), left)
+        # What her life is about comes up again, and may.
+        self.assertEqual(habits.stock(["The brass compass is on the shelf by the door.", "I cleaned the brass compass on the shelf."]), [])
+
+        for p in posts[:2]:
+            self.store.add_event(self.cid, "life", p, None)
+            self.clock.advance(timedelta(hours=5))
+        # The model is not shown it, is asked not to write it, and has it cut if it does.
+        self.script(act("note_event", text="My heart flutters with excitement."),
+                    act("note_event", text="The swarm settled in the old pear tree. My heart flutters with excitement as I fetch the ladder."))
+        self.engine.tick(self.cid, "timer")
+        asked = next(c for c in self.model.calls if c[0] == "decide")[2]
+        self.assertIn("A letter came from the coast.", asked)
+        self.assertNotIn("flutters", asked)
+        self.assertIn("heart flutters", self.model.left_out)
+        self.assertIn("a feeling you have written of in the same words lately", self.model.calls[-1][2])
+        last = lambda: self.store.events_of_types(self.cid, ("life",), 1)[0]["text"]
+        self.assertEqual(last(), "The swarm settled in the old pear tree. I fetch the ladder.")
+        # Nor does it reach the chat, and her habits to drop hold for posts as well.
+        self.script("Fine, thank you.", purpose="chat")
+        self.talk.send(self.cid, "How was your day?")
+        self.assertNotIn("flutters", self.model.calls[-1][1])
+        self.store.change_card(self.cid, {"habits": "hums a tune"}, "edited")
+        self.script(act("note_event", text="Old Marsh walked by at noon with his dog, humming a tune."))
+        self.clock.advance(timedelta(hours=5))
+        self.engine.tick(self.cid, "timer")
+        self.assertEqual(last(), "Old Marsh walked by at noon with his dog.")
+
+    def test_a_stock_feeling_is_kept_out_of_her_replies_however_it_is_put(self):
+        from pach import habits
+        said = lambda text, message: (self.script(text, purpose="chat"), self.shown(self.talk.send(self.cid, message))[-1][1])[1]
+        first = '*My heart flutters with excitement as I look up.* "The bees are home."'
+        self.assertEqual(said(first, "How are the bees?"), first)              # once is no habit
+        for n, line in enumerate(("The kettle has gone cold on me.", "Old Marsh brought the post up late.", "I mended two frames.",
+                                  "There is honey to jar tomorrow.", "The wind has gone round to the north.")):
+            said(line, f"Tell me one more thing, number {n}.")
+        # Six replies on and in other words, it is that again.
+        self.assertEqual(said('*My heart is fluttering in anticipation.* "The swarm went over the wall at noon."', "And the swarm?"),
+                         '"The swarm went over the wall at noon."')
+        # Told of once in a post and once in a reply counts as well, and then the model is not shown it.
+        self.store.add_event(self.cid, "life", "A parcel came. My heart flutters with excitement when I cut the string.", None)
+        self.assertEqual(said("The rain has come on again.", "And the weather?"), "The rain has come on again.")
+        self.assertNotIn("flutter", self.model.calls[-1][1] + self.model.calls[-1][2])
+        self.assertIn("heart flutters", self.model.banned[-1])
+        self.assertIn('*I look up.* \\"The bees are home.\\"', self.model.calls[-1][2])     # the rest of it still is
+        # A message she starts is held to it too.
+        self.script(act("message_user", text="My heart flutters with excitement. The honey is jarred, all forty pounds of it."))
+        self.clock.advance(timedelta(hours=5))
+        self.engine.tick(self.cid, "timer")
+        self.assertEqual(self.store.outbox(self.cid)[-1]["text"], "The honey is jarred, all forty pounds of it.")
+        # People ask after each other, and talk about hearts when that is the subject.
+        self.assertEqual(habits.stock([], (), ["I hope you are feeling better today.", "Are you feeling better?"]), [])
+        lines = ["The heart surgery went well.", "She is home from her heart surgery."]
+        self.assertEqual(habits.stock([], (), lines, "How did the heart surgery go?"), [])
+
+    def test_a_server_that_cannot_leave_phrases_out_is_asked_without(self):
+        from pach.models import ModelError, ModelReply, OpenAICompatBackend
+        backend, sent = OpenAICompatBackend("http://model.invalid/v1", "local"), []
+
+        def post(messages, max_tokens, schema, temperature=None, extra=None):
+            sent.append(extra)
+            if extra:
+                raise ModelError("HTTPError: HTTP Error 422: Unprocessable")
+            return ModelReply("{}", 1)
+        backend._post = post
+        backend.complete("decide", "s", "u", banned=["heart flutters"])
+        self.assertEqual(sent, [{"banned_tokens": ["heart flutters"]}, None])
+
     def test_a_phrase_she_repeats_rests_for_five_replies(self):
         from pach import habits
         from pach.models import ModelError, ModelReply, OpenAICompatBackend

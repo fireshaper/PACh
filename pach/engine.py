@@ -29,7 +29,7 @@ from .voice import ASKED as _VOICE_ASKED
 from .store import CharacterConfig, RecordStore
 from .tools import ENDED as _ENDED
 from .tools import sealed as _sealed
-from .tools import MEET_KEEP, Tool, ToolContext, ToolError, _contained, _same_subject, _words, default_tools, spoken
+from .tools import MEET_KEEP, Tool, ToolContext, ToolError, _contained, _same_subject, _words, default_tools, fresh, spoken, worn
 
 AHEAD_KEPT = 12                    # things the user has coming up that are kept at once
 AHEAD_ASK = timedelta(days=3)      # how long after the day it is still natural to ask how it went
@@ -547,13 +547,13 @@ def _recent(turns: list[dict], most: int = 12_000, step: int = 4_000) -> list[di
     return turns[i:]
 
 
-def _unworn(turns: list[dict], worn: list[str]) -> list[dict]:
+def _unworn(turns: list[dict], worn: list[str], exact: list[str] = ()) -> list[dict]:
     """The conversation with her worn-out habits cut from her own turns, as the model is to see it.
     A turn that was nothing else goes altogether."""
     out = []
     for m in turns:
         if m["role"] == "assistant":
-            text = habits.strip(m["content"], worn)
+            text = habits.strip(m["content"], worn, exact)
             if not text:
                 continue
             m = {**m, "content": text}
@@ -979,7 +979,7 @@ class TickEngine:
         parts += ["## Now", self.now_line(char)] + self._time_of_year(char)
         parts += self._mood_block(cid, user)
         # Her own note of what is in front of her adds nothing, and may be of words since changed.
-        life = [e for e in self.store.events_of_types(cid, ("life",), 5)
+        life = [e for e in self._posts(cid, 5)
                 if e["meta"].get("group") != gid or not spoken or e["ts"] < spoken[0]["ts"]]
         if life:
             parts += ["## What has been happening with you lately",
@@ -1002,17 +1002,24 @@ class TickEngine:
         heard = [l["text"] for l in window[-8:]]
         # Phrases she has just repeated, here or talking to the user alone, are kept out as they are there.
         resting = [r["phrase"] for r in self.store.resting(cid)][-habits.RESTING:]
+        hers = [l["text"] for l in lines if l["who"] == "self" and l["speaker_id"] == cid][-habits.LOOK_BACK:]
+        talk_of = " ".join([l["text"] for l in lines if not (l["who"] == "self" and l["speaker_id"] == cid)][-4:])
+        stale = lambda *new: self._stale(cid, (name, *voices), [*hers, *new], talk_of)
+        worn = stale()
+        turns = _tidy(_unworn(turns, worn, resting))
+        left_out = list(dict.fromkeys([*resting, *worn, *habits.forms(hers, worn)]))
         text, tokens, attempts = "", 0, []
         for attempt in range(3):
             reply = self.main.chat(system, turns, min(cfg.chat_max_tokens, 400),
                                    **({"temperature": 0.9 + 0.2 * attempt} if attempt else {}),
-                                   **({"banned": resting} if resting else {}))
+                                   **({"banned": left_out} if left_out else {}))
             self.store.charge(cid, "chat", reply.tokens, "group", tick_id)
             tokens += reply.tokens
             attempts.append(reply.text)
             text = clean(reply.text, attempt == 2)
-            if resting:
-                cut = habits.strip(text, [], resting)
+            again = stale(text)
+            if again or resting:
+                cut = habits.strip(text, again, resting)
                 if len(cut) < 20 <= len(text) and attempt < 2:      # little else in it: written again
                     text = ""
                     continue
@@ -1022,7 +1029,7 @@ class TickEngine:
                 break
             text = ""
         audit = [{"purpose": "group", "system": system, "messages": turns, "responses": attempts, "tokens": tokens,
-                  **({"banned": resting} if resting else {})}]
+                  **({"banned": left_out} if left_out else {})}]
         if text:
             habits.rest(self.store, cid, text, [l["text"] for l in lines if l["who"] == "self" and l["speaker_id"] == cid],
                         (name, user, *(o["name"] for o in others)),
@@ -1100,10 +1107,16 @@ class TickEngine:
         window, turns = self._group_turns(lines, char, names, user, place)
         turns = _directed(turns, note, name, user)
         heard, tokens = [l["text"] for l in window[-8:]], 0
+        # With no record of theirs, a stock feeling is looked for in what they have said here.
+        hers = [l["text"] for l in lines if l["who"] == "self" and l["speaker_id"] == char["id"]][-habits.LOOK_BACK:]
+        talk_of = " ".join([l["text"] for l in lines if l["who"] == "user"][-3:])
+        stale = lambda *new: habits.stock([], (name, user, *(o["name"] for o in others)), [*hers, *new], talk_of)
+        turns = _tidy(_unworn(turns, stale()))
         for attempt in range(3):
             reply = self.main.chat(system, turns, 300, **({"temperature": 0.9 + 0.2 * attempt} if attempt else {}))
             tokens += reply.tokens
             text = _drop_doubled(_one_moment(habits.own_words(_undirected(reply.text, note), name, [o["name"] for o in others] + [user])))
+            text = habits.strip(text, stale(text)) or text
             if len(text) >= 2 and not any(text.lower() == h.lower() or (len(h) >= 25 and _contained(text, h, 0.7)) for h in heard):
                 return TickResult(None, "replied", tokens, reply=text)
         return TickResult(None, "error", tokens, error="the model only repeated what had been said")
@@ -1168,6 +1181,7 @@ class TickEngine:
             tokens += used
             own = habits.own_words(raw.strip().strip('"'), char["name"], others)
             note = " ".join(re.split(r"(?<=[.!?])\s+", own.strip())[:3])[:500]
+            note = fresh(self.store, char["id"], char["config"].user_name, note)
             if len(note) >= 15 and _FIRST_PERSON.search(note) and not spoken(note, [text for _, text in lines]):
                 return note, tokens
         return "", tokens
@@ -1398,6 +1412,18 @@ class TickEngine:
         if tries == 1:
             self.store.add_event(cid, "observation", f"A dream was due, but {why}.", importance=0.1, provenance="system")
 
+    def _stale(self, cid: int, names: tuple[str, ...], said: list[str], topic: str) -> list[str]:
+        """Stock feelings she has put in two of the things she has said and posted lately."""
+        posts = [e["text"] for e in self.store.events_of_types(cid, ("life",), habits.POSTS)]
+        return habits.stock(posts, names, said, topic) if said else []
+
+    def _posts(self, cid: int, most: int) -> list[dict]:
+        """Her latest posts as a model is shown them: without what she has written in too many of them.
+        Nothing teaches it a phrase like seeing it there four times over."""
+        loose, resting, _ = worn(self.store, cid, self.store.get_character(cid)["config"].user_name)
+        shown = [{**e, "text": habits.lean(e["text"], loose, resting)} for e in self.store.events_of_types(cid, ("life",), most)]
+        return [e for e in shown if e["text"]]
+
     def _dream_block(self, char: dict, said: str | None = None) -> list[str]:
         """The dream of the night just gone. In conversation it is put in front of her for the first
         thing she says after it, and after that only when the user's words come near it: a dream is
@@ -1443,8 +1469,8 @@ class TickEngine:
         return self.remaining(cid, "auto", cfg) - cfg.reflection_reserve
 
     def _call(self, model: ModelBackend, purpose: str, system: str, user: str, cid: int,
-              weight: float, tick_id: int | None, audit: list) -> tuple[str, int]:
-        reply = model.complete(purpose, system, user)
+              weight: float, tick_id: int | None, audit: list, leave_out: list[str] = ()) -> tuple[str, int]:
+        reply = model.complete(purpose, system, user, **({"banned": list(leave_out)} if leave_out else {}))
         self.store.charge(cid, "auto", math.ceil(reply.tokens * weight), purpose, tick_id)
         audit.append({"purpose": purpose, "system": system, "user": user,
                       "response": reply.text, "tokens": reply.tokens})
@@ -1538,16 +1564,22 @@ class TickEngine:
             before.pop(0)
         # Things she has fallen into doing in every message. Her earlier lines are the model's
         # strongest example of how she writes, so they are shown to it with those taken out.
-        worn = habits.parse(char["seed_card"].get("habits"))
-        if worn:
-            before = _tidy(_unworn(before, worn))
+        # So are the phrases resting, and any stock feeling she has put in two of them.
+        listed = habits.parse(char["seed_card"].get("habits"))
+        said_lately = [m["content"] for m in history if m["role"] == "assistant"][-habits.LOOK_BACK:]
+        talk_of = " ".join([m["content"] for m in history if m["role"] == "user"][-3:])
+        stale = lambda *new: self._stale(cid, (char["name"], cfg.user_name), [*said_lately, *new], talk_of)
+        worn = listed + stale()
+        resting = [r["phrase"] for r in self.store.resting(cid)][-habits.RESTING:]
+        if worn or resting:
+            before = _tidy(_unworn(before, worn, resting))
         system, late = self._chat_system(char, history, topics, unseen, gap, (before, since) if before else None,
                                          woken, shown=len(before) + len(history) - start)
         window = _recent(history[start:])
-        window = _tidy(_unworn(window[:-1], worn) + window[-1:]) if worn else _tidy(window)
-        if worn:
+        window = _tidy(_unworn(window[:-1], worn, resting) + window[-1:]) if worn or resting else _tidy(window)
+        if listed:
             system += ("\n## Worn out\nYou have done or said these too often lately. Leave every one of them out "
-                       "and do something else instead: " + "; ".join(worn[:20]) + ".")
+                       "and do something else instead: " + "; ".join(listed[:20]) + ".")
         # Chat templates expect the user to speak first. A greeting sent as a leading assistant turn
         # gets parroted back by small models, so it goes into the system prompt as something already said.
         opening = []
@@ -1597,8 +1629,8 @@ class TickEngine:
         # Phrases she has just repeated from one reply to the next are resting: for a few replies
         # the model server is asked not to write them at all. A server that cannot do that writes
         # them anyway, and they are then cut as her listed habits are.
-        resting = [r["phrase"] for r in self.store.resting(cid)][-habits.RESTING:]
-        leave_out = {"banned": resting} if resting else {}
+        left_out = list(dict.fromkeys([*resting, *worn[len(listed):], *habits.forms(said_lately, worn[len(listed):])]))
+        leave_out = {"banned": left_out} if left_out else {}
         has = self._has(char)
         if note:        # what the note is about is as the note says, whatever the card has
             about = memory.stems(note)
@@ -1629,8 +1661,9 @@ class TickEngine:
                 if note not in system:
                     system, folded = system + note, folded + note
                 continue
-            if worn or resting:
-                cut = habits.strip(raw, worn, resting)
+            again = listed + stale(raw)             # with this one it may be the second time she says it
+            if again or resting:
+                cut = habits.strip(raw, again, resting)
                 if len(cut) < 20 <= len(raw) and attempt < 2:      # little else in it: written again
                     text = cut or raw
                     continue
@@ -1692,7 +1725,7 @@ class TickEngine:
         self.store.end_tick(tick_id, "replied", tokens,
                             noticed + [{"purpose": "chat", "system": system, "messages": sent,
                                         "responses": attempts, "tokens": tokens - noticing,
-                                        **({"banned": resting} if resting else {}),
+                                        **leave_out,
                                         **({"against_card": audit_wrong} if audit_wrong else {}),
                                         **({"as_user": audit_theirs} if audit_theirs else {})}])
         return TickResult(tick_id, "replied", tokens, reply=text)
@@ -1966,7 +1999,7 @@ class TickEngine:
         late += self._mood_block(cid, user)
         if not woken:
             late += self._dream_block(char, history[-1]["content"])
-        life = self.store.events_of_types(cid, ("life",), 6)
+        life = self._posts(cid, 6)
         news: list[dict] = []
         if gap and gap > 1800:
             # What happened while they were apart is what she has to tell: the point of her having a day.
@@ -2628,6 +2661,7 @@ class TickEngine:
                 cause=self.rng.choice(causes),
                 weight=(NIGHT_SERIOUS if serious else NIGHT_MINOR).format(user=cfg.user_name))
 
+        leave_out = worn(self.store, cid, cfg.user_name)[2]      # what her posts have too much of already
         for _ in range(cfg.max_steps):
             if tokens >= cfg.tick_token_ceiling or self._available(cid, cfg) <= 0 or self._chat_waiting[cid]:
                 break
@@ -2647,7 +2681,7 @@ class TickEngine:
             system = self._decide_system(char, usable, cfg)
             user = (context + "\n\nSteps so far this tick: " + ("\n" + "\n".join(steps) if steps else "(none)")
                     + focus_ask + DECIDE_ASK.format(name=char["name"]))
-            text, used = self._call(self.main, "decide", system, user, cid, 1.0, tick_id, audit)
+            text, used = self._call(self.main, "decide", system, user, cid, 1.0, tick_id, audit, leave_out)
             tokens += used
 
             def read(reply: str) -> dict | None:
@@ -2822,7 +2856,7 @@ class TickEngine:
         if about or lore:
             parts += [f"## What you know of {other['name']}"] + [p for p in (about, lore) if p]
         parts += self._arcs_block(cid) + self._mood_block(cid)
-        life = self.store.events_of_types(cid, ("life",), 4)
+        life = self._posts(cid, 4)
         if life:
             parts += ["## What has been happening with you lately", "\n".join(f"- {e['text'][:300]}" for e in life)]
         thread = self.store.between(cid, other["id"], 6)
@@ -3200,7 +3234,7 @@ class TickEngine:
         ident = self.store.identity(cid)
         rel = self.store.get_relationship(cid, "user")
         chats = self.store.events_of_types(cid, ("chat",), 8)
-        life = self.store.events_of_types(cid, ("life",), 8)
+        life = self._posts(cid, 8)
         actions = self.store.events_of_types(cid, ("action", "observation"), 6)
 
         def ev(e: dict) -> str:
@@ -3409,7 +3443,7 @@ class TickEngine:
             # "I told Flynn I have the old deck" is the telling; the fact is "I have the old deck".
             d = re.sub(rf"(?i)^I (?:told|said to|mentioned to|explained to) (?:{re.escape(cfg.user_name)}|them|him|her)"
                        r"(?: that)?,? (?=\S)", "", d)
-            d = d[:1].upper() + d[1:]
+            d = fresh(self.store, cid, cfg.user_name, d[:1].upper() + d[1:])
             mine = _words(d)
             # Only what she actually said in conversation counts; models also offer her old notes back.
             if (len(d) >= 15 and mine and len(mine & told) / len(mine) >= 0.5

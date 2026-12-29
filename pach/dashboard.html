@@ -2265,9 +2265,9 @@ function field(c, key, title) {
             onclick: () => setHabits(c, list.filter((x) => x !== h)) }, '\u00d7'))))
         : el('p', { class: 'none' }, 'None.'),
       habitNote && habitNote.id === c.id ? el('p', { class: 'hint bad' }, habitNote.text) : null,
-      el('p', { class: 'hint' }, `Things ${c.name} has fallen into doing or saying in message after message, such as "tugs at her shirt". Each is cut from ${c.name}'s earlier lines as ${c.name} is shown them, which is what stops the copying, and from any new reply. The Chat tab still shows what was written. Matching is loose: "tugs at her shirt" also finds "tugging on the hem of her shirt".`),
+      el('p', { class: 'hint' }, `Things ${c.name} has fallen into doing or saying in message after message or post after post, such as "tugs at her shirt". Each is cut from ${c.name}'s earlier lines as ${c.name} is shown them, which is what stops the copying, and from any new reply or post. The Chat tab still shows what was written. Matching is loose: "tugs at her shirt" also finds "tugging on the hem of her shirt".`),
       ideas.length ? el('div', { class: 'habits ideas' }, el('span', { class: 'hint' }, 'Keeps coming back lately:'),
-        ideas.map((i) => el('span', { class: 'habit idea' }, `${i.phrase} `, el('small', {}, `${i.count} of the last ${i.of}`),
+        ideas.map((i) => el('span', { class: 'habit idea' }, `${i.phrase} `, el('small', {}, `${i.count} of the last ${i.of}${i.posts ? ' posts' : ''}`),
           el('button', { class: 'mark', title: `Stop ${c.name} doing this`, onclick: () => setHabits(c, [...list, i.phrase]) }, 'Drop it')))) : null,
       resting.length ? el('div', { class: 'habits ideas' }, el('span', { class: 'hint' }, 'Resting, just repeated:'),
         resting.map((r) => el('span', { class: 'habit idea' }, `${r.phrase} `, el('small', {}, r.left === 1 ? '1 more reply' : `${r.left} more replies`),

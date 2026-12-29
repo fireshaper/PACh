@@ -345,12 +345,17 @@ def message_user(ctx: ToolContext, args: dict) -> str:
         raise ToolError("daily message cap reached")
     # Phrases she has just repeated from one reply to the next are resting, and are cut from this
     # as they are from a reply. With little else in it she is told, and can write it again.
+    # So is a stock feeling that is in something else she said or posted lately.
     resting = [r["phrase"] for r in ctx.store.resting(ctx.character_id)]
-    if resting:
-        cut = habits.strip(text, [], resting)
+    sent = [m["text"] for m in ctx.store.outbox(ctx.character_id) if m["kind"] != "removed"][-habits.LOOK_BACK + 1:]
+    posts = [e["text"] for e in ctx.store.events_of_types(ctx.character_id, ("life",), habits.POSTS)]
+    stale = habits.stock(posts, (ctx.name, user), [*sent, text])
+    if resting or stale:
+        cut = habits.strip(text, stale, resting)
         if cut != text and len(cut) < 20:
             raise ToolError("you have said this too often lately: \"" + "\", \"".join(
-                p for p in resting if habits.strip(text, [], [p]) != text) + "\". Nothing sent. Write it again "
+                [p for p in resting if habits.strip(text, [], [p]) != text]
+                + [p for p in stale if habits.strip(text, [p]) != text]) + "\". Nothing sent. Write it again "
                 "in other words, or sleep")
         text = cut
     sent = ctx.store.outbox(ctx.character_id)
@@ -539,6 +544,32 @@ def meet_character(ctx: ToolContext, args: dict) -> str:
 
 
 # -- inner life -----------------------------------------------------------
+def _stale(store: RecordStore, cid: int, names: tuple[str, ...], posts: list[str]) -> list[str]:
+    """Stock feelings two of these posts share, or one of them and something she has said lately."""
+    said = [m["text"] for m in store.outbox(cid) if m["kind"] != "removed"][-habits.LOOK_BACK:]
+    return list(dict.fromkeys(habits.stock(posts, names) + (habits.stock(posts, names, said) if said else [])))
+
+
+def worn(store: RecordStore, cid: int, user: str) -> tuple[list[str], list[str], list[str]]:
+    """What is to be kept out of her next post: phrases to be found loosely (her habits to drop, and the
+    stock feelings her latest posts share), phrases to be found word for word (those resting from her
+    replies), and all of them as a model server is asked not to write them."""
+    char = store.get_character(cid)
+    posts = [e["text"] for e in store.events_of_types(cid, ("life",), habits.POSTS)]
+    loose = habits.parse(char["seed_card"].get("habits")) + _stale(store, cid, (char["name"], user), posts)
+    resting = [r["phrase"] for r in store.resting(cid)][-habits.RESTING:]
+    return loose, resting, list(dict.fromkeys([*resting, *loose, *habits.forms(posts, loose)]))
+
+
+def fresh(store: RecordStore, cid: int, user: str, text: str) -> str:
+    """A post without what she has written too often lately, a stock feeling her last posts had included.
+    Nothing, if that was all there was to it."""
+    char = store.get_character(cid)
+    loose, resting, _ = worn(store, cid, user)
+    posts = [e["text"] for e in store.events_of_types(cid, ("life",), habits.POSTS - 1)]
+    return habits.lean(text, loose + _stale(store, cid, (char["name"], user), [*posts, text]), resting)
+
+
 def note_event(ctx: ToolContext, args: dict) -> str:
     text = str(args.get("text", "")).strip()
     if len(text) < 15:
@@ -546,6 +577,12 @@ def note_event(ctx: ToolContext, args: dict) -> str:
     # Asked for one to three sentences; a small model will write a page and wander off the facts.
     text = " ".join(re.split(r"(?<=[.!?])\s+", text)[:4])[:600]
     user = ctx.config.user_name
+    # Her heart flutters with excitement in one post, and then, shown that post, in every one after it.
+    lean = fresh(ctx.store, ctx.character_id, user, text)
+    if len(lean) < 15:
+        raise ToolError("that is a feeling you have written of in the same words lately, and nothing else. Note what "
+                        "happened, plainly: what you did, saw or heard, or sleep")
+    text = lean
     why = _speaks_for(text, user, ctx.visit == "here")
     if why:
         raise ToolError(why)

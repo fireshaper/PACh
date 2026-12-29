@@ -24,7 +24,7 @@ class ModelError(Exception):
 
 
 class ModelBackend(Protocol):
-    def complete(self, purpose: str, system: str, user: str) -> ModelReply:
+    def complete(self, purpose: str, system: str, user: str, banned: list[str] | None = None) -> ModelReply:
         """One structured (JSON) answer. purpose is 'triage', 'decide' or 'reflect'."""
         ...
 
@@ -216,11 +216,26 @@ class OpenAICompatBackend:
         self.json_mode = json_mode  # have the server hold wake-up and reflection replies to their JSON shape
         self._late_first = False    # set once the server has refused instructions after the conversation
 
-    def complete(self, purpose: str, system: str, user: str) -> ModelReply:
+    def _leaving_out(self, banned: list[str]) -> dict:
+        """The request's extra fields with these phrases among them. KoboldCpp reads `banned_tokens` as
+        phrases it must not write: it backs up and tries other words when one starts to appear. Any
+        already set on the Settings page are kept."""
+        set_already = self.chat_params.get("banned_tokens")
+        return {"banned_tokens": [*(set_already if isinstance(set_already, list) else []), *banned][:self.BANNED_MOST]}
+
+    def complete(self, purpose: str, system: str, user: str, banned: list[str] | None = None) -> ModelReply:
         # Without a limit a rambling reply runs to the server's maximum, which on a slow machine
         # can outlast the timeout.
-        return self._post([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                          self.MAX_TOKENS.get(purpose, 800), self.SCHEMAS.get(purpose) if self.json_mode else None)
+        ask = lambda **extra: self._post(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            self.MAX_TOKENS.get(purpose, 800), self.SCHEMAS.get(purpose) if self.json_mode else None, **extra)
+        if banned:
+            try:
+                return ask(extra=self._leaving_out(banned))
+            except ModelError as e:
+                if "HTTP Error 4" not in str(e):
+                    raise           # else a server that will not take a field it does not know: asked without it
+        return ask()
 
     def chat(self, system: str, messages: list[dict], max_tokens: int = 600,
              temperature: float | None = None, banned: list[str] | None = None,
@@ -238,11 +253,7 @@ class OpenAICompatBackend:
 
         extra = self.chat_params
         if banned:
-            # KoboldCpp reads `banned_tokens` as phrases it must not write: it backs up and tries other
-            # words when one starts to appear. Any already set on the Settings page are kept.
-            set_already = self.chat_params.get("banned_tokens")
-            extra = {**self.chat_params, "banned_tokens": [*(set_already if isinstance(set_already, list) else []),
-                                                           *banned][:self.BANNED_MOST]}
+            extra = {**self.chat_params, **self._leaving_out(banned)}
         try:
             return self._post(turns(), max_tokens, None, temperature, extra)
         except ModelError as e:
@@ -341,7 +352,8 @@ class ScriptedModel:
         "people": '{"people": []}',
     }
 
-    def complete(self, purpose: str, system: str, user: str) -> ModelReply:
+    def complete(self, purpose: str, system: str, user: str, banned: list[str] | None = None) -> ModelReply:
+        self.left_out = list(banned or [])
         self.calls.append((purpose, system, user))
         queue = self.replies.get(purpose) or []
         text = queue.pop(0) if queue else self.DEFAULTS[purpose]
@@ -367,7 +379,7 @@ class DemoModel:
         self.n = 0
         self.triage_n = 0
 
-    def complete(self, purpose: str, system: str, user: str) -> ModelReply:
+    def complete(self, purpose: str, system: str, user: str, banned: list[str] | None = None) -> ModelReply:
         self._has_files = "workspace_write" in system
         text = getattr(self, f"_{purpose}")(user)
         return ModelReply(text, estimate_tokens(system, user, text))

@@ -83,6 +83,18 @@ _SENTENCE = re.compile(r'(?<=[.!?…])["”]?\s+')
 _QUOTED = re.compile(r'("[^"\n]*"|“[^”\n]*”)')
 
 
+def _other_half(sentence: str, found) -> str:
+    """What stands by itself of a sentence once the habit in it is gone: "My heart flutters as I open the
+    crate" is "I open the crate". Nothing, where it does not come apart like that."""
+    bare = sentence.rstrip(".!?… ")
+    halves = [h.strip(" ,") for h in _JOIN.split(bare)]
+    kept = [h for h in halves if len(h.split()) >= 2 and not _CUT_OFF.match(h) and not found(h)]
+    if len(halves) < 2 or not kept:
+        return ""
+    half = _LEANS.sub("", kept[0])
+    return half[:1].upper() + half[1:] + sentence[len(bare):].rstrip()
+
+
 def _narration(text: str, found) -> str:
     """Take a habit out of a stretch with nothing spoken in it: the clause it is in, when there are
     others around it, else the sentence."""
@@ -90,6 +102,10 @@ def _narration(text: str, found) -> str:
     for sentence in re.split(r"(?<=[.!?…])\s+", text):
         if not found(sentence):
             out.append(sentence)
+            continue
+        half = _other_half(sentence, found)
+        if half:
+            out.append(half)
             continue
         end = re.search(r"[.!?…]+$", sentence.rstrip())
         clauses = re.split(r"\s*(?:,|;|—|–| - )\s*", sentence.rstrip(".!?… "))
@@ -208,6 +224,68 @@ def _acts(text: str) -> str:
     if "*" not in text and not _QUOTED.search(text):
         return text
     return " . ".join(re.findall(r"\*([^*\n]+)\*", text) + [_QUOTED.sub(" . ", re.sub(r"\*[^*\n]+\*", " . ", text))])
+
+
+# Stock ways of saying how something feels. A post may well name the same ship or the same street as the one
+# before; a heart that flutters in both is the model's habit and not her life.
+_BODY = {_stem(w) for w in """heart hearts pulse stomach butterflies breath spine shiver shivers goosebumps flutter
+    flutters tingle tingles thrill pang excitement anticipation warmth""".split()}
+# In a post, which is no one's half of a conversation, the plainer names of a feeling are worn out as fast.
+_FELT = _BODY | {_stem(w) for w in """thrilled excited nervousness nerves anxiety dread joy delight happiness contentment
+    satisfaction pride relief gratitude longing nostalgia sadness smile smiles smiling grin grinning sigh feeling sense
+    emotion emotions""".split()}
+POSTS = 12                # of her latest posts, those a new one is held against
+
+
+def stock(posts: list[str], names: tuple[str, ...] = (), said: list[str] = (), topic: str = "") -> list[str]:
+    """Stock feelings that two or more of her latest posts share, or of the things she has `said` lately,
+    or one of each, whatever the endings: "heart flutters". Of what is said only the bodily ones count,
+    since people do ask each other how they are feeling, and none that the talk is about (`topic`)."""
+    about = {_stem(w) for w in re.findall(r"[A-Za-z']+", topic) if len(w) >= 4}
+    skip = {_stem(w) for n in names for w in re.findall(r"[A-Za-z']+", n)}
+    posts, said = list(posts)[-POSTS:], [l for l in said if l][-LOOK_BACK:]
+    telling = _BODY if said else _FELT
+    seen: dict[tuple[str, str], set[int]] = {}
+    shown: dict[tuple[str, str], str] = {}
+    for at, line in enumerate([*posts, *said]):
+        for run in _runs(line):
+            # Pairs of words that mean something, near each other: "heart is all a flutter" and "heart flutters".
+            solid = [(i, w.lower(), _stem(w)) for i, w in enumerate(run)
+                     if len(w) >= 4 and w.lower() not in _COMMON and w.lower() not in _SMALL and _stem(w) not in skip]
+            for (i, a, one), (k, b, two) in zip(solid, solid[1:]):
+                if k - i <= 3 and one != two and {one, two} & telling and not {one, two} & about:
+                    seen.setdefault((one, two), set()).add(at)
+                    shown.setdefault((one, two), f"{a} {b}")
+    return [shown[pair] for pair, lines in seen.items() if len(lines) >= 2]
+
+
+def forms(posts: list[str], phrases: list[str]) -> list[str]:
+    """How these phrases were actually written there, for a model server that is asked not to write them."""
+    return sorted({m.group(0).lower() for p in _patterns(phrases) for post in posts for m in p.finditer(post)})
+
+
+_JOIN = re.compile(r"\s+(?:(?:as|when|while|whenever|because|since|and)\s+(?=(?:I|my|the|we|he|she|they|it|a|an|his|her|their|our)\b|(?-i:[A-Z]))|with\s+(?=my\b)"
+                   r"|(?=(?:at the (?:thought|idea|prospect)|every time)\b))", re.I)
+_LEANS = re.compile(r"(?i)^(?:as|when|while|whenever|because|since|and|with)\s+(?=(?:I|my|the|we|he|she|they|it|a|an|his|her|their|our)\b|(?-i:[A-Z]))")
+_HANGS = re.compile(r"(?i)^(?!(?:morning|evening|nothing|something|everything|anything|during|king|spring)\b)[a-z]+ing\b")
+_CUT_OFF = re.compile(r"(?i)^(?:at the|every time)\b")
+
+
+def lean(text: str, phrases: list[str], exact: list[str] = ()) -> str:
+    """A post with these phrases taken out, and what happened kept: "My heart flutters with excitement as
+    I open the crate" is "I open the crate". Nothing, if nothing else was in it."""
+    if not text or strip(text, phrases, exact) == text:
+        return text
+    out = []
+    for sentence in re.split(r"(?<=[.!?…])\s+", text):
+        if strip(sentence, phrases, exact) != sentence:
+            sentence = strip(sentence, phrases, exact)
+            # "As I open the crate" and "Knowing I can make it" leaned on what is gone.
+            sentence = _LEANS.sub("", sentence)
+            sentence = "" if _HANGS.match(sentence) else sentence[:1].upper() + sentence[1:]
+        if len(sentence.split()) >= 2:
+            out.append(sentence)
+    return " ".join(out)
 
 
 def suggest(lines: list[str], phrases: list[str] = (), names: tuple[str, ...] = (), most: int = 8) -> list[dict]:
