@@ -171,7 +171,7 @@ Write one to four stories. The last may gather the small things under "In brief"
 
 GUEST_ALONE = """You are {name}. You are in a conversation with {user}{place}.
 Write only what {name} says and does next, in {name}'s own voice: one to four sentences, with no "{name}:" in front. Answer what was just said. Do not write {user}'s words or actions, do not narrate time passing, and do not repeat what has already been said. Say only what {name} would know."""
-GROUP_NOTE = """You are {name}. You have just been talking with {others} and {user}, all together{place}. Below is what was said.
+GROUP_NOTE = """You are {name}. You have just been talking with {company}. Below is what was said.
 Write the note of it for your own record, as "I": one to three sentences on what was talked about and what you made of it, naming who was there. Only what is in the conversation below; no greeting, no heading, no quotation marks."""
 # Asked for after the conversation, not only before it: a transcript with nothing after it is carried
 # on by a roleplaying model, with a next line or one of those already in it, and that became the note.
@@ -930,14 +930,16 @@ class TickEngine:
             return TickResult(None, "out_of_budget")
         name, user = char["name"], cfg.user_name
         others, place = self._group_people(group, cid, user)
-        names = _listed([o["name"] for o in others])
-        spoken = [l for l in self.store.group_lines(gid, 60) if l["who"] != "note"]
-        lines = [l for l in spoken if l["id"] != skip]
+        names = _listed([o["name"] for o in others]) if others else ""
+        spoken = self._in_front(group, cid)
+        shown = [l for l in spoken if not skip or l["id"] < skip]
+        lines = [l for l in shown if l["who"] in ("user", "self")]
         recent = " ".join(l["text"] for l in lines[-4:])
 
         card, ident, rel = char["seed_card"], self.store.identity(cid), self.store.get_relationship(cid, "user")
         parts = [GROUP_SYSTEM.format(name=name, others=names, user=user, place=place,
-                                     anyone=_listed([o["name"] for o in others], "or")),
+                                     anyone=_listed([o["name"] for o in others], "or")) if names
+                 else GUEST_ALONE.format(name=name, user=user, place=place),
                  "## Who you are", cards.card_block(card) or name]
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
@@ -975,7 +977,7 @@ class TickEngine:
         if memories:
             parts += [f"## Things you remember from talking with {user} alone",
                       "\n".join(f"- {e['text'][:300]}" for e in memories),
-                      f"These were between you and {user}. The others here were not there."]
+                      f"These were between you and {user}." + (" The others here were not there." if others else "")]
         parts += ["## Now", self.now_line(char)] + self._time_of_year(char)
         parts += self._mood_block(cid, user)
         # Her own note of what is in front of her adds nothing, and may be of words since changed.
@@ -989,7 +991,7 @@ class TickEngine:
                   f"Write {name}'s next line only. Everyone else speaks for themselves."]
         system = world.renamed(self.store, char, "\n".join(parts))
 
-        window, turns = self._group_turns(lines, char, names, user, place)
+        window, turns = self._group_turns(shown, char, names, user, place, group["world"] is not None)
         turns = world.turns_renamed(self.store, char, _directed(turns, note, name, user))
         voices = [o["name"] for o in others] + [user]
 
@@ -1041,9 +1043,17 @@ class TickEngine:
         self.store.end_tick(tick_id, "replied", tokens, audit)
         return TickResult(tick_id, "replied", tokens, reply=text)
 
+    def _in_front(self, group: dict, who: int | str) -> list[dict]:
+        """What one of them has in front of them of a group conversation: the end of it, and in a world's
+        chat only of the scene that is on, for as long as they have been in it."""
+        start = self.store.scene_start(group["id"]) if group["world"] is not None else 0
+        return [l for l in self.store.heard(group, who) if l["id"] > start][-60:]
+
     @staticmethod
-    def _group_turns(lines: list[dict], char: dict, names: str, user: str, place: str) -> tuple[list[dict], list[dict]]:
-        """The end of a group conversation as this one of them is sent it: (the lines, the turns)."""
+    def _group_turns(lines: list[dict], char: dict, names: str, user: str, place: str,
+                     scene: bool = False) -> tuple[list[dict], list[dict]]:
+        """The end of a group conversation as this one of them is sent it: (what was said, the turns). In a
+        `scene` people come and go, which is told where it happened."""
         window, size = [], 0
         for l in reversed(lines):
             size += len(l["text"])
@@ -1052,7 +1062,23 @@ class TickEngine:
             window.insert(0, l)
         here = f"{names} and {user} are" if names else f"{user} is"
         turns = [{"role": "user", "content": f"[{here} here with you{place}.]"}]
+        if scene and window and window[0]["who"] == "join" and window[0]["text"].endswith("comes in."):
+            turns[0]["content"] = (f"[You have come in partway through{place}. {here} here. What was said before "
+                                   "you came you did not hear.]")
+        elif scene and any(l["who"] in ("join", "leave", "place") and not l["text"].endswith(" is here.") for l in window):
+            turns[0]["content"] = "[The scene so far.]"          # who is here now is not who was here then
         for l in window:
+            if l["who"] in ("join", "leave", "place"):
+                text = l["text"]
+                if l["speaker_id"] == char["id"]:
+                    text = "You have come back in. What was said while you were gone you did not hear."
+                if l["text"].endswith(" is here.") or (l["speaker_id"] == char["id"] and l is window[0]):
+                    continue
+                if turns[-1]["role"] == "user":
+                    turns[-1]["content"] += f"\n[{text}]"
+                else:
+                    turns.append({"role": "user", "content": f"[{text}]"})
+                continue
             mine = l["who"] == "self" and l["speaker_id"] == char["id"]
             role, text = ("assistant", l["text"]) if mine else (
                 "user", f"{user if l['who'] == 'user' else l['name']}: {l['text']}")
@@ -1062,7 +1088,7 @@ class TickEngine:
                 turns.append({"role": role, "content": text})
         if turns[-1]["role"] == "assistant":         # asked to go on after their own line
             turns.append({"role": "user", "content": f"[Everyone waits for {char['name']} to go on.]"})
-        return window, turns
+        return [l for l in window if l["who"] in ("user", "self")], turns
 
     def guest_say(self, fid: str, gid: int, user: str, skip: int | None = None, note: str = "") -> TickResult:
         """The next line in a group conversation of somebody who has only a mini card. They speak from
@@ -1085,7 +1111,8 @@ class TickEngine:
         if full:
             user = char["config"].user_name = full["config"].user_name       # everybody there calls them the same
         name, names = char["name"], _listed([o["name"] for o in others]) if others else ""
-        lines = [l for l in self.store.group_lines(gid, 60) if l["who"] != "note" and l["id"] != skip]
+        shown = [l for l in self._in_front(group, fid) if not skip or l["id"] < skip]
+        lines = [l for l in shown if l["who"] in ("user", "self")]
         parts = [GROUP_SYSTEM.format(name=name, others=names or user, user=user, place=place,
                                      anyone=_listed([o["name"] for o in others], "or") or "nobody else") if names
                  else GUEST_ALONE.format(name=name, user=user, place=place),
@@ -1105,7 +1132,7 @@ class TickEngine:
                   *world.stance(self.store, char, [world.YOU] + [o["id"] for o in others]),
                   f"Write {name}'s next line only. Everyone else speaks for themselves."]
         system = "\n".join(parts)
-        window, turns = self._group_turns(lines, char, names, user, place)
+        window, turns = self._group_turns(shown, char, names, user, place, group["world"] is not None)
         turns = _directed(turns, note, name, user)
         heard, tokens = [l["text"] for l in window[-8:]], 0
         # With no record of theirs, a stock feeling is looked for in what they have said here.
@@ -1134,7 +1161,8 @@ class TickEngine:
         """The notes this character has kept of a group conversation, each as its id and what was said
         in the stretch it is of. A note says which line it goes up to; those from before that was
         kept go by the time."""
-        lines, out, after = [l for l in self.store.group_lines(gid) if l["who"] != "note"], [], 0
+        group, out, after = self.store.group(gid), [], 0
+        lines = [l for l in self.store.heard(group, cid) if l["who"] in ("user", "self")] if group else []
         for e in self.store.events_of_types(cid, ("life",), 1000):
             if e["meta"].get("group") == gid:
                 upto = e["meta"].get("upto") or max((l["id"] for l in lines if l["ts"] <= e["ts"]), default=0)
@@ -1146,7 +1174,7 @@ class TickEngine:
         """A line in the group has other words now. Whoever has kept a note of it is held to the new
         ones at once, and writes the note afresh when the group has gone quiet."""
         group = self.store.group(gid)
-        for cid in (group["members"] if group else []):
+        for cid in (self.store.seated(group) if group else []):
             if isinstance(cid, str) or group["noted"].get(cid, 0) < line_id:
                 continue            # not noted yet: the note will be of the words as they are now
             event, lines = next((s for s in self._stretches(cid, gid) if any(l["id"] == line_id for l in s[1])), (None, []))
@@ -1162,11 +1190,34 @@ class TickEngine:
 
     def _write_group_note(self, char: dict, group: dict, lines: list[dict], tick_id: int, audit: list) -> tuple[str, int]:
         """The model's note of these lines, as this character: (the note, or nothing; the tokens)."""
-        others, place = self._group_people(group, char["id"])
         user = char["config"].user_name
-        return self._look_back("groupnote", GROUP_NOTE.format(
-            name=char["name"], others=_listed([o["name"] for o in others]), user=user, place=place),
+        return self._look_back("groupnote", GROUP_NOTE.format(name=char["name"], company=self._company(group, char, lines)),
             char, [(user if l["who"] == "user" else l["name"], l["text"]) for l in lines[-40:]], tick_id, audit)
+
+    def _company(self, group: dict, char: dict, lines: list[dict]) -> str:
+        """Who these lines of a group conversation were talked over with, and where, as a phrase."""
+        user = char["config"].user_name
+        if group["world"] is None:
+            others, place = self._group_people(group, char["id"])
+            names = [o["name"] for o in others]
+        else:
+            names, at = self.store.company(group, char["id"], lines)
+            place = f" at {at}" if at else ""
+        return f"{_listed(names)} and {user}, all together{place}" if names else f"{user}{place}"
+
+    def _unnoted(self, cid: int) -> list[tuple[dict, list[dict]]]:
+        """What this character has yet to keep a note of, as (the group, what was said). Each scene in a
+        world's chat is a conversation of its own."""
+        out = []
+        for group in self.store.groups():
+            if cid not in self.store.seated(group):
+                continue
+            lines = [l for l in self.store.heard(group, cid)[-60:]
+                     if l["who"] in ("user", "self") and l["id"] > group["noted"].get(cid, 0)]
+            for end in [*(self.store.scene_ends(group["id"]) if group["world"] is not None else []), float("inf")]:
+                scene, lines = [l for l in lines if l["id"] < end], [l for l in lines if l["id"] > end]
+                out.append((group, scene))
+        return out
 
     def _look_back(self, purpose: str, system: str, char: dict, lines: list[tuple[str, str]], tick_id: int,
                    audit: list) -> tuple[str, int]:
@@ -1180,6 +1231,7 @@ class TickEngine:
                 break
             raw, used = self._call(self.main, purpose, system, ask + again, char["id"], 1.0, tick_id, audit)
             tokens += used
+            raw = re.sub(r"(?i)^[\s#*]*(?:[^\n.!?]{0,40}\s)?note[\s*:]*\n+", "", raw)       # a heading: "Teo's Note"
             own = habits.own_words(raw.strip().strip('"'), char["name"], others)
             note = " ".join(re.split(r"(?<=[.!?])\s+", own.strip())[:3])[:500]
             note = fresh(self.store, char["id"], char["config"].user_name, note)
@@ -1214,25 +1266,19 @@ class TickEngine:
             if note:
                 self.store.update_event_text(eid, note)
                 wrote = True
-        for group in self.store.groups():
-            if cid not in group["members"]:
-                continue
-            lines = [l for l in self.store.group_lines(group["id"], 60)
-                     if l["who"] != "note" and l["id"] > group["noted"].get(cid, 0)]
+        for group, lines in self._unnoted(cid):
             if len(lines) < 2:
                 continue
             if now - parse(lines[-1]["ts"]) < GROUP_QUIET - timedelta(minutes=1):
                 self.store.replace_pending(cid, "group_note", parse(lines[-1]["ts"]) + GROUP_QUIET)    # still going
                 continue
-            others, place = self._group_people(group, cid)
-            names, user = _listed([o["name"] for o in others]), char["config"].user_name
             tick_id = tick_id or self.store.start_tick(cid, "group_note")
             note = ""
             if char["status"] != "paused" and self._available(cid, char["config"]) > 0:
                 note, used = self._write_group_note(char, group, lines, tick_id, audit)
                 tokens += used
             if not note:
-                note = f"I spent a while talking with {names} and {user}, all together{place}."
+                note = f"I spent a while talking with {self._company(group, char, lines)}."
             event = self.store.add_event(cid, "life", note, tick_id, importance=0.6,
                                          meta={"group": group["id"], "with_user": True, "upto": lines[-1]["id"]})
             # What they said of their own life there has to stay true afterwards, as in any conversation.

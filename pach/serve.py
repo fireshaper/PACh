@@ -1559,7 +1559,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
 
         def _group(self, parts: list[str]) -> None:
             """A group conversation: one made, something said in it, one of them asked to speak or to
-            write their last line again, a line of theirs rewritten, or the group removed."""
+            write their last line again, a line of theirs rewritten, or the group removed. In a world's own
+            chat, also somebody brought in or sent away, the place changed, or the scene ended."""
             length = int(self.headers.get("Content-Length") or 0)
             if length > 100_000:
                 self._discard(length)
@@ -1579,6 +1580,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             text, number = body.get("text"), lambda v: isinstance(v, int) and not isinstance(v, bool)
             guest = lambda v: isinstance(v, str) and bool(re.fullmatch(r"f\d{1,6}", v))        # somebody with a mini card
             try:
+                if what == "new" and isinstance(body.get("world"), str):
+                    return self._json(200, groups.open(body["world"]))
                 if what == "new":
                     members = body.get("members")
                     if (not isinstance(members, list) or not all(number(m) or guest(m) for m in members)
@@ -1590,6 +1593,12 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     answer = groups.send(gid, text)
                 elif what == "speak" and (number(body.get("character")) or guest(body.get("character"))):
                     answer = groups.speak(gid, body["character"])
+                elif what in ("bring", "dismiss") and (number(body.get("character")) or guest(body.get("character"))):
+                    answer = (groups.bring if what == "bring" else groups.dismiss)(gid, body["character"])
+                elif what == "place" and isinstance(body.get("place"), str):
+                    answer = groups.move(gid, body["place"])
+                elif what == "end":
+                    answer = groups.end(gid)
                 elif what == "again" and isinstance(body.get("note", ""), str) and isinstance(body.get("keep", False), bool):
                     answer = groups.again(gid, body.get("note", ""), body.get("keep", False))
                 elif what == "lines" and isinstance(text, str):
@@ -2157,7 +2166,7 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     and parts[7] == "again"):
                 return self._repaint(parts[3], parts[6])
             if (parts[:3] == ["", "api", "groups"] and all(p.isdigit() for p in parts[3:4] + parts[5:6])
-                    and (len(parts) in (3, 4) or (len(parts) == 5 and parts[4] in ("speak", "again", "remove"))
+                    and (len(parts) in (3, 4) or (len(parts) == 5 and parts[4] in ("speak", "again", "remove", "bring", "dismiss", "place", "end"))
                          or (len(parts) == 6 and parts[4] == "lines"))):
                 return self._group(parts)
             if path.startswith("/api/characters/") and path.endswith("/refresh-lore"):

@@ -269,7 +269,12 @@ def save(store: RecordStore, body: dict) -> str:
         if before.get("ideas") and body.get("settled") is not True:
             kept[now]["ideas"] = before["ideas"]
         store.set_setting(SETTING, kept)
+        if was and was != now:
+            store.move_world_chat(was, now)
+        chat = store.world_chat(now)
         for cid in leaving:
+            if chat:
+                store.scene_leave(chat["id"], cid, people[cid]["name"])
             store.change_card(cid, {"world": ""}, "on the World page")
         for cid in here:
             if people[cid]["world"] != name:
@@ -323,6 +328,8 @@ def remove(store: RecordStore, which: str) -> str:
             raise ValueError("somebody still lives there. Take everyone out first")
         for f in kept[which].get("folk", []):
             store.leave_groups(f["id"])
+        if chat := store.world_chat(which):
+            store.drop_group(chat["id"])
         name = kept.pop(which)["name"]
         store.set_setting(SETTING, kept or None)
     return name

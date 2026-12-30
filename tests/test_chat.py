@@ -4411,6 +4411,135 @@ class BackupTests(Base):
             server.server_close()
 
 
+class WorldChatTests(InAWorld, Base):
+    """The chat each world has, where people come and go."""
+
+    ODRAN = {"id": "f1", "name": "Odran Pike", "about": "Runs the chandlery.", "mini": "Looks: Red beard."}
+
+    def setUp(self):
+        super().setUp()
+        from pach.group import Groups
+        self.assertEqual(self.save(folk=[self.ODRAN])[0], 200)
+        self.groups = Groups(self.store, self.engine)
+        self.gid = self.groups.open("the arlow coast")["id"]
+
+    def shown(self):
+        """What the model was last sent of the conversation."""
+        return str(self.model.calls[-1][2])
+
+    def say(self, reply, text):
+        self.script(reply, purpose="chat")
+        return self.groups.send(self.gid, text)
+
+    def test_there_is_one_for_each_world_and_only_its_people_come(self):
+        self.assertEqual(self.groups.open("the arlow coast")["id"], self.gid)
+        with self.assertRaises(ValueError):
+            self.groups.send(self.gid, "Anyone?")
+        for bad in (self.eve, 99, "f9"):
+            with self.assertRaises(ValueError):
+                self.groups.bring(self.gid, bad)
+        with self.assertRaises(ValueError):
+            self.groups.open("nowhere")
+        plain = self.groups.create([self.ada, self.bo])["id"]
+        with self.assertRaises(ValueError):
+            self.groups.bring(plain, self.cy)
+
+    def test_who_comes_in_partway_has_not_heard_what_went_before_and_who_leaves_hears_no_more(self):
+        self.groups.bring(self.gid, self.ada)
+        self.say("The lamp is trimmed.", "The password is heron.")
+        self.assertIn("You are in a conversation with Rory.", self.model.calls[-1][1])      # only the two of them
+        self.groups.bring(self.gid, "f1")
+        self.script("Rope, is it?", purpose="chat")
+        self.groups.speak(self.gid, "f1")
+        self.assertNotIn("heron", self.shown())
+        self.assertIn("come in partway", self.shown())
+        self.say("He sells rope.", "Ada, he is new, from the chandlery.")
+        self.assertIn("heron", self.shown())
+        self.assertIn("[Odran Pike comes in.]", self.shown())
+        self.groups.dismiss(self.gid, "f1")
+        self.say("Gone, and good riddance.", "The spare key is under the pot.")
+        self.assertIn("[Odran Pike leaves.]", self.shown())
+        self.groups.bring(self.gid, "f1")
+        self.script("Miss me?", purpose="chat")
+        self.groups.speak(self.gid, "f1")
+        self.assertIn("from the chandlery", self.shown())
+        self.assertIn("You have come back in", self.shown())
+        self.assertNotIn("under the pot", self.shown())
+
+    def test_somebody_sent_away_before_anything_is_said_was_never_there(self):
+        self.groups.bring(self.gid, self.ada)
+        self.groups.dismiss(self.gid, self.ada)
+        self.groups.move(self.gid, "the Gull")
+        self.groups.move(self.gid, "Skerry")
+        self.assertEqual([l["text"] for l in self.groups.view(self.gid)["lines"]], ["Now at Skerry."])
+
+    def test_a_new_scene_starts_fresh_and_the_old_one_stays_on_the_page(self):
+        self.groups.bring(self.gid, self.ada)
+        self.say("The lamp is trimmed.", "The password is heron.")
+        view = self.groups.end(self.gid)
+        self.assertEqual((view["members"], view["can"]["again"], view["lines"][-1]["who"]), ([], False, "end"))
+        self.groups.bring(self.gid, self.ada)
+        self.assertFalse(self.groups.view(self.gid)["can"]["again"])
+        with self.assertRaises(ValueError):
+            self.groups.again(self.gid)
+        self.say("Morning.", "Good morning.")
+        self.assertNotIn("heron", self.shown())
+        self.assertIn("The password is heron.", [l["text"] for l in self.groups.view(self.gid)["lines"]])
+
+    def test_each_keeps_a_note_of_what_they_were_there_for(self):
+        self.groups.bring(self.gid, self.ada)
+        self.groups.bring(self.gid, self.bo)
+        self.groups.move(self.gid, "the Gull")
+        self.say("The lamp is trimmed.", "Ada, how is the light?")
+        self.say("Wound and running.", "Bo, and the clock?")
+        self.groups.dismiss(self.gid, self.bo)
+        self.say("He frets over it.", "He looks tired.")
+        self.groups.end(self.gid)
+        self.groups.bring(self.gid, self.ada)
+        self.say("Kettle is on.", "Morning, Ada.")
+        self.clock.advance(timedelta(minutes=11))
+        note = lambda cid: [e for e in self.store.events_of_types(cid, ("life",), 9) if e["meta"].get("group") == self.gid]
+        self.script("**Bo's Note**\n\nI talked with Rory and Ada at the Gull about the clock I keep wound.", purpose="groupnote")
+        self.engine._group_note(self.bo)
+        sent = self.model.calls[-1]
+        asked = json.dumps(sent)
+        self.assertIn("Ada and Rory, all together at the Gull", asked)
+        self.assertNotIn("tired", asked)
+        self.assertEqual([e["text"] for e in note(self.bo)], ["I talked with Rory and Ada at the Gull about the clock I keep wound."])
+        self.script("I talked with Rory and Bo at the Gull about the light and the clock.",
+                    "I talked with Rory over the kettle early on.", purpose="groupnote")
+        self.engine._group_note(self.ada)
+        self.assertEqual(len(note(self.ada)), 2)                      # one for each scene
+        self.assertIn("talking with Rory.", json.dumps(self.model.calls[-1]))
+        self.engine._group_note(self.ada)
+        self.assertEqual(len(note(self.ada)), 2)
+
+    def test_it_follows_the_world_and_the_people_in_it(self):
+        self.groups.bring(self.gid, self.ada)
+        self.groups.bring(self.gid, self.cy)
+        self.groups.bring(self.gid, "f1")
+        self.say("Evening.", "Cy, hello.")
+        self.assertEqual(self.save(name="Arlow", folk=[self.ODRAN], leave=[self.cy])[0], 200)
+        self.assertEqual([m["name"] for m in self.groups.view(self.gid)["members"]], ["Ada", "Odran Pike"])
+        listed = self.groups.listing()[0]
+        self.assertEqual((listed["name"], listed["world"], self.groups.worlds()[0]["chat"]), ("Arlow", "arlow", self.gid))
+        self.store.delete_character(self.ada)
+        self.assertEqual([m["name"] for m in self.groups.view(self.gid)["members"]], ["Odran Pike"])
+        self.assertNotIn(self.ada, self.store.seated(self.store.group(self.gid)))
+
+    def test_the_page_can_do_all_of_it(self):
+        status, view = self.ask("/api/groups", {"world": "the arlow coast"})
+        self.assertEqual((status, view["id"]), (200, self.gid))
+        at = f"/api/groups/{self.gid}/"
+        self.assertEqual([m["name"] for m in self.ask(at + "bring", {"character": "f1"})[1]["members"]], ["Odran Pike"])
+        self.assertEqual(self.ask(at + "place", {"place": "the Gull"})[1]["place"], "the Gull")
+        self.assertEqual(self.ask(at + "dismiss", {"character": self.bo})[0], 400)
+        self.assertEqual(self.ask(at + "dismiss", {"character": "f1"})[1]["members"], [])
+        self.assertEqual(self.ask(at + "end", {})[0], 200)
+        self.assertEqual(self.ask(at + "remove", {})[0], 200)
+        self.assertIsNone(self.store.world_chat("the arlow coast"))
+
+
 class GroupTests(Base):
     """The user and several characters of one world, in one conversation."""
 

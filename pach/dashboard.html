@@ -210,6 +210,13 @@ h2 .mark + .mark { margin-left: 12px; }
 .edit.reword { max-width: 640px; min-height: 120px; font: 16px/1.5 var(--serif); margin-bottom: 8px; }
 .line.note { color: var(--soft); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; text-align: center;
   max-width: 640px; margin: 14px auto; }
+.line.moved { color: var(--soft); font-size: 13px; font-style: italic; text-align: center; margin: 14px auto; }
+.line.over { display: flex; align-items: center; gap: 12px; font-style: normal; margin: 28px auto; }
+.line.over::before, .line.over::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.scene { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 13px; }
+.scene:empty { display: none; }
+.scene .rest { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.scene .find { flex: 1 1 180px; min-width: 0; margin: 0; }
 .writing { color: var(--soft); font-style: italic; }
 .pic { margin: 8px 0 2px; }
 .pic a { display: block; width: fit-content; max-width: 100%; }
@@ -624,7 +631,11 @@ function drawSide() {
     }),
     el('button', { class: `add${sel === '+' ? ' on' : ''}`, onclick: () => { location.hash = '+'; } },
       '+ Add a character', state.cards.length ? el('b', {}, ` (${state.cards.length} waiting)`) : null),
-    ...(state.groups || []).map((g) => el('button', { class: `who${sel === GROUP + g.id ? ' on' : ''}`, style: `--hue:${hue(g.name)}`,
+    ...worldChats().map((w) => el('button', { class: `who${w.chat && sel === GROUP + w.chat ? ' on' : ''}`, style: `--hue:${hue(w.world)}`,
+      onclick: () => openChat(w.key) },
+      el('span', { class: 'face' }, String(w.here.length)),
+      el('span', {}, el('b', {}, w.world), el('small', {}, `World chat · ${w.here.length ? `${w.here.map((m) => m.name).join(', ')} here` : 'nobody here'}`)))),
+    ...(state.groups || []).filter((g) => !g.world).map((g) => el('button', { class: `who${sel === GROUP + g.id ? ' on' : ''}`, style: `--hue:${hue(g.name)}`,
       onclick: () => { location.hash = GROUP + g.id; } },
       el('span', { class: 'face' }, String(g.members.length)),
       el('span', {}, el('b', {}, g.name), el('small', {}, g.last ? `${ago(g.last.ts)} · ${g.last.text}` : 'nothing said yet')))),
@@ -2892,11 +2903,63 @@ function drawChat(c) {
 let band = null;         // the group on screen: { id, lines, rev, writing, can, members, earlier, failed, note, posting, reword }
 let groupNote = null;    // why the last new group was not made
 const groupOf = () => (state.groups || []).find((g) => GROUP + g.id === sel);
+const spokenLast = () => band.lines.filter((l) => ['user', 'self'].includes(l.who)).pop();
+
+/** Every world with a chat of its own to go to, opened before or not, and who is in it now. */
+function worldChats() {
+  const open = (state.groups || []).filter((g) => g.world);
+  const worlds = state.worlds || [];
+  return [...worlds.map((w) => ({ ...w, here: (open.find((g) => g.id === w.chat) || { members: [] }).members })),
+    // One whose people have since gone elsewhere: what was said in it is still there.
+    ...open.filter((g) => !worlds.some((w) => w.chat === g.id)).map((g) => ({ key: g.world, world: g.name, chat: g.id, members: [], places: [], here: g.members }))];
+}
+
+async function openChat(key) {
+  const w = worldChats().find((x) => x.key === key);
+  if (w && w.chat) { location.hash = GROUP + w.chat; return; }
+  try {
+    const response = await fetch('api/groups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ world: key }) });
+    const answer = await response.json();
+    if (!response.ok) return alert(answer.error.message);
+    lastBody = '';
+    await refresh();
+    location.hash = GROUP + answer.id;
+  } catch { alert('PACh did not answer.'); }
+}
+
+/** Who is in a world's chat, above the box: send somebody away, bring somebody in, move, or end the scene. */
+function drawScene() {
+  if (!band.strip || (band.placeBox && document.activeElement === band.placeBox)) return;
+  const quiet = !band.writing && !band.posting, off = quiet ? null : '';
+  const w = worldChats().find((x) => x.chat === band.id) || { members: [], places: [], key: null };
+  const here = band.members || [], out = w.members.filter((m) => !here.some((h) => h.id === m.id));
+  const go = (path, body) => { if (band.writing || band.posting) return; band.note = null; bandPost(path, body); };
+  const turn = (to) => { band.scene = band.scene === to ? null : to; band.placeBox = null; drawScene(); if (band.placeBox) band.placeBox.focus(); fitHead(); };
+  const now = band.place || '';
+  let rest = null;
+  if (band.scene === 'bring') {
+    rest = out.length && here.length < 6 ? out.map((m) => el('button', { class: 'chip', disabled: off, onclick: () => go('/bring', { character: m.id }) }, m.name, m.mini ? el('small', { class: 'hint' }, ' mini card') : null))
+      : [el('span', { class: 'hint' }, here.length >= 6 ? 'Six at once is the most. Send somebody away first.' : 'Everyone who can come is here. ', here.length < 6 ? el('a', { href: `#${WORLD}` }, 'Write a mini card for somebody else on the Worlds page.') : null)];
+  } else if (band.scene === 'place') {
+    const move = () => { const to = band.placeBox.value.trim(); band.placeBox.blur(); band.scene = band.placeBox = null; go('/place', { place: to }); };
+    band.placeBox = el('input', { class: 'find', autocomplete: 'off', maxlength: '120', 'aria-label': 'Where you all are', placeholder: 'Such as: the harbour tavern', list: 'scene-places', value: now,
+      onkeydown: (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); move(); } if (ev.key === 'Escape') { band.placeBox.blur(); turn('place'); } } });
+    rest = [el('datalist', { id: 'scene-places' }, (w.places || []).map((p) => el('option', { value: p }))), band.placeBox, el('button', { class: 'chip on', disabled: off, onclick: move }, 'Go there')];
+  }
+  band.strip.replaceChildren(...[
+    ...here.map((m) => el('button', { class: 'chip', disabled: off, title: `Send ${m.name} away`, 'aria-label': `Send ${m.name} away`, onclick: () => go('/dismiss', { character: m.id }) }, m.name, ' ✕')),
+    el('button', { class: `chip${band.scene === 'bring' ? ' on' : ''}`, 'aria-expanded': String(band.scene === 'bring'), onclick: () => turn('bring') }, '+ Bring somebody in'),
+    el('button', { class: `chip${band.scene === 'place' ? ' on' : ''}`, 'aria-expanded': String(band.scene === 'place'), onclick: () => turn('place') }, now ? `At ${now}` : 'Set the place'),
+    here.length ? el('button', { class: 'chip', disabled: off, title: 'Everyone leaves, and what is said next is a new scene. Nothing is deleted.', onclick: () => { band.scene = null; go('/end'); } }, 'End the scene') : null,
+    rest ? el('div', { class: 'rest' }, rest) : null].filter(Boolean));
+}
 
 /* A colour for each of them, by their place in the group: colours made from names can fall side by side. */
 const TONES = [205, 22, 140, 285, 52, 330];
 function tone(id, name) {
-  const at = (band.members || []).findIndex((m) => m.id === id);
+  // In a world's chat people leave: there it goes by who came first, so nobody changes colour midway.
+  const at = band.strip ? [...new Set(band.lines.filter((l) => l.who === 'join').map((l) => l.speaker))].indexOf(id)
+    : (band.members || []).findIndex((m) => m.id === id);
   return at < 0 ? hue(name) : TONES[at % TONES.length];
 }
 
@@ -2905,7 +2968,7 @@ function takeBand(answer) {
   band.writing = answer.writing;
   band.failed = answer.failed || null;
   if (answer.same) return;
-  band.lines = answer.lines; band.can = answer.can; band.earlier = answer.earlier; band.members = answer.members;
+  band.lines = answer.lines; band.can = answer.can; band.earlier = answer.earlier; band.members = answer.members; band.place = answer.place;
   settle(band, drafts, GROUP + band.id, bandGrow);
 }
 
@@ -2972,7 +3035,7 @@ function bandSay() {
 
 function bandAgain(body) {
   if (band.writing || band.posting) return;
-  const last = band.lines.filter((l) => l.who !== 'note').pop();
+  const last = spokenLast();
   band.lines = band.lines.filter((l) => l !== last);
   bandAsk('/again', { ...body, character: last.speaker });
 }
@@ -3016,7 +3079,7 @@ function bandRewordBox(l) {
       if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) bandReword();
     });
   }
-  const last = band.lines.filter((x) => x.who !== 'note').pop();
+  const last = spokenLast();
   const more = band.can && band.can.again && last.id !== l.id;      // there is a later line to follow from this one
   return el('div', { class: 'line hers' }, r.box,
     el('div', { class: 'tools' },
@@ -3038,6 +3101,7 @@ function drawBandLines(toEnd) {
   for (const l of band.lines) {
     if (dayKey(l.ts) !== day) { day = dayKey(l.ts); out.push(el('div', { class: 'day' }, dayName(l.ts))); }
     if (l.who === 'note') { out.push(el('div', { class: 'line note' }, l.text)); continue; }
+    if (['join', 'leave', 'place', 'end'].includes(l.who)) { out.push(el('div', { class: `line moved${l.who === 'end' ? ' over' : ''}` }, l.text)); continue; }
     const theirs = l.who === 'self';
     if (theirs && band.reword && band.reword.id === l.id) { out.push(bandRewordBox(l)); continue; }
     out.push(el('div', { class: `line ${theirs ? 'hers toned' : 'yours'}${l.wait ? ' wait' : ''}`, style: theirs ? `--hue:${tone(l.speaker, l.name)}` : '' },
@@ -3048,7 +3112,8 @@ function drawBandLines(toEnd) {
           title: `Rewrite this line yourself. ${l.name} will have said your words, and nothing new is written.`,
           onclick: () => { band.reword = { id: l.id, text: l.text }; drawBandLines(); band.reword.box.focus(); } }, 'Edit')] : null)));
   }
-  if (!band.lines.length && band.rev) out.push(el('p', { class: 'none' }, 'Nothing said here yet. Write to everyone below, or say who you are speaking to.'));
+  if (band.strip && band.rev && !(band.members || []).length) out.push(el('p', { class: 'none' }, 'Nobody is here. Bring somebody in below, then say something.'));
+  else if (!spokenLast() && band.rev) out.push(el('p', { class: 'none' }, 'Nothing said here yet. Write to everyone below, or say who you are speaking to.'));
   if (band.writing) {
     const who = (band.members || []).find((m) => m.id === band.writing);
     out.push(el('div', { class: `line hers${who ? ' toned' : ''}`, style: who ? `--hue:${tone(who.id, who.name)}` : '' },
@@ -3056,7 +3121,7 @@ function drawBandLines(toEnd) {
       el('div', { class: 'said hers writing' }, who ? `${who.name} is writing…` : 'Someone is writing…')));
   }
   const awake = (band.members || []).filter((m) => m.status !== 'paused');
-  const last = band.lines.filter((l) => l.who !== 'note').pop();
+  const last = spokenLast();
   const renote = quiet && band.can && band.can.again && last;
   const noting = renote && band.noting && band.noting.open && band.noting.id === last.id;
   if (noting) out.push(noteBox(band, last, last.name, typeof last.speaker === 'number', () => drawBandLines(), bandAgain));
@@ -3075,11 +3140,12 @@ function drawBandLines(toEnd) {
   if (typing && band.reword) band.reword.box.focus();
   if (inNote) band.noting.box.focus();
   band.send.disabled = !!band.writing || band.posting;
+  drawScene();
   if (toEnd || atEnd) window.scrollTo(0, document.documentElement.scrollHeight);
 }
 
 async function removeGroup(g) {
-  if (!confirm(`Remove the group "${g.name}"?\n\nWhat was said in it is deleted. What each of them has already noted of it in their own record stays.`)) return;
+  if (!confirm(`${g.world ? `Clear the ${g.name} chat?` : `Remove the group "${g.name}"?`}\n\n${g.world ? 'Everything said in it, in every scene, is deleted, and everyone leaves. A scene that is not in their own notes yet is not remembered.' : 'What was said in it is deleted.'} What each of them has already noted of it in their own record stays.`)) return;
   try {
     const response = await fetch(`api/groups/${g.id}/remove`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     if (!response.ok) { band.note = (await response.json()).error.message; return drawBandLines(); }
@@ -3099,8 +3165,8 @@ function drawGroup() {
   const names = g.members.map((m) => m.name + (m.status === 'paused' ? ' (paused)' : m.status === 'mini' ? ' (mini card)' : ''));
   const top = el('div', { class: 'head' }, el('span', { class: 'face' }, String(g.members.length)),
     el('div', {}, el('h1', {}, g.name),
-      el('div', { class: 'sub' }, `${names.join(', ')} and you${g.place ? ` · at ${g.place}` : ''} · name someone to speak to them, or everyone answers when you say "everyone"`)),
-    el('button', { class: 'chip danger pause', onclick: () => removeGroup(g) }, 'Remove group'));
+      el('div', { class: 'sub' }, g.world && !names.length ? 'World chat · nobody here' : `${g.world ? 'World chat · ' : ''}${names.join(', ')} and you${g.place ? ` · at ${g.place}` : ''}${names.length > 1 ? ' · name someone to speak to them, or everyone answers when you say "everyone"' : ''}`)),
+    el('button', { class: 'chip danger pause', onclick: () => removeGroup(g) }, g.world ? 'Clear chat' : 'Remove group'));
   const shown = document.getElementById('band');
   if (shown && shown.dataset.id === String(g.id)) {      // nothing is rebuilt under the box being typed in
     document.getElementById('top').replaceChildren(top);
@@ -3108,7 +3174,10 @@ function drawGroup() {
   }
   band = { id: g.id, lines: [], rev: null, writing: null, can: null, earlier: 0, members: g.members };
   band.list = el('div', { id: 'lines' }, el('p', { class: 'none' }, 'Loading…'));
-  band.box = el('textarea', { id: 'say', rows: '1', 'aria-label': 'Write to the group', placeholder: 'Write to the group',
+  band.strip = g.world ? el('div', { class: 'scene', role: 'group', 'aria-label': 'Who is here' }) : null;
+  band.scene = g.world && !g.members.length ? 'bring' : null;
+  const to = g.world ? 'Write to whoever is here' : 'Write to the group';
+  band.box = el('textarea', { id: 'say', rows: '1', 'aria-label': to, placeholder: to,
     autocomplete: 'off', autocorrect: 'on', autocapitalize: 'sentences', spellcheck: 'true',
     enterkeyhint: touch ? 'enter' : 'send',
     oninput: (ev) => { drafts[GROUP + g.id] = ev.target.value; bandGrow(); },
@@ -3118,7 +3187,7 @@ function drawGroup() {
   main.dataset.chat = ''; main.classList.add('chatting');
   main.replaceChildren(el('div', { id: 'top' }, top), el('div', { id: 'body' },
     el('div', { id: 'talk' }, el('div', { id: 'band', 'data-id': String(g.id) }, band.list),
-      el('div', { class: 'compose' }, el('div', { class: 'composer' }, band.box, band.send)))));
+      el('div', { class: 'compose' }, band.strip, el('div', { class: 'composer' }, band.box, band.send)))));
   fitHead();
   setTimeout(() => { bandGrow(); loadBand(true); }, 0);
 }
@@ -3153,7 +3222,7 @@ function drawNewGroup() {
       el('div', { class: 'sub' }, 'A conversation with two or more characters at once, all in one place with you.'))),
     worlds.length ? worlds.flatMap(section) : el('p', { class: 'none' }, 'A group is for characters whose cards name the same world. Put two or more of them in one world on the Worlds page, and they can be brought together here.'),
     groupNote ? el('p', { class: 'hint bad' }, groupNote) : null,
-    el('p', { class: 'hint' }, 'Each of them answers from their own card and memory, and keeps their own note of the conversation once it has gone quiet. When you name someone, they answer; when you name nobody, the one who has been quiet longest does; say "everyone" and they all do. Six at most: every line is a whole request to the model, and counts against that character\'s chat budget for the day. Somebody with a mini card speaks only from that and from what is said in the group. They keep no note of it unless you make a full character of them later. You can also be alone with one of them.')));
+    el('p', { class: 'hint' }, 'Each of them answers from their own card and memory, and keeps their own note of the conversation once it has gone quiet. When you name someone, they answer; when you name nobody, the one who has been quiet longest does; say "everyone" and they all do. Six at most: every line is a whole request to the model, and counts against that character\'s chat budget for the day. Somebody with a mini card speaks only from that and from what is said in the group. They keep no note of it unless you make a full character of them later. You can also be alone with one of them. For people who come and go as you talk, use the world\'s own chat in the list instead.')));
 }
 
 /* ---- worlds: what each is, its places, and who its people are to each other ---- */
@@ -3306,7 +3375,7 @@ async function saveWorld(settled) {
 }
 
 async function removeWorld() {
-  if (wld.busy || !confirm(`Remove ${JSON.parse(wld.was).name}?\n\nIts description, its places and the people without a card are deleted, and those people leave any group chat they are in. This cannot be undone.`)) return;
+  if (wld.busy || !confirm(`Remove ${JSON.parse(wld.was).name}?\n\nIts description, its places and the people without a card are deleted, and those people leave any group chat they are in. What was said in its world chat is deleted too. This cannot be undone.`)) return;
   wld.note = null; wld.bad = false;
   try { await askWorlds('api/worlds/remove', { key: wld.key }); openWorld(wld.all.length ? wld.all[0].key : null); } catch (e) { worldFailed(e); }
   drawWorld();
@@ -3446,7 +3515,7 @@ function drawWorld() {
         if (confirm(`Make ${n === 1 ? 'a full character' : `${n} full characters`}? The model writes a whole card for each, which can take several minutes, and from then on they have days of their own.`)) writeCards(false);
       } }, wld.chosen.size === 1 ? 'Make a full character' : `Make ${wld.chosen.size} full characters`)] : null),
     el('p', { class: 'hint' }, 'Everyone who lives here knows of them, but they have no days of their own and cannot be written to. Choose somebody to give them a card:'),
-    el('p', { class: 'hint' }, el('b', {}, 'Mini card: '), 'a few lines, written in one go. They can join a ', el('a', { href: `#${GROUP_NEW}` }, 'group chat'), ' and are quiet otherwise.'),
+    el('p', { class: 'hint' }, el('b', {}, 'Mini card: '), 'a few lines, written in one go. They can come into this world\'s chat or a ', el('a', { href: `#${GROUP_NEW}` }, 'group chat'), ' and are quiet otherwise.'),
     el('p', { class: 'hint' }, el('b', {}, 'Full character: '), 'a whole card and a life of their own. They keep their bonds, their mini card is built on, and they remember the group chats they were in. Each asks the model server for something many times a day, so four to eight in a world is a good start.'),
     ...drawCast(),
     el('h2', {}, `Places (${f.places.length})`),
@@ -3463,7 +3532,8 @@ function drawWorld() {
       el('button', { class: 'chip', disabled: f.bonds.length >= 120 || !here.some((p) => !bonded('you', p.id)) ? '' : null,
         onclick: () => { const p = here.find((x) => !bonded('you', x.id)); if (p) add(f.bonds, { a: 'you', b: p.id, text: '' }, 'bond'); } }, '+ Add a bond with you')) : null,
     el('p', { class: 'hint' }, here.length ? 'Use names, so it is clear who is who. Both of the two know it, and nobody else is told, so do not write here what one hides from the other. Affection and trust are what the two share. They are told them in words, never as numbers, and the scores stay where you put them.' : 'Somebody has to live here first.'),
-    el('div', { class: 'tools' }, save, empty ? el('button', { class: 'chip danger', onclick: removeWorld }, 'Remove this world') : null, note, dirty)));
+    el('div', { class: 'tools' }, save, empty ? el('button', { class: 'chip danger', onclick: removeWorld }, 'Remove this world') : null,
+      worldChats().some((w) => w.key === wld.key) ? el('button', { class: 'chip', onclick: () => { if (!worldDirty() || confirm('Leave without saving what you changed here?')) openChat(wld.key); } }, 'Open its chat') : null, note, dirty)));
   changed();
 }
 

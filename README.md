@@ -157,6 +157,16 @@ model from what the page says of them:
   character at any time: the new card is built on the mini one, and they keep their bonds, their place in
   group chats, and a memory of what was said there.
 
+**World chat**: every world has a chat of its own, listed with its name under your characters. Press **Bring
+somebody in** to have anyone who lives there join you, mini cards included, and press a name to send them away
+again. It can start with one person and hold up to six at once.
+
+- Whoever comes in partway has not heard what was said before, and whoever leaves hears nothing after. Say how they
+  arrive in your next message, if it matters.
+- **Set the place** says where you all are, and can be changed as the scene moves.
+- **End the scene** sends everyone away. The next one starts fresh, with the old one still there to read above it.
+- Full characters each keep a note of what they were there for, about ten minutes after it goes quiet.
+
 Read a new card through on the character's Card tab. Four to eight full characters is a good start for one world.
 
 Changing a world's name here changes it on every card. The description is sent to the model with every

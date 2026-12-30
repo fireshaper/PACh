@@ -247,7 +247,12 @@ def _unmet(ctx: "ToolContext", text: str) -> str | None:
                        if other in (m["character_id"], m["other_id"]))
         together = together or any(
             me in g["members"] and other in g["members"]
-            and any(fresh(l["ts"]) for l in ctx.store.group_lines(g["id"], 1)) for g in ctx.store.groups())
+            and any(fresh(l["ts"]) for l in ctx.store.group_lines(g["id"], 1)) for g in ctx.store.groups() if g["world"] is None)
+        # In a world's chat people come and go: only what was said while both were there counts.
+        for g in ctx.store.groups():
+            if not together and g["world"] is not None:
+                theirs = {l["id"] for l in ctx.store.heard(g, other)}
+                together = any(l["id"] in theirs and fresh(l["ts"]) for l in ctx.store.heard(g, me) if l["who"] in ("user", "self"))
         if together or (kind == "talked" and any(fresh(e["ts"]) for e in ctx.store.between(me, other, 2))):
             continue
         if kind == "met":
@@ -657,8 +662,8 @@ def note_event(ctx: ToolContext, args: dict) -> str:
                         "note something new from your own day, or sleep")
     # Nor is what the user said to her, or anything said in a group she was in.
     heard = [e["text"] for e in ctx.store.events_of_types(ctx.character_id, ("chat",), 12) if e["provenance"] == "user"]
-    heard += [l["text"] for g in ctx.store.groups() if ctx.character_id in g["members"]
-              for l in ctx.store.group_lines(g["id"], 40) if l["who"] != "note"]
+    heard += [l["text"] for g in ctx.store.groups() if ctx.character_id in ctx.store.seated(g)
+              for l in ctx.store.heard(g, ctx.character_id)[-40:] if l["who"] in ("user", "self")]
     if said_back(text, heard):
         raise ToolError("that is what was said in a conversation, not something that has happened since; "
                         "note something new from your own day, or sleep")

@@ -234,12 +234,14 @@ CREATE TABLE IF NOT EXISTS group_chats (
     place TEXT NOT NULL DEFAULT '',     -- where they all are, if the user said
     members TEXT NOT NULL,              -- JSON: the ids of the characters in it
     noted TEXT,                         -- JSON: character id -> the last line they have kept a note of
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    world TEXT                          -- the key of the world this is the chat of, where people come and go; else none
 );
 CREATE TABLE IF NOT EXISTS group_lines (
     id INTEGER PRIMARY KEY,
     group_id INTEGER NOT NULL,
     who TEXT NOT NULL,                  -- user | self (one of the characters) | note (a notice from PACh)
+                                        -- and in a world's chat: join | leave | place | end (of a scene)
     speaker_id INTEGER,                 -- the character, when it is one of theirs; "f1" for somebody with a mini card
     name TEXT NOT NULL DEFAULT '',      -- their name as it was, so the line reads the same once they are gone
     text TEXT NOT NULL,
@@ -329,6 +331,10 @@ class RecordStore:
         # Added later: the user's mark on one of her notes or lines.
         if "mark" not in {r[1] for r in self._db.execute("PRAGMA table_info(events)")}:
             self._db.execute("ALTER TABLE events ADD COLUMN mark TEXT")
+            self._db.commit()
+        # Added later: the chat each world has, where people come and go.
+        if "world" not in {r[1] for r in self._db.execute("PRAGMA table_info(group_chats)")}:
+            self._db.execute("ALTER TABLE group_chats ADD COLUMN world TEXT")
             self._db.commit()
 
     def close(self) -> None:
@@ -505,10 +511,16 @@ class RecordStore:
         return changed
 
     def _leave_groups(self, who) -> None:
-        """They leave every group conversation they were in; one left with a single character is over."""
-        for row in self._db.execute("SELECT id, members FROM group_chats").fetchall():
+        """They leave every group conversation they were in; one left with a single character is over.
+        A world's chat stays, and nothing in it is theirs any more: their number may be somebody else's one day."""
+        for row in self._db.execute("SELECT id, members, noted, world FROM group_chats").fetchall():
             members = json.loads(row["members"])
-            if who in members:
+            if row["world"] is not None:
+                noted = {k: v for k, v in json.loads(row["noted"] or "{}").items() if k != str(who)}
+                self._db.execute("UPDATE group_chats SET members=?, noted=? WHERE id=?",
+                                 (json.dumps([m for m in members if m != who]), json.dumps(noted), row["id"]))
+                self._db.execute("UPDATE group_lines SET speaker_id=NULL WHERE group_id=? AND speaker_id=?", (row["id"], who))
+            elif who in members:
                 left = [m for m in members if m != who]
                 if len(left) < 2 and not any(isinstance(m, str) for m in left):
                     self._db.execute("DELETE FROM group_lines WHERE group_id=?", (row["id"],))
@@ -528,7 +540,8 @@ class RecordStore:
         with self._lock:
             for row in self._db.execute("SELECT id, members FROM group_chats").fetchall():
                 members = json.loads(row["members"])
-                if fid in members:
+                if fid in members or self._db.execute("SELECT 1 FROM group_lines WHERE group_id=? AND speaker_id=? LIMIT 1",
+                                                      (row["id"], fid)).fetchone():
                     found = True
                     members = list(dict.fromkeys(cid if m == fid else m for m in members))
                     self._db.execute("UPDATE group_chats SET members=? WHERE id=?", (json.dumps(members), row["id"]))
@@ -615,9 +628,9 @@ class RecordStore:
             row["noted"] = {int(k): v for k, v in json.loads(row["noted"] or "{}").items()}
         return row
 
-    def add_group(self, name: str, members: list[int], place: str = "") -> int:
-        return self._exec("INSERT INTO group_chats(name, place, members, created_at) VALUES (?,?,?,?)",
-                          (name, place, json.dumps(members), self._now()))
+    def add_group(self, name: str, members: list[int], place: str = "", world: str | None = None) -> int:
+        return self._exec("INSERT INTO group_chats(name, place, members, created_at, world) VALUES (?,?,?,?,?)",
+                          (name, place, json.dumps(members), self._now(), world))
 
     def group(self, gid: int) -> dict | None:
         return self._group(self._one("SELECT * FROM group_chats WHERE id=?", (gid,)))
@@ -633,6 +646,102 @@ class RecordStore:
                 noted[str(cid)] = line_id
                 self._db.execute("UPDATE group_chats SET noted=? WHERE id=?", (json.dumps(noted), gid))
                 self._db.commit()
+
+    # A world's chat is a group conversation people come into and leave, one scene after another. Who
+    # was there for what is kept as lines among the rest, so the same record shows it and answers it.
+    def world_chat(self, world: str) -> dict | None:
+        return self._group(self._one("SELECT * FROM group_chats WHERE world=?", (world,)))
+
+    def move_world_chat(self, world: str, to: str) -> None:
+        """The world goes by another name now."""
+        self._exec("UPDATE group_chats SET world=? WHERE world=?", (to, world))
+
+    def scene_start(self, gid: int) -> int:
+        """The line the scene that is on began after; 0 for the first."""
+        return self._one("SELECT COALESCE(MAX(id), 0) AS n FROM group_lines WHERE group_id=? AND who='end'", (gid,))["n"]
+
+    def scene_ends(self, gid: int) -> list[int]:
+        return [r["id"] for r in self._all("SELECT id FROM group_lines WHERE group_id=? AND who='end' ORDER BY id", (gid,))]
+
+    def _spoken_in_scene(self, gid: int) -> bool:
+        return bool(self._one("SELECT 1 AS n FROM group_lines WHERE group_id=? AND who IN ('user','self') AND id>? LIMIT 1",
+                              (gid, self.scene_start(gid))))
+
+    def scene_join(self, gid: int, who: int | str, name: str) -> None:
+        with self._lock:
+            members = self.group(gid)["members"]
+            if who in members:
+                return
+            self._exec("UPDATE group_chats SET members=? WHERE id=?", (json.dumps([*members, who]), gid))
+            self.add_group_line(gid, "join", f"{name} comes in." if self._spoken_in_scene(gid) else f"{name} is here.", who, name)
+
+    def scene_leave(self, gid: int, who: int | str, name: str) -> None:
+        with self._lock:
+            members = self.group(gid)["members"]
+            if who not in members:
+                return
+            self._exec("UPDATE group_chats SET members=? WHERE id=?", (json.dumps([m for m in members if m != who]), gid))
+            if self._spoken_in_scene(gid):
+                self.add_group_line(gid, "leave", f"{name} leaves.", who, name)
+            else:         # nothing has happened yet: they were never there
+                self._exec("DELETE FROM group_lines WHERE group_id=? AND who='join' AND speaker_id=? AND id>?",
+                           (gid, who, self.scene_start(gid)))
+
+    def scene_place(self, gid: int, place: str) -> None:
+        with self._lock:
+            if place == self.group(gid)["place"]:
+                return
+            self._exec("UPDATE group_chats SET place=? WHERE id=?", (place, gid))
+            if not self._spoken_in_scene(gid):
+                self._exec("DELETE FROM group_lines WHERE group_id=? AND who='place' AND id>?", (gid, self.scene_start(gid)))
+                if not place:
+                    return
+            self.add_group_line(gid, "place", f"Now at {place}." if place else "Now somewhere else.", None, place)
+
+    def scene_end(self, gid: int) -> None:
+        """Everybody goes, and what is said next is a scene of its own."""
+        with self._lock:
+            spoken = self._spoken_in_scene(gid)
+            self._exec("UPDATE group_chats SET members='[]', place='' WHERE id=?", (gid,))
+            if spoken:
+                self.add_group_line(gid, "end", "The scene ended.")
+            else:
+                self._exec("DELETE FROM group_lines WHERE group_id=? AND id>?", (gid, self.scene_start(gid)))
+
+    def _there(self, gid: int) -> dict:
+        """Who has been in a world's chat, and from which line up to which: {who: (name, [[from, to], ...])}."""
+        out: dict = {}
+        for r in self._all("SELECT id, who, speaker_id, name FROM group_lines WHERE group_id=? AND who IN ('join','leave','end')"
+                           " ORDER BY id", (gid,)):
+            if r["who"] == "join" and r["speaker_id"] is not None:
+                out.setdefault(r["speaker_id"], (r["name"], []))[1].append([r["id"], float("inf")])
+            for who, (_, spans) in out.items():
+                if (r["who"] == "end" or (r["who"] == "leave" and who == r["speaker_id"])) and spans[-1][1] == float("inf"):
+                    spans[-1][1] = r["id"]
+        return out
+
+    def seated(self, group: dict) -> list:
+        """Everybody who may have a note to keep of it: its members, and in a world's chat all who were ever there."""
+        return group["members"] if group["world"] is None else list(self._there(group["id"]))
+
+    def heard(self, group: dict, who: int | str, limit: int = 400) -> list[dict]:
+        """The latest lines of a group conversation that one of them was there for. In a world's chat that
+        leaves out what was said before they came and after they left, and has the comings and goings in it."""
+        lines = [l for l in self.group_lines(group["id"], limit) if l["who"] != "note"]
+        if group["world"] is None:
+            return lines
+        spans = self._there(group["id"]).get(who, ("", []))[1]
+        return [l for l in lines if any(a <= l["id"] < b for a, b in spans)]
+
+    def company(self, group: dict, who: int | str, lines: list[dict]) -> tuple[list[str], str]:
+        """In a world's chat, the others who were there for any of these lines, and where it was at the end of them."""
+        first, last = lines[0]["id"], lines[-1]["id"]
+        names = [name for other, (name, spans) in self._there(group["id"]).items()
+                 if other != who and any(a <= last and b > first for a, b in spans)]
+        start = max((e for e in self.scene_ends(group["id"]) if e < first), default=0)
+        at = self._one("SELECT name FROM group_lines WHERE group_id=? AND who='place' AND id>? AND id<=? ORDER BY id DESC LIMIT 1",
+                       (group["id"], start, last))
+        return names, at["name"] if at else ""
 
     def drop_group(self, gid: int) -> None:
         self._exec("DELETE FROM group_lines WHERE group_id=?", (gid,))
