@@ -1210,9 +1210,11 @@ class RecordStore:
         return {**row, "body": json.loads(row["body"])} if row else None
 
     def papers(self, limit: int = 10) -> list[dict]:
-        """The latest editions, newest first."""
+        """The latest editions of each world's paper, newest first; `limit` is for each."""
         return [{"id": r["id"], "day": r["day"], "place": r["place"], "made_at": r["made_at"], **json.loads(r["body"])}
-                for r in self._all("SELECT * FROM papers ORDER BY day DESC, id DESC LIMIT ?", (limit,))]
+                for r in self._all(
+                    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY lower(place) ORDER BY day DESC, id DESC) AS n "
+                    "FROM papers) WHERE n<=? ORDER BY day DESC, id DESC", (limit,))]
 
     def events_between(self, cid: int, type: str, start: str, end: str) -> list[dict]:
         return self._all("SELECT * FROM events WHERE character_id=? AND type=? AND ts>=? AND ts<? ORDER BY id",

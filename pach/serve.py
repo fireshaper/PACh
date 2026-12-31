@@ -272,7 +272,9 @@ class Notifier:
         sent = 0
         notes = [(m["name"], m["text"], f"{address(self.store, m['character_id'], m['name'])}/chat", ["speech_balloon"]) for m in due]
         for p in (papers or []) if on and values["paper"] else []:
-            notes.append((paper_title(p), p["headline"], "!everyone", ["newspaper"]))
+            # The page opens on the people of the world it is about; "~" is those who live in none.
+            where = "~" if p.get("solo") else urllib.parse.quote(written.key(p["place"]), safe="")
+            notes.append((paper_title(p), p["headline"], f"!everyone/{where}", ["newspaper"]))
         if browsers and notes:
             wrong = self.pusher.tell([{"title": title[:200], "body": text[:600], "where": where, "tag": where}
                                       for title, text, where, _ in notes],
@@ -826,6 +828,8 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                                  "worlds": groups.worlds() if groups else [],
                                  # When the Everyone page was last opened, and the latest morning papers.
                                  "looked": (store.setting("looked") or {}).get("at"),
+                                 # The same for one world alone, where that was later: {its key, "" for none: when}.
+                                 "looked_in": (store.setting("looked") or {}).get("in") or {},
                                  # Nobody has claimed this PACh yet: the page asks for a name and a password.
                                  "setup": setup_due(),
                                  # New, with no model server and nobody in it: the page starts on the first steps.
@@ -2057,10 +2061,16 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 return self._pause(path.split("/")[3], path.endswith("/pause"))
             if path == "/api/looked":       # the Everyone page has been opened: what is new is new since now
                 sent = self.headers.get("Content-Length") or "0"
-                if sent.isdigit() and 0 < int(sent) <= 4096:
-                    self.rfile.read(int(sent))
-                store.set_setting("looked", {"at": store._now()})
-                return self._json(200, {"looked": store._now()})
+                body = self._object() if sent.isdigit() and int(sent) else {}
+                if body is None:
+                    return
+                now, which = store._now(), body.get("world")
+                looked = {"at": now, "in": {}}
+                if isinstance(which, str):      # one world's people only: the news of the others is still news
+                    kept, there = store.setting("looked") or {}, {"", *(w["key"] for w in written.view(store)["worlds"])}
+                    looked = {"at": kept.get("at") or now, "in": {k: t for k, t in {**(kept.get("in") or {}), which: now}.items() if k in there}}
+                store.set_setting("looked", looked)
+                return self._json(200, {"looked": looked["at"], "looked_in": looked["in"]})
             if path == "/api/setup":
                 return self._setup()
             if path == "/api/wizard":       # the first steps have been gone through, or passed over

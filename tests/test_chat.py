@@ -4892,6 +4892,12 @@ class PaperTests(Base):
         made = self.engine.write_papers()
         self.assertEqual([(p["place"], p["solo"], p["about"]) for p in made], [("Wren", True, ["Wren"])])
 
+    def test_a_world_with_many_papers_does_not_crowd_out_another(self):
+        for day in range(1, 7):
+            self.store.add_paper(f"2026-01-0{day}", "Arlow", {"headline": f"Fog {day}", "stories": []})
+        self.store.add_paper("2026-01-01", "Tessel", {"headline": "Docks shut", "stories": []})
+        self.assertEqual([p["headline"] for p in self.store.papers(2)], ["Fog 6", "Fog 5", "Docks shut"])
+
     def test_the_page_is_told_of_papers_and_when_it_was_last_looked_at(self):
         self.store.add_paper("2026-01-02", "Arlow", {"headline": "Fog all day", "stories": [], "of": "2026-01-01"})
         server = make_server(self.store, self.engine, port=0)
@@ -4906,6 +4912,16 @@ class PaperTests(Base):
             with urllib.request.urlopen(urllib.request.Request(base + "/api/looked", data=b"", method="POST")) as resp:
                 self.assertEqual(resp.status, 200)
             self.assertEqual(state()["looked"], self.store._now())
+            # One world looked at on its own leaves the news of the others as news, and looking at all of them settles both.
+            before = self.store._now()
+            self.clock.advance(timedelta(hours=1))
+            def look(**body):
+                urllib.request.urlopen(urllib.request.Request(base + "/api/looked", data=json.dumps(body).encode(), method="POST",
+                                                              headers={"Content-Type": "application/json"})).close()
+                return state()["looked"], state()["looked_in"]
+            self.assertEqual(look(world="arlow"), (before, {"arlow": self.store._now()}))
+            self.assertEqual(look(world="nowhere at all"), (before, {"arlow": self.store._now()}))
+            self.assertEqual(look(), (self.store._now(), {}))
         finally:
             server.shutdown()
             server.server_close()
@@ -5134,7 +5150,7 @@ class NotifyTests(Base):
         paper = {"place": "Arlow", "headline": "Rope sells out at the chandlery", "solo": False}
         self.assertEqual(n.sweep([paper]), 1)
         self.assertEqual((self.got[0][0]["title"], self.got[0][0]["message"], self.got[0][0]["click"]),
-                         ("The Arlow Morning Paper", "Rope sells out at the chandlery", "http://pach.test:8000/#!everyone"))
+                         ("The Arlow Morning Paper", "Rope sells out at the chandlery", "http://pach.test:8000/#!everyone/arlow"))
         from pach.serve import paper_title
         self.assertEqual([paper_title({"place": p}) for p in ("The Tessel Reach", "the Reach", "Thessaly")],     # its own "The" is not doubled
                          ["The Tessel Reach Morning Paper", "The Reach Morning Paper", "The Thessaly Morning Paper"])

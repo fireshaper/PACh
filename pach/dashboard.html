@@ -491,7 +491,7 @@ function until(iso) {
 
 const SETTINGS = '!settings';      // the page for every character; no name makes this slug
 const WIZARD = '!setup';           // getting started: the servers PACh talks to, one at a time
-const alone = () => state.characters.length === 1;
+const alone = () => people().length === 1;
 const everyName = () => (alone() ? 'Overview' : 'Everyone');      // what that page is called
 const WORLD = '!world';            // what is written about each world: its places, and who its people are to each other
 const EVERYONE = '!everyone';      // every character's feed, joined into one
@@ -647,10 +647,20 @@ function groupWorlds(g) {
   });
 }
 
+/** The characters of the world chosen: those the side and the Everyone page show. */
+function people() {
+  const now = worldNow(peopledWorlds());
+  return now === ALL_WORLDS ? state.characters : state.characters.filter((c) => livesIn(c) === now);
+}
+
 function pickWorld(key) {
   world = key; worldsOpen = false;
   try { localStorage.setItem('pach.world', key); } catch {}
-  drawSide();
+  if (sel === EVERYONE) {       // that page is about the world chosen
+    everyOpen = false; paperPick = null;
+    history.replaceState(null, '', `#${EVERYONE}`);
+    draw(); window.scrollTo(0, 0);
+  } else drawSide();
   const now = document.querySelector('#side .worlds');
   if (now) now.focus();
 }
@@ -696,13 +706,13 @@ function drawSide() {
   // Filtered: replaceChildren writes a part that is left out as the word "null".
   side.replaceChildren(...[
     el('div', { class: 'brand' }, 'PACh'),
+    ...worldPicker(worlds, now),
     state.characters.length ? el('button', { class: `who${sel === EVERYONE ? ' on' : ''}`, style: '--hue:220',
       onclick: () => { location.hash = EVERYONE; } },
-      el('span', { class: 'face' }, String(state.characters.length)),
-      el('span', {}, el('b', {}, everyName(), sel !== EVERYONE && freshCount(state.looked) ? el('span', { class: 'fresh' }, `${freshCount(state.looked)} new`) : null),
+      el('span', { class: 'face' }, String(people().length)),
+      el('span', {}, el('b', {}, everyName(), sel !== EVERYONE && freshCount(lookedAt()) ? el('span', { class: 'fresh' }, `${freshCount(lookedAt())} new`) : null),
         el('small', {}, alone() ? 'how things are' : 'how they all are'))) : null,
-    ...worldPicker(worlds, now),
-    ...state.characters.filter((c) => inWorld([livesIn(c)])).map((c) => {
+    ...people().map((c) => {
       const last = c.events[c.events.length - 1];
       return el('button', { class: `who${c === me ? ' on' : ''}`, style: `--hue:${hue(c.name)}`,
         onclick: () => { location.hash = `${addr(c)}/${tab}`; } },
@@ -1612,10 +1622,10 @@ function drawEveryoneFeed() {
   // A character whose feed is cut short has nothing older to show: the joined feed stops where the shortest one does,
   // so that nobody looks quiet only because their older lines were not sent.
   let from = 0;
-  for (const c of state.characters) {
+  for (const c of people()) {
     if (c.events.length && c.events_total > c.events.length) from = Math.max(from, new Date(c.events[0].ts).getTime());
   }
-  let rows = state.characters.flatMap((c) => c.events.map((e) => ({ e, c, at: new Date(e.ts).getTime() })))
+  let rows = people().flatMap((c) => c.events.map((e) => ({ e, c, at: new Date(e.ts).getTime() })))
     .filter((r) => r.at >= from && (kind === 'all' || kindOf(r.e) === kind)
       && (!q || r.e.text.toLowerCase().includes(q) || r.c.name.toLowerCase().includes(q)));
   if (!rows.length) return [el('p', { class: 'none' }, q || kind !== 'all' ? 'Nothing matches.' : 'Nothing has happened yet.')];
@@ -1623,11 +1633,13 @@ function drawEveryoneFeed() {
   if (newestFirst) rows.reverse();
   const out = [];
   let day = null, who = null;
-  let marked = !since || !rows.some((r) => isNew(r.e.ts)) || !rows.some((r) => !isNew(r.e.ts));     // no line when all or none is new
-  for (const { e, c } of rows) {
+  // Worlds may have been looked at on their own, so what is new can lie among what is not: the line goes by the oldest of it.
+  const fresh = rows.map((r) => isNew(r.e.ts, sinceOf(r.c)));
+  const line = newestFirst ? fresh.lastIndexOf(true) + 1 : fresh.indexOf(true);
+  let marked = line < 1 || line >= rows.length;     // no line when all or none is new
+  for (const [i, { e, c }] of rows.entries()) {
     if (dayKey(e.ts) !== day) { day = dayKey(e.ts); who = null; out.push(el('div', { class: 'day' }, dayName(e.ts))); }
-    // The line falls where new meets old, whichever way the feed runs.
-    if (!marked && isNew(e.ts) !== newestFirst) {
+    if (!marked && i === line) {
       marked = true; who = null;
       out.push(el('div', { class: 'day mark' }, newestFirst ? 'You had seen everything below' : 'New since you last looked'));
     }
@@ -1647,14 +1659,28 @@ function drawEveryoneFeed() {
 
 let everyTab = 'wall';      // on the Everyone page: the widgets, the morning paper, or the joined feed
 let everyOpen = false;      // whether the Everyone page is the one showing
-let since = null;           // when it was last opened before this visit: what came after is marked as new
+let since = null;           // when it was last opened before this visit, as lookedAt() has it: what came after is marked as new
 let paperPick = null;       // the edition of the paper being read; none is the latest
 
 /** What counts as news from a character: their own day, and what they said to the user or to each other. */
 const newsy = (e) => e.type === 'life' || e.type === 'peer' || (e.type === 'chat' && e.provenance !== 'user');
-const isNew = (ts, from = since) => Boolean(from && ts && new Date(ts) > new Date(from));
-const freshIn = (c, from = since) => c.events.filter((e) => newsy(e) && isNew(e.ts, from));
-const freshCount = (from) => (from ? state.characters.reduce((n, c) => n + freshIn(c, from).length, 0) : 0);
+const lookedAt = () => ({ at: state.looked, in: state.looked_in || {} });
+const lastLook = (key, from = since) => (from ? from.in[key] || from.at : null);      // at one world's people
+const sinceOf = (c, from = since) => lastLook(livesIn(c), from);
+const isNew = (ts, from) => Boolean(from && ts && new Date(ts) > new Date(from));
+const freshIn = (c, from = since) => c.events.filter((e) => newsy(e) && isNew(e.ts, sinceOf(c, from)));
+const freshCount = (from) => people().reduce((n, c) => n + freshIn(c, from).length, 0);
+/** The worlds a paper belongs to: the one it is named for, or where those it is about live now, if that name is gone. */
+function paperWorlds(p) {
+  const key = p.place.toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+  if (!p.solo && peopledWorlds().some((w) => w.key === key)) return [key];
+  return state.characters.filter((c) => (p.about || []).includes(c.name)).map(livesIn);
+}
+function papersHere() {
+  const now = worldNow(peopledWorlds()), all = state.papers || [];
+  return (now === ALL_WORLDS ? all : all.filter((p) => paperWorlds(p).includes(now))).slice(0, 8);
+}
+const paperNew = (p) => isNew(p.made_at, lastLook(paperWorlds(p)[0] ?? ''));
 const longDay = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 // A world may have its own "The" in its name. The phone's notification says the same (serve.py, paper_title).
 const mastOf = (p) => (p.solo ? `News of ${p.place}` : `The ${p.place.replace(/^the\s+/i, '')} Morning Paper`);
@@ -1663,26 +1689,29 @@ const mastOf = (p) => (p.solo ? `News of ${p.place}` : `The ${p.place.replace(/^
 function arrive() {
   if (everyOpen) return;
   everyOpen = true;
-  since = state.looked || null;
-  fetch('api/looked', { method: 'POST' }).catch(() => {});
+  since = lookedAt();
+  const now = worldNow(peopledWorlds());
+  fetch('api/looked', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(now === ALL_WORLDS ? {} : { world: now }) })
+    .then((r) => (r.ok ? r.json() : null)).then((a) => { if (a) { state.looked = a.looked; state.looked_in = a.looked_in; } }).catch(() => {});
 }
 
 function sinceBox() {
-  if (!since) return null;
-  const all = state.characters.flatMap((c) => freshIn(c));
+  const from = people().map((c) => sinceOf(c)).filter(Boolean).sort((a, b) => new Date(a) - new Date(b))[0];
+  if (!from) return null;
+  const all = people().flatMap((c) => freshIn(c));
   const n = (type, one, many) => { const k = all.filter((e) => e.type === type).length; return k ? `${k} ${k === 1 ? one : many}` : ''; };
   const seen = new Set();
-  const met = state.characters.flatMap((c) => (c.meetings || []).filter((m) => isNew(m.held_at) && !seen.has(m.id) && seen.add(m.id))).length;
-  const papers = (state.papers || []).filter((p) => isNew(p.made_at)).length;
+  const met = people().flatMap((c) => (c.meetings || []).filter((m) => isNew(m.held_at, sinceOf(c)) && !seen.has(m.id) && seen.add(m.id))).length;
+  const papers = papersHere().filter(paperNew).length;
   const parts = [n('life', 'note from their days', 'notes from their days'), n('chat', 'line to you', 'lines to you'),
     n('peer', 'message between them', 'messages between them'), met ? `${met} meeting${met === 1 ? '' : 's'}` : '',
     papers ? (papers === 1 ? 'a new morning paper' : `${papers} new morning papers`) : ''].filter(Boolean);
-  return el('div', { class: `since${parts.length ? '' : ' quiet'}` }, el('b', {}, `Since you last looked · ${ago(since)}`),
+  return el('div', { class: `since${parts.length ? '' : ' quiet'}` }, el('b', {}, `Since you last looked · ${ago(from)}`),
     parts.length ? `${parts.join(' · ')}. What is new is marked below.` : 'Nothing new.');
 }
 
 function drawPaper() {
-  const papers = state.papers || [];
+  const papers = papersHere();
   if (!papers.length) {
     return [el('p', { class: 'none' }, 'No paper yet. One is written each morning about the day before, once somebody has had a day to write about.')];
   }
@@ -1691,7 +1720,7 @@ function drawPaper() {
   return [
     papers.length > 1 ? el('div', { class: 'tools' }, papers.map((x) => el('button', { class: `chip${x === p ? ' on' : ''}`,
       onclick: () => { paperPick = x.id; drawBody(); } },
-      `${dayName(`${x.day}T12:00:00`)}${places ? ` · ${x.place}` : ''}`, isNew(x.made_at) ? el('span', { class: 'fresh' }, 'new') : null))) : null,
+      `${dayName(`${x.day}T12:00:00`)}${places ? ` · ${x.place}` : ''}`, paperNew(x) ? el('span', { class: 'fresh' }, 'new') : null))) : null,
     el('div', { class: 'paper' },
       el('h2', { class: 'mast' }, mastOf(p)),
       el('div', { class: 'dateline' }, `${longDay(p.day)}${p.of ? ` · the news of ${longDay(p.of)}` : ''}`),
@@ -1741,7 +1770,7 @@ function widgetFor(c) {
 function listWidget(title, rows, none, limit = 5) {
   return el('section', { class: 'widget' },
     el('h3', {}, title, rows.length ? el('span', {}, String(rows.length)) : null),
-    rows.length ? rows.slice(0, limit).map((r) => el('button', { class: `item${isNew(r.at) ? ' new' : ''}`, style: `--hue:${hue(r.c.name)}`, onclick: go(r.c, r.to) },
+    rows.length ? rows.slice(0, limit).map((r) => el('button', { class: `item${isNew(r.at, sinceOf(r.c)) ? ' new' : ''}`, style: `--hue:${hue(r.c.name)}`, onclick: go(r.c, r.to) },
       el('span', { class: 'nm' }, r.who || r.c.name, r.when ? el('small', {}, r.when) : null),
       el('span', { class: 'txt' }, r.text)))
       : el('p', { class: 'none' }, none),
@@ -1749,7 +1778,7 @@ function listWidget(title, rows, none, limit = 5) {
 }
 
 function drawWall() {
-  const all = state.characters;
+  const all = people();
   const newest = (a, b) => new Date(b.at) - new Date(a.at);
   // Whoever wrote last in their conversation with the user and has had no answer.
   const waiting = all.map((c) => ({ c, e: c.events.filter((e) => e.type === 'chat').pop() }))
@@ -1780,7 +1809,7 @@ function drawWall() {
     : all.reduce((n, c) => n + c.budget.auto.cap + c.budget.chat.cap, 0);
   const next = all.filter((c) => c.status !== 'paused' && c.next_wakeup).sort((a, b) => new Date(a.next_wakeup.due_at) - new Date(b.next_wakeup.due_at))[0];
   const started = all.reduce((n, c) => n + c.budget.messages.spent, 0);
-  const paper = (state.papers || [])[0];
+  const paper = papersHere()[0];
   return [
     sinceBox(),
     el('div', { class: 'stats' },
@@ -1791,11 +1820,11 @@ function drawWall() {
       stat('Next to stir', next ? next.name : 'nobody', next ? until(next.next_wakeup.due_at) : ''),
       stat('Model use today', cap ? `${Math.round(spent / cap * 100)}%` : num(spent), `${num(spent)} tokens`, cap ? spent / cap : undefined)),
     el('h2', { class: 'band' }, alone() ? 'Your character' : 'Characters'),
-    el('div', { class: 'wall' }, all.map(widgetFor)),
+    all.length ? el('div', { class: 'wall' }, all.map(widgetFor)) : el('p', { class: 'none' }, 'Nobody here has a life of their own yet, only a mini card.'),
     el('h2', { class: 'band' }, alone() ? 'What is going on' : 'Across all of them'),
     el('div', { class: 'wall' },
       paper ? el('button', { class: 'widget news', onclick: () => { everyTab = 'paper'; paperPick = paper.id; drawMain(); drawGuide(); window.scrollTo(0, 0); } },
-        el('h3', {}, mastOf(paper), isNew(paper.made_at) ? el('span', { class: 'fresh' }, 'new') : el('span', {}, dayName(`${paper.day}T12:00:00`))),
+        el('h3', {}, mastOf(paper), paperNew(paper) ? el('span', { class: 'fresh' }, 'new') : el('span', {}, dayName(`${paper.day}T12:00:00`))),
         el('span', { class: 'lead' }, paper.headline),
         el('span', { class: 'clamp' }, paper.stories[0] ? paper.stories[0].text : ''),
         el('span', { class: 'none' }, 'Read the paper')) : null,
@@ -1815,12 +1844,14 @@ function drawEveryone() {
   const typing = document.activeElement && document.activeElement.id === 'find';
   const main = document.getElementById('main');
   main.dataset.chat = ''; main.classList.remove('chatting');
-  const top = [el('div', { class: 'head' }, el('span', { class: 'face' }, String(state.characters.length)),
+  const worlds = peopledWorlds(), where = worlds.find((w) => w.key === worldNow(worlds));
+  const named = [where && worlds.length > 1 ? where.name : '', people().map((c) => c.name).join(', ')].filter(Boolean).join(' · ');
+  const top = [el('div', { class: 'head' }, el('span', { class: 'face' }, String(people().length)),
     el('div', {}, el('h1', {}, everyName()),
-      el('div', { class: 'sub' }, `${state.characters.map((c) => c.name).join(', ')} · ${alone() ? 'how things are' : 'how they all are'}, and what is going on`))),
+      el('div', { class: 'sub' }, `${named} · ${alone() ? 'how things are' : 'how they all are'}, and what is going on`))),
     el('div', { class: 'tabs' }, [['wall', 'Overview'], ['paper', 'The paper'], ['feed', alone() ? 'Feed' : 'All feeds']].map(([id, label]) =>
       el('button', { class: `tab${everyTab === id ? ' on' : ''}`, onclick: () => { everyTab = id; drawMain(); drawGuide(); window.scrollTo(0, 0); } }, label,
-        id === 'paper' && (state.papers || []).some((p) => isNew(p.made_at)) ? el('span', { class: 'fresh' }, 'new') : null)))];
+        id === 'paper' && papersHere().some(paperNew) ? el('span', { class: 'fresh' }, 'new') : null)))];
   main.replaceChildren(el('div', { id: 'top' }, top), ...(everyTab === 'feed' ? [drawTools()] : []), el('div', { id: 'body' }));
   fitHead();
   drawBody();
@@ -3981,6 +4012,10 @@ function readHash() {
   const before = `${sel}/${tab}`;
   const old = tab;
   sel = who || sel;
+  if (sel === EVERYONE && what) {       // a morning paper's notification says whose world it is of
+    try { world = what === '~' ? '' : decodeURIComponent(what); localStorage.setItem('pach.world', world); } catch {}
+    everyOpen = false; paperPick = null;
+  }
   if (sel === SETTINGS) setTab = SETTING_TABS.some(([id]) => id === what) ? what : 'model';
   tab = ['chat', 'feed', 'memories', 'mind', 'card', 'own'].includes(what) && !(sel && sel[0] === '!') ? what : 'feed';
   if (`${sel}/${tab}` === before) return;

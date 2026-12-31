@@ -159,9 +159,9 @@ model from what the page says of them:
 
 **Switching worlds**: once your characters live in more than one world, the name of a world stands above them in
 the side list. Press it to list another world's people and chats, those who live in none, or **All worlds** at
-once. "New" beside it means someone in another world has written to you. Opening a character from somewhere else,
-such as a notification, switches to their world. The choice is kept on each browser, and only changes the side
-list: Everyone still shows all of them.
+once. The Everyone page follows it: its overview, paper and feed are of the world chosen, and what is new in the
+others stays marked as new until you look there. "New" beside it means someone in another world has written to you. Opening a character from somewhere else,
+such as a notification, switches to their world. The choice is kept on each browser.
 
 **World chat**: every world has a chat of its own, listed with its name under your characters. Press **Bring
 somebody in** to have anyone who lives there join you, mini cards included, and press a name to send them away
