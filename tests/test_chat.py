@@ -898,6 +898,14 @@ class CastTests(InAWorld, Base):
                 return view
             time.sleep(0.02)
 
+    def test_the_page_is_told_which_world_each_character_lives_in(self):
+        self.folk()
+        self.store.create_character("Loner", {"name": "Loner"}, CharacterConfig())
+        lives = {c["name"]: c["lives"] for c in self.ask("/api/state")[1]["characters"]}
+        self.assertEqual(lives["Ada"]["key"], "the arlow coast")
+        self.assertEqual(lives["Ada"]["name"], self.one()["name"])
+        self.assertIsNone(lives["Loner"])
+
     def test_a_mini_card_is_written_in_one_go_and_opens_group_chats_to_them(self):
         self.folk()
         worlds = lambda: self.ask("/api/state")[1]["worlds"][0]["members"]

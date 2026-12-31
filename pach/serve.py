@@ -791,7 +791,9 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             elif path == "/api/state":
                 waiting = waiting_cards(store, card_folders, card_files)      # also finds files for characters with none
                 people = [store.overview(c["id"]) for c in store.list_characters()]
+                lives = {cid: {"key": w["key"], "name": w["name"]} for w in written.view(store)["worlds"] for cid in w["people"]}
                 for person in people:
+                    person["lives"] = lives.get(person["id"])        # the world the side of the page lists them under
                     # What keeps coming back in her latest lines, to offer for the list of habits to drop.
                     hers = [l["text"] for l in store.lines(person["id"], 60) if l["who"] == "self"]
                     posts = [e["text"] for e in store.events_of_types(person["id"], ("life",), habits.LOOK_BACK)]

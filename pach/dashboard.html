@@ -59,6 +59,16 @@ button, input, textarea { font: inherit; color: inherit; }
 .who b { display: block; font-weight: 600; }
 .who small { display: block; color: var(--soft); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .who > span:not(.face) { min-width: 0; flex: 1; }
+/* which world's people are listed */
+.worlds { display: flex; gap: 8px; align-items: center; width: 100%; margin: 12px 0 4px; padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: 10px; background: none; text-align: left; font-weight: 600; cursor: pointer; }
+.worlds:hover { background: var(--panel); }
+.worlds > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.worlds > small { color: var(--soft); font-size: 12px; font-weight: 400; }
+.worlds .fresh { margin-left: 0; }
+.worlds.pick { margin: 0; border-color: transparent; font-weight: 400; }
+.worlds.pick.now { font-weight: 600; background: var(--panel); }
+.worldlist { margin: 0 0 8px; padding: 0 0 8px 10px; border-bottom: 1px solid var(--line); }
 .face.pic { overflow: hidden; padding: 0; background: var(--line); }
 .face.pic img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%; display: block; }
 .avatar { display: flex; gap: 18px; align-items: flex-start; margin: 10px 0; }
@@ -405,6 +415,9 @@ h2.band { margin-top: 30px; }
   .who.on { background: var(--tint); border-color: var(--accent); box-shadow: none; }
   .who .face { width: 30px; height: 30px; font-size: 14px; }
   .who small { display: none; }
+  .worlds, .worlds.pick { width: auto; max-width: 240px; flex: none; margin: 0; padding: 8px 14px; border-radius: 999px; border-color: var(--line); }
+  .worlds.pick.now { display: none; }       /* its name is on the button just before */
+  .worldlist { display: flex; flex: none; gap: 6px; margin: 0; padding: 0 6px 0 0; border-bottom: 0; border-right: 1px solid var(--line); }
   .add { width: auto; flex: none; margin-top: 0; padding: 8px 14px; border-radius: 999px; white-space: nowrap; }
   .head { top: var(--side-h, 0px); }
   .main { padding: 18px 16px calc(60px + var(--guide-h, 0px)); }
@@ -608,9 +621,78 @@ function flipTheme() {
   drawSide();
 }
 
+/* ---- which world's people the side lists ---- */
+const ALL_WORLDS = '*';  // everybody at once; '' is those who live in no world
+let world = null, worldsOpen = false;     // the one chosen, by its key, and whether the choice is unfolded
+let followed = null;     // the page the list was last turned to, so that a choice made while on it stands
+try { world = localStorage.getItem('pach.world'); } catch {}
+
+const livesIn = (c) => (c.lives ? c.lives.key : '');
+
+/** Every world somebody lives in or that has a chat, and "No world" last. */
+function peopledWorlds() {
+  const out = new Map();
+  for (const c of state.characters) if (c.lives) out.set(c.lives.key, c.lives.name);
+  for (const w of worldChats()) out.set(w.key, w.world);
+  const list = [...out].map(([key, name]) => ({ key, name })).sort((a, b) => a.name.localeCompare(b.name));
+  if (state.characters.some((c) => !c.lives)) list.push({ key: '', name: 'No world' });
+  return list.map((w) => ({ ...w, unread: state.characters.reduce((n, c) => n + (livesIn(c) === w.key ? c.unread || 0 : 0), 0) }));
+}
+
+/** The worlds an ordinary group belongs to: those its members live in. */
+function groupWorlds(g) {
+  return g.members.flatMap((m) => {
+    const c = state.characters.find((x) => x.id === m.id);
+    return c ? [livesIn(c)] : (state.worlds || []).filter((w) => w.members.some((x) => x.id === m.id && x.name === m.name)).map((w) => w.key);
+  });
+}
+
+function pickWorld(key) {
+  world = key; worldsOpen = false;
+  try { localStorage.setItem('pach.world', key); } catch {}
+  drawSide();
+  const now = document.querySelector('#side .worlds');
+  if (now) now.focus();
+}
+
+/** The world the side lists now. A page opened from elsewhere, such as a notification, brings its own world with it. */
+function worldNow(worlds) {
+  if (worlds.length < 2) return ALL_WORLDS;
+  const has = (key) => worlds.some((w) => w.key === key);
+  if (world !== ALL_WORLDS && !has(world)) world = state.characters.length ? livesIn(state.characters[0]) : worlds[0].key;
+  if (sel !== followed) {
+    const c = current(), g = groupOf();
+    const homes = (c ? [livesIn(c)] : g ? (g.world ? [g.world] : groupWorlds(g)) : []).filter(has);
+    if (homes.length && world !== ALL_WORLDS && !homes.includes(world)) {
+      world = homes[0];
+      try { localStorage.setItem('pach.world', world); } catch {}
+    }
+    if (c || g || !sel || !sel.startsWith(GROUP) || sel === GROUP_NEW) followed = sel;      // a group just made may not be listed yet
+  }
+  return world;
+}
+
+/** The name of the world listed, which unfolds into the others. */
+function worldPicker(worlds, now) {
+  if (worlds.length < 2) return [];
+  const all = { key: ALL_WORLDS, name: 'All worlds', unread: 0 };
+  const shown = worlds.find((w) => w.key === now) || all;
+  const elsewhere = now === ALL_WORLDS ? 0 : worlds.reduce((n, w) => n + (w === shown ? 0 : w.unread), 0);
+  const badge = (n, title) => (n ? el('span', { class: 'fresh', title }, `${n} new`) : null);
+  return [
+    el('button', { class: 'worlds', 'aria-expanded': String(worldsOpen), 'aria-label': `World shown: ${shown.name}${elsewhere ? `. ${elsewhere} new in other worlds` : ''}`,
+      onclick: () => { worldsOpen = !worldsOpen; drawSide(); document.querySelector('#side .worlds').focus(); } },
+      el('span', {}, shown.name), worldsOpen ? null : badge(elsewhere, 'Not yet read, in other worlds'), el('small', {}, worldsOpen ? '▴' : '▾')),
+    worldsOpen ? el('div', { class: 'worldlist' }, [...worlds, all].map((w) => el('button', { class: `worlds pick${w === shown ? ' now' : ''}`,
+      ...(w === shown ? { 'aria-current': 'true' } : {}), onclick: () => pickWorld(w.key) },
+      el('span', {}, w.name), badge(w.unread, 'Not yet read')))) : null];
+}
+
 function drawSide() {
   const side = document.getElementById('side');
   const me = current();
+  const worlds = peopledWorlds(), now = worldNow(worlds);
+  const inWorld = (keys) => now === ALL_WORLDS || !keys.length || keys.includes(now);
   // Filtered: replaceChildren writes a part that is left out as the word "null".
   side.replaceChildren(...[
     el('div', { class: 'brand' }, 'PACh'),
@@ -619,7 +701,8 @@ function drawSide() {
       el('span', { class: 'face' }, String(state.characters.length)),
       el('span', {}, el('b', {}, everyName(), sel !== EVERYONE && freshCount(state.looked) ? el('span', { class: 'fresh' }, `${freshCount(state.looked)} new`) : null),
         el('small', {}, alone() ? 'how things are' : 'how they all are'))) : null,
-    ...state.characters.map((c) => {
+    ...worldPicker(worlds, now),
+    ...state.characters.filter((c) => inWorld([livesIn(c)])).map((c) => {
       const last = c.events[c.events.length - 1];
       return el('button', { class: `who${c === me ? ' on' : ''}`, style: `--hue:${hue(c.name)}`,
         onclick: () => { location.hash = `${addr(c)}/${tab}`; } },
@@ -631,11 +714,11 @@ function drawSide() {
     }),
     el('button', { class: `add${sel === '+' ? ' on' : ''}`, onclick: () => { location.hash = '+'; } },
       '+ Add a character', state.cards.length ? el('b', {}, ` (${state.cards.length} waiting)`) : null),
-    ...worldChats().map((w) => el('button', { class: `who${w.chat && sel === GROUP + w.chat ? ' on' : ''}`, style: `--hue:${hue(w.world)}`,
+    ...worldChats().filter((w) => inWorld([w.key])).map((w) => el('button', { class: `who${w.chat && sel === GROUP + w.chat ? ' on' : ''}`, style: `--hue:${hue(w.world)}`,
       onclick: () => openChat(w.key) },
       el('span', { class: 'face' }, String(w.here.length)),
       el('span', {}, el('b', {}, w.world), el('small', {}, `World chat · ${w.here.length ? `${w.here.map((m) => m.name).join(', ')} here` : 'nobody here'}`)))),
-    ...(state.groups || []).filter((g) => !g.world).map((g) => el('button', { class: `who${sel === GROUP + g.id ? ' on' : ''}`, style: `--hue:${hue(g.name)}`,
+    ...(state.groups || []).filter((g) => !g.world && inWorld(groupWorlds(g))).map((g) => el('button', { class: `who${sel === GROUP + g.id ? ' on' : ''}`, style: `--hue:${hue(g.name)}`,
       onclick: () => { location.hash = GROUP + g.id; } },
       el('span', { class: 'face' }, String(g.members.length)),
       el('span', {}, el('b', {}, g.name), el('small', {}, g.last ? `${ago(g.last.ts)} · ${g.last.text}` : 'nothing said yet')))),
