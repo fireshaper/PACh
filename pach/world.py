@@ -1,6 +1,7 @@
 """What the user has written down about a world: what it is, its places, and the bonds between its people.
 
-A world is a name on characters' cards; two whose cards name the same one can reach each other. What is
+A world is a name on characters' cards; two whose cards name the same one, and who have a bond, can reach
+each other (in_touch). What is
 written here is kept beside the cards, once, so everyone in the world is told the same thing: what the
 world is and where its places are. A bond is told to the two it is between, and to nobody else.
 
@@ -407,6 +408,13 @@ def _of(store: RecordStore, char: dict) -> dict | None:
 def bonds(store: RecordStore, char: dict) -> list[dict]:
     """This character's bonds to those who live in the same world, and to the user: {"id", "name", "text", ...}."""
     return _bonds(store, char, _of(store, char))
+
+
+def in_touch(store: RecordStore, char: dict) -> list[dict]:
+    """Those of this character's neighbours they have a bond with: the only ones they write to or meet on
+    their own. The rest live in the same world and have never been introduced."""
+    tied = {t["id"] for t in bonds(store, char)}
+    return [n for n in store.neighbours(char["id"]) if n["id"] in tied]
 
 
 def _bonds(store: RecordStore, char: dict, w: dict | None) -> list[dict]:

@@ -11,7 +11,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from pach import backup, serve
+from pach import backup, serve, world
 from pach.avatars import Avatars
 from pach.cards import card_block, fill_macros, match_lore
 from pach.everyday import near
@@ -166,6 +166,7 @@ class WakeUpTests(Base):
 
     def test_two_who_write_to_the_same_one_are_both_answered(self):
         wren, tam, bo = (self.store.create_character(n, {"description": "k", "world": "W"}) for n in ("Wren", "Tam", "Bo"))
+        world.save(self.store, {"key": "w", "name": "W", "bonds": [{"a": a, "b": bo, "text": "Friends."} for a in (wren, tam)]})
         self.script(act("message_character", to="Bo", text="Can you lend me the long ladder tomorrow?"))
         self.engine.tick(wren, "timer")
         self.script(act("sleep"), act("message_character", to="Bo", text="Did the ferry bring any post for us?"))

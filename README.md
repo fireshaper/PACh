@@ -94,7 +94,8 @@ To build the installer yourself, see the top of [windows/build.py](windows/build
 
 6. Press **+ Add a character**. You can send a card from your browser (JSON or PNG), or write one there.
    Two characters come with PACh and are waiting there: Teo, a freight captain, and Nkechi, who runs
-   the docks he flies from. They share a world and know each other. Press **Add** on either, both or
+   the docks he flies from. They share a world; give them a bond on the **Worlds** page to have them
+   write to each other. Press **Add** on either, both or
    neither.
 
    New to PACh? Press **Add Teo and show me round**: he walks you through the pages in ten short stops.
@@ -126,7 +127,7 @@ the last line, **Save and rewrite the last line** has whoever spoke last answer 
 
 ## Building a world
 
-Characters who live in the same world can write to each other, meet, and share a morning paper. The
+Characters who live in the same world share a morning paper, and those with a bond can write to each other and meet. The
 **Worlds** page is where you set one up:
 
 - **What it is**: a short description that everyone who lives there knows.
@@ -136,7 +137,8 @@ Characters who live in the same world can write to each other, meet, and share a
 - **People without a card**: everyone there knows of them, but they have no days of their own and cannot be
   written to. They are how a world gets full without wearing out the model server.
 - **Places**: a name, and a line on what everyone knows of it.
-- **Bonds**: what is between two people (siblings, rivals, who owes whom), with a score from 0 to 100 for
+- **Bonds**: characters only write to each other, or meet on their own, if they have a bond here. Two without one
+  are strangers, though you can still put them in a group chat together. A bond is what is between two people (siblings, rivals, who owes whom), with a score from 0 to 100 for
   **Affection** and one for **Trust**. You can have a bond with each of them too. Both of the two know it, and
   nobody else is told, so it is not the place for something one is hiding from the other. The scores are what
   the pair share; they are put to the characters in words, such as "real fondness and little trust", and stay

@@ -1902,24 +1902,24 @@ class TickEngine:
                       "Nothing like these again: not the subject, and not the manner."]
         return parts
 
-    def _near(self, char: dict, most: int) -> list[dict]:
-        """Which of a well-peopled world she has in mind: those she was last in touch with, and always
-        one she has not spoken to yet, somebody she has a bond with first."""
-        everyone = self.store.neighbours(char["id"])
+    def _near(self, char: dict, most: int, everyone: list[dict]) -> list[dict]:
+        """Which of these people she has in mind, where there are many: those she was last in touch with,
+        and always one she has not spoken to yet."""
         if len(everyone) <= most:
             return everyone
         last = {n["id"]: (self.store.between(char["id"], n["id"], 1) or [{"id": 0}])[-1]["id"] for n in everyone}
-        tied = {t["id"] for t in world.bonds(self.store, char)}
         met = sorted((n for n in everyone if last[n["id"]]), key=lambda n: -last[n["id"]])
-        new = sorted((n for n in everyone if not last[n["id"]]), key=lambda n: n["id"] not in tied)
+        new = [n for n in everyone if not last[n["id"]]]
         return (met[:most - 1] + new + met[most - 1:])[:most]
 
     def _peers_block(self, char: dict, chat: bool) -> list[str]:
-        """The other characters in her world and what has passed between them. At a wake-up: who she
-        can reach and where each exchange stands. In a reply to the user: what was said lately, as news."""
+        """The other characters in her world and what has passed between them. At a wake-up: those she has
+        a bond with, who she can reach, and where each exchange stands. In a reply to the user: what was said lately, as news."""
         cid, user = char["id"], char["config"].user_name
         now, parts = self.clock.now(), []
-        for n in self._near(char, 4) if self.peer_cap else []:
+        # What was said before a bond was taken away still happened, and can be told.
+        everyone = self.store.neighbours(cid) if chat else world.in_touch(self.store, char)
+        for n in self._near(char, 4, everyone) if self.peer_cap else []:
             thread = self.store.between(cid, n["id"], 3 if chat else 6)
             said = "\n".join(f"- ({self._stamp(char, e['ts'], '%a %d %b, %H:%M')}) "
                              + (e["text"][:400] if e["provenance"] == "peer" else "You: " + e["text"].partition(": ")[2][:400])
@@ -2574,11 +2574,13 @@ class TickEngine:
             if spoke and now - parse(spoke["ts"]) < VISIT_QUIET:
                 self.store.replace_heartbeat(cid, now + self._beat(cfg))
                 return TickResult(None, "idle")
-        # Who else is in her world, and which of them said something she has not answered.
+        # Who else is in her world, which of them she has a bond with and so can reach, and which of
+        # those said something she has not answered.
         others = {n["name"]: n["id"] for n in self.store.neighbours(cid)} if self.peer_cap else {}
+        bonded = {n["name"]: n["id"] for n in world.in_touch(self.store, char)} if self.peer_cap else {}
         asked, owed = None, None
         if trigger == "peer":
-            for n, o in others.items():
+            for n, o in bonded.items():
                 last = (self.store.between(cid, o, 1) or [{}])[-1]
                 if o == payload.get("from") and last.get("provenance") == "peer":
                     asked = n
@@ -2588,7 +2590,7 @@ class TickEngine:
         if trigger == "peer" and not asked:
             return TickResult(None, "idle")          # already answered, or they can no longer reach each other
         # Whether what they said was asking to meet: then going is among the answers.
-        invited = self.store.open_meeting(cid, others[asked]) if asked and self.meet_cap else None
+        invited = self.store.open_meeting(cid, bonded[asked]) if asked and self.meet_cap else None
         if invited and (invited["status"] != "asked" or invited["character_id"] == cid
                         or now - parse(invited["asked_at"]) > MEET_KEEP):
             invited = None
@@ -2724,9 +2726,9 @@ class TickEngine:
                       and not (lull and n in ("note_event", "workspace_write"))
                       and not (own and n == "set_wakeup")
                       and not (here and quiet is None and n == "message_user")
-                      # Someone in her world to reach, and not in the night or in place of speaking to a guest.
-                      and not (n == "message_character" and (not others or lull or trigger == "night"))
-                      and not (n == "meet_character" and (not others or not self.meet_cap or lull
+                      # Someone she has a bond with to reach, and not in the night or in place of speaking to a guest.
+                      and not (n == "message_character" and (not bonded or lull or trigger == "night"))
+                      and not (n == "meet_character" and (not bonded or not self.meet_cap or lull
                                                            or trigger == "night" or (asked and not invited)))
                       and not (asked and n not in ("message_character", "meet_character"))
                       and not (reach and n != "message_user")}
@@ -2800,7 +2802,7 @@ class TickEngine:
                                       e["content"] for e in char["seed_card"].get("lore", [])),
                                   visit=self.where(cid)["state"], name=char["name"],
                                   heard=bool(spoke) and now - parse(spoke[-1]["ts"]) < timedelta(days=2),
-                                  waking=trigger == "night" or risen, others=others, peer_cap=self.peer_cap,
+                                  waking=trigger == "night" or risen, others=others, bonded=bonded, peer_cap=self.peer_cap,
                                   meet_cap=self.meet_cap, owed=owed,
                                   about=f"{arc['title']} {arc['stands']}" if moving else "")
                 try:
@@ -3310,7 +3312,7 @@ class TickEngine:
         peers = self._peers_block(char, chat=False)
         # Their names go in with what is looked up, so what her card says of them is in front of her.
         lore = self._background(char, " ".join([e["text"] for e in chats[-4:] + life[-3:]]
-                                               + [n["name"] for n in self.store.neighbours(cid) if peers]))
+                                               + [n["name"] for n in world.in_touch(self.store, char) if peers]))
         if lore:
             parts += ["## Background that may be relevant", lore]
         # Her self-notes are left out here: they restate the notes listed below, and a small model

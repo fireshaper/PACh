@@ -33,7 +33,8 @@ class ToolContext:
     heard: bool = False   # the user has said something to her in the last two days
     waking: bool = False  # this wake-up is her being woken, in the night or for the day
     about: str = ""       # the unfinished thing this wake-up moves on, if any: its title and where it stands
-    others: dict | None = None    # name -> id of the characters in her world she can get in touch with
+    others: dict | None = None    # name -> id of the other characters in her world
+    bonded: dict | None = None    # the same for those she has a bond with, the only ones she can get in touch with
     peer_cap: int = 0     # how many times a day she may say something to them; 0 for never
     meet_cap: int = 0     # how many times a day she may meet one of them in person; 0 for never
     owed: int | None = None       # the character who wrote to her first and is owed an answer this wake-up
@@ -257,11 +258,12 @@ def _unmet(ctx: "ToolContext", text: str) -> str | None:
             continue
         if kind == "met":
             ask = (f" If you want to see {name}, ask with meet_character: it is for {name} to say yes or no."
-                   if ctx.meet_cap > 0 else "")
+                   if ctx.meet_cap > 0 and name in (ctx.bonded or {}) else "")
             return (f"you and {name} have not met: nothing of the kind is on your record, and {name} knows nothing "
                     f"of it.{ask} Note something from your own day, or sleep")
-        return (f"you and {name} have not been in touch lately, so there is nothing {name} said to note. To reach "
-                f"{name}, use message_character. Note something from your own day, or sleep")
+        ask = f" To reach {name}, use message_character." if name in (ctx.bonded or {}) else ""
+        return (f"you and {name} have not been in touch lately, so there is nothing {name} said to note.{ask} "
+                f"Note something from your own day, or sleep")
     return None
 
 
@@ -343,8 +345,9 @@ def message_user(ctx: ToolContext, args: dict) -> str:
         opens = re.match(rf"(?i)\W*(?:(?:hey|hi|hello|dear|oh|so|well|listen|(?:good )?(?:morning|afternoon|evening))"
                          rf"[\s,]+)?{re.escape(name)}\s*[,:;!.?\u2014\u2013-]", text)
         if named == name.lower() or (opens and not re.search(rf"(?i)\b{re.escape(user)}\b", text[:80])):
-            raise ToolError(f"that is written to {name}, and this goes to {user}. Nothing sent. To reach {name}, "
-                            f"use message_character")
+            raise ToolError(f"that is written to {name}, and this goes to {user}. Nothing sent."
+                            + (f" To reach {name}, use message_character" if name in (ctx.bonded or {})
+                               else f" You and {name} are not in touch"))
     cap = ctx.config.daily_message_cap
     if cap is not None and ctx.store.initiated_messages_today(ctx.character_id) >= cap:
         raise ToolError("daily message cap reached")
@@ -445,7 +448,7 @@ def spoken(text: str, lines: list[str]) -> bool:
 def message_character(ctx: ToolContext, args: dict) -> str:
     """Say something to another character in the same world. Every limit on it is here, in code: it is
     two models talking to each other, and nothing else would stop them."""
-    others = ctx.others or {}
+    others = ctx.bonded or {}
     if not others or ctx.peer_cap <= 0:
         raise ToolError("there is nobody you can reach that way")
     to = str(args.get("to", "")).strip().lower()
@@ -489,7 +492,7 @@ def meet_character(ctx: ToolContext, args: dict) -> str:
     """Ask another character in the same world to meet in person, or say yes to their asking. The
     meeting itself is played out by the engine once both have agreed. As with messages, every limit
     is here in code."""
-    others = ctx.others or {}
+    others = ctx.bonded or {}
     if not others or ctx.meet_cap <= 0:
         raise ToolError("there is nobody you can meet that way")
     to = str(args.get("to", "")).strip().lower()

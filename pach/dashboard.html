@@ -926,7 +926,7 @@ function drawWriter() {
           oninput: (ev) => { draft.idea = ev.target.value; } }, draft.idea)),
       draft.world === null ? null : el('div', { class: 'field' }, el('label', {}, 'Their world'),
         el('input', { class: 'find', maxlength: '80', value: draft.world, oninput: (ev) => { draft.world = ev.target.value; } }),
-        el('small', { class: 'hint' }, 'Characters with the same world on their Card tab can get in touch with each other. Whoever mentioned them needs this same name on theirs.')),
+        el('small', { class: 'hint' }, 'Characters with the same world on their Card tab can get in touch with each other once they have a bond on the Worlds page. Whoever mentioned them needs this same name on theirs.')),
       ...(started || draft.busy ? draftParts().map(part) : []),
       el('div', { class: 'tools' },
         draft.all ? el('button', { class: 'chip', onclick: () => { draft.all = false; } }, 'Stop after this part')
@@ -1086,8 +1086,8 @@ SETTING_GROUPS.behaviour = { title: 'Behaviour', saved: 'Saved. Each character l
     ['arcs', 'Their lives move on', 'Each unfinished thing in a character\'s life moves a step every few days. Off leaves their lives as the card has them.', 'check'],
     ['arc_from', 'A step at the soonest after', 'days'],
     ['arc_to', 'A step at the latest after', 'days'],
-    ['peer_messages', 'Messages to each other', 'how many times a day a character may get in touch with others whose cards name the same world; 0 for never'],
-    ['meetings', 'Meetings in person', 'how many times a day a character may meet another from the same world face to face, played out between them a line each in turn; 0 for never'],
+    ['peer_messages', 'Messages to each other', 'how many times a day a character may get in touch with others they have a bond with on the Worlds page; 0 for never'],
+    ['meetings', 'Meetings in person', 'how many times a day a character may meet another they have a bond with face to face, played out between them a line each in turn; 0 for never'],
     ['moods', 'Moods', 'Ask characters how they feel after something has happened, and let it colour what they say.', 'check'],
     ['rhythm', 'An ordinary day', 'Give each character a usual day, and a day off for the days they do not work, so they know what they would be doing at this hour.', 'check'],
     ['visits', 'Visits', 'Work out from what you say whether you are with a character in person, on your way, or gone.', 'check'],
@@ -2348,9 +2348,10 @@ function field(c, key, title) {
     return [el('h2', {}, title, el('button', { class: 'mark',
         onclick: () => { editing = { id: c.id, key, text }; drawBody(); document.getElementById('edit').focus(); } }, 'Edit')),
       el('p', { class: text ? 'prose' : 'none' }, text || 'None named.'),
-      el('p', { class: 'hint' }, !text ? `Give ${c.name} and another character the same world name here and they can get in touch with each other without you, a few times a day at most.`
-        : c.neighbours.length ? `Also in this world, and able to get in touch with ${c.name}: ${c.neighbours.join(', ')}.`
-          : `No other character names this world yet. Give another the same name, spelled the same, and the two can get in touch.`,
+      el('p', { class: 'hint' }, !text ? `Give ${c.name} and another character the same world name here, and a bond on the Worlds page, and they can get in touch with each other without you, a few times a day at most.`
+        : c.neighbours.length ? [c.in_touch.length ? `Has a bond with, and can get in touch with: ${c.in_touch.join(', ')}.` : '',
+          c.neighbours.length > c.in_touch.length ? `Also in this world, with no bond to ${c.name} yet, so they do not write to each other or meet: ${c.neighbours.filter((n) => !c.in_touch.includes(n)).join(', ')}.` : ''].filter(Boolean).join(' ')
+          : `No other character names this world yet. Give another the same name, spelled the same, and a bond on the Worlds page, and the two can get in touch.`,
         ' ', el('a', { href: `#${WORLD}`, onclick: () => { if (!worldDirty()) wld.key = text ? text.toLowerCase().split(/\s+/).join(' ') : null; } }, text ? 'Describe this world, its places and its people.' : 'Set up a world.'))];
   }
   if (key === 'looks') {
@@ -3603,7 +3604,7 @@ function drawWorld() {
       el('small', { class: 'hint' }, 'Everyone who lives here calls you by this name and knows this about you, and nobody in another world does. Leave the name empty to be called what each of them calls you now. If they knew you by another name before, they take it to be the same person, and keep what they remember of you.')),
     el('h2', {}, 'People'),
     el('div', { class: 'rows' }, el('div', { class: 'row' }, wld.people.map(live))),
-    el('p', { class: 'hint' }, 'Those who live in one world can write to each other and meet, and share a morning paper. A character lives in one world at a time.'),
+    el('p', { class: 'hint' }, 'Those who live in one world share a morning paper, and can write to each other and meet once they have a bond below. A character lives in one world at a time.'),
     el('h2', {}, `People without a card (${f.folk.length})`),
     f.folk.length ? rows(f.folk.map((p, i) => el('div', { class: 'row folk1' }, el('div', { class: 'part' },
       box(p, 'name', 'Their name', 60, { placeholder: 'Odran Pike' }),

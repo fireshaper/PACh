@@ -794,7 +794,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                 waiting = waiting_cards(store, card_folders, card_files)      # also finds files for characters with none
                 people = [store.overview(c["id"]) for c in store.list_characters()]
                 lives = {cid: {"key": w["key"], "name": w["name"]} for w in written.view(store)["worlds"] for cid in w["people"]}
+                ties = [{t["a"], t["b"]} for w in written.view(store)["worlds"] for t in w["bonds"]]
+                called_by = {c["id"]: c["name"] for c in people}
                 for person in people:
+                    # Those they have a bond with: of everyone in their world, the ones they can get in touch with.
+                    person["in_touch"] = [n for cid, n in called_by.items() if {person["id"], cid} in ties and cid != person["id"]]
                     person["lives"] = lives.get(person["id"])        # the world the side of the page lists them under
                     # What keeps coming back in her latest lines, to offer for the list of habits to drop.
                     hers = [l["text"] for l in store.lines(person["id"], 60) if l["who"] == "self"]
@@ -2341,10 +2345,10 @@ def main() -> None:
                     help="each unfinished thing in a character's life moves a step every so many days "
                          "(default 2-4); 'off' to leave their lives as the card has them")
     ap.add_argument("--peer-messages", type=int, default=int(os.environ.get("PACH_PEER_MESSAGES") or 3), metavar="N",
-                    help="characters whose cards name the same world can get in touch with each other, each at "
+                    help="characters with a bond in the same world can get in touch with each other, each at "
                          "most this many times a day (default 3); 0 turns it off; also PACH_PEER_MESSAGES")
     ap.add_argument("--meetings", type=int, default=int(os.environ.get("PACH_MEETINGS") or 1), metavar="N",
-                    help="characters in the same world can also arrange to meet in person, each at most this many "
+                    help="characters with a bond can also arrange to meet in person, each at most this many "
                          "times a day (default 1); 0 turns it off; also PACH_MEETINGS")
     ap.add_argument("--no-mood", action="store_true",
                     help="do not ask characters how they feel after something has happened")

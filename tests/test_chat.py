@@ -8,7 +8,7 @@ import urllib.request
 from datetime import timedelta
 from pathlib import Path
 
-from pach import __version__
+from pach import __version__, world
 from pach.cards import load_card
 from pach.clock import iso, parse
 from pach.models import ModelReply
@@ -141,6 +141,38 @@ class SameWorldTests(Base):
         self.ada = self.person("Ada", "Ada keeps the light on Skerry.", "The Arlow coast")
         self.bo = self.person("Bo", "Bo mends clocks in Arlow harbour. He is 60.", "the arlow  coast")
         self.eve = self.person("Eve", "Eve flies cargo between stations.", "The Belt")
+        self.bond(self.ada, self.bo)
+
+    def bond(self, *pairs):
+        """Have the first know each of the others, and nobody else know anybody."""
+        world.save(self.store, {"key": "the arlow coast", "name": "The Arlow coast", "about": "", "places": [],
+                                "bonds": [{"a": pairs[0], "b": b, "text": "Old friends."} for b in pairs[1:]]})
+
+    def test_those_with_no_bond_do_not_write_or_meet(self):
+        cy = self.person("Cy", "Cy runs the ferry.", "The Arlow coast")
+        self.engine.tick(cy, "timer")                                                      # knows nobody: nothing is offered
+        self.assertNotIn("message_character", self.model.calls[-1][1])
+        self.assertNotIn("meet_character", self.model.calls[-1][1])
+        self.assertNotIn("Between you and", self.model.calls[-1][2])
+        self.say(self.ada, "Cy", self.HELLO)
+        self.assertIn("'to' must be one of: Bo", self.model.calls[-1][2])
+        self.assertNotIn("Between you and Cy", self.model.calls[-1][2])
+        self.assertIn("'to' must be one of: Bo", self.meet(self.ada, "Cy", "the slip", "Come down to the slip at noon?"))
+        # A message meant for Cy does not go to the user instead, and she is not told of a way to send it.
+        self.script(act("message_user", text="Cy, the gear you cut for the lamp runs true."))
+        self.engine.tick(self.ada, "timer")
+        self.assertIn("Nothing sent. You and Cy are not in touch", self.model.calls[-1][2])
+        self.assertEqual((self.store.outbox(self.ada), self.between(cy, self.ada)), ([], []))
+        # A bond is all it takes, and what was said stays hers to tell when it is gone again.
+        self.bond(self.ada, self.bo, cy)
+        self.say(self.ada, "Cy", self.HELLO)
+        self.assertEqual(self.between(cy, self.ada), ["Ada: " + self.HELLO])
+        self.bond(self.ada, self.bo)
+        self.clock.advance(timedelta(minutes=11))
+        self.assertEqual(self.engine.tick(cy, "peer", {"from": self.ada}).outcome, "idle")
+        self.script("Quiet.", purpose="chat")
+        self.engine.chat(self.ada, "Any news?")
+        self.assertIn("Lately between you and Cy", "\n".join(map(str, next(c for c in reversed(self.model.calls) if c[0] == "chat")[1:])))
 
     def person(self, name, description, world):
         return self.store.create_character(name, {"name": name, "description": description, "world": world,
@@ -295,6 +327,7 @@ class SameWorldTests(Base):
 
     def test_an_answer_goes_even_when_the_day_is_used_up(self):
         cy = self.person("Cy", "Cy runs the Arlow ferry.", "The Arlow coast")
+        self.bond(self.bo, self.ada, cy)
         self.engine.peer_cap = 1
         self.say(self.bo, "Cy", "The ferry clock is ready. Come by for it when the tide lets you.")
         self.assertEqual(len(self.between(cy, self.bo)), 1)
@@ -359,6 +392,7 @@ class SameWorldTests(Base):
         # Nor is an asking sent that only says again what one of them has said.
         cy = self.store.create_character("Cy", {"description": "A ferryman.", "world": self.store.get_character(self.ada)["seed_card"].get("world", "")},
                                          self.store.get_character(self.ada)["config"])
+        self.bond(self.ada, self.bo, cy)
         self.say(self.ada, "Cy", "The tide is late today and the ferry with it.")
         self.clock.advance(timedelta(hours=2))
         self.engine.meet_cap = 3
@@ -698,9 +732,11 @@ class WorldPageTests(InAWorld, Base):
 
     def test_in_a_full_world_the_ones_last_spoken_to_come_first_and_somebody_new_is_always_there(self):
         more = [self.store.create_character(n, {"name": n, "world": "The Arlow coast"}) for n in ("Di", "Fay", "Gus")]
-        self.save(join=[], bonds=[{"a": self.ada, "b": more[2], "text": "Gus is Ada's uncle."}])
-        near = lambda: [n["name"] for n in self.engine._near(self.store.get_character(self.ada), 4)]
-        self.assertEqual(near()[0], "Gus")
+        known = [self.bo, self.cy, *more]
+        self.save(join=[], bonds=[{"a": self.ada, "b": b, "text": "Known for years."} for b in known])
+        def near():
+            her = self.store.get_character(self.ada)
+            return [n["name"] for n in self.engine._near(her, 4, world.in_touch(self.store, her))]
         for cid in (self.bo, self.cy, more[0], more[1]):
             self.store.add_event(self.ada, "peer", "To them: Hello.", meta={"with": cid})
         self.assertEqual(near(), ["Fay", "Di", "Cy", "Gus"])
