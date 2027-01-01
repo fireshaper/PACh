@@ -81,9 +81,12 @@ class Groups:
     def view(self, gid: int, rev: str | None = None, failed: str | None = None) -> dict:
         """What the page shows. Given the `rev` it already has, the answer is short when nothing changed."""
         group = self._need(gid)
+        # Who is writing is read before the lines: the other way round, a line finished in between is
+        # missing while the next one is already shown as writing.
+        with self._lock:
+            writing, changes = self._writing.get(gid), self._changes
         lines = self.store.group_lines(gid)
-        writing = self._writing.get(gid)
-        now = f"{self._born}.{self._changes}.{lines[-1]['id'] if lines else 0}"
+        now = f"{self._born}.{changes}.{lines[-1]['id'] if lines else 0}"
         out: dict = {"rev": now, "writing": writing}
         failed = failed or self._failed.get(gid)
         if failed:

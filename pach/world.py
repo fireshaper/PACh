@@ -31,6 +31,7 @@ from __future__ import annotations
 import re
 import threading
 
+from . import pronouns
 from .cards import fill_macros
 from .store import CharacterConfig, RecordStore
 
@@ -205,6 +206,8 @@ def save(store: RecordStore, body: dict) -> str:
             folk[-1]["mini"] = str(f["mini"] or "").strip()
             if len(folk[-1]["mini"]) > MINI:
                 raise ValueError(f"{who}'s mini card is over {MINI:,} characters")
+        if "pronouns" in f:
+            folk[-1]["pronouns"] = pronouns.check(f["pronouns"])
     if "ties" in body:
         raise ValueError("PACh has been updated since this page was opened. Reload the page, and make the change again")
     was, now = str(body.get("key") or ""), key(name)
@@ -237,6 +240,9 @@ def save(store: RecordStore, body: dict) -> str:
             mini = f.pop("mini", held.get(f["id"], {}).get("mini"))
             if mini:
                 f["mini"] = mini
+            said = f.pop("pronouns", held.get(f["id"], {}).get("pronouns"))
+            if said:
+                f["pronouns"] = said
         here_or = lambda x: x == YOU or (type(x) is int and x in people) or (type(x) is str and x in listed)
         called = lambda x: "you" if x == YOU else listed[x] if type(x) is str else people[x]["name"]
         pairs = set()
@@ -315,7 +321,7 @@ def guest(store: RecordStore, fid: str, user: str) -> dict | None:
                 about, mini = (fill_macros(f[part], f["name"], user) if user else f[part] for part in ("about", "mini"))
                 return {"id": fid, "name": f["name"], "status": "mini", "config": CharacterConfig(user_name=user),
                         "seed_card": {"name": f["name"], "description": f"{about}\n{mini}".strip(), "about": about,
-                                      "world": w["name"], "lore": []}}
+                                      "world": w["name"], "lore": [], "pronouns": f.get("pronouns") or ""}}
     return None
 
 
@@ -473,6 +479,18 @@ def turns_renamed(store: RecordStore, char: dict, turns: list[dict]) -> list[dic
     return [{**t, "content": renamed(store, char, t["content"])} if t["role"] == "assistant" else t for t in turns]
 
 
+def folk_called(f: dict) -> str:
+    """The pronouns of somebody without a card: as set, or as what is written of them makes plain."""
+    return f.get("pronouns") or pronouns.guess(f"{f['about']}\n{f.get('mini') or ''}")
+
+
+def _called(store: RecordStore, w: dict, who: int | str) -> str:
+    """Anybody's pronouns in this world, but for the user's, which nobody has given."""
+    if type(who) is int and who != YOU:
+        return pronouns.of(store.get_character(who)["seed_card"])
+    return next((folk_called(f) for f in w.get("folk", []) if f["id"] == who), "")
+
+
 def block(store: RecordStore, char: dict, you: bool = True) -> list[str]:
     """The world as this character knows it, the same at every request: what it is, the names of its
     places, and who the people in it are to them. `you` is whether to say who the user is as well."""
@@ -495,7 +513,8 @@ def block(store: RecordStore, char: dict, you: bool = True) -> list[str]:
         parts.append(f"{user} is who \"{char['was_called']}\" means wherever it is written here. They are one person: call them {user}.")
     known, used = [], 0
     for t in _bonds(store, char, w):
-        line = f"- You and {t['name']}: {fill(told(t))}"
+        called = _called(store, w, t["id"])
+        line = f"- You and {t['name']}{f' ({called})' if called else ''}: {fill(told(t))}"
         if used + len(line) > TOLD:
             break
         known.append(line)

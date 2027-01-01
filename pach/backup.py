@@ -27,7 +27,7 @@ from .cards import TEXT_FIELDS
 SNAPSHOT = re.compile(r"^pach-(\d{4})-(\d\d)-(\d\d)\.zip$")
 SNAPSHOT_HOUR = 3            # made at the first chance after this hour, by the machine's own clock
 
-OURS = ("world", "looks", "picture_tags", "calendar", "voice", "habits")      # kept under extensions.pach in a card file
+OURS = ("world", "looks", "picture_tags", "calendar", "voice", "habits", "pronouns")      # kept under extensions.pach in a card file
 
 README = """PACh backup, made {when}.
 

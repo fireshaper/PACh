@@ -33,7 +33,7 @@ from .engine import TickEngine, _local
 from .models import (DemoModel, ModelError, OpenAICompatBackend, Patience, ask_model_server, background, build_models,
                      check_model_settings, model_from_start, same_server)
 from .notify import NotifyError, check_notify, is_quiet, notify_from_start, publish
-from . import cast as casting, habits, holidays, people as mentioned, push, things, world as written, writer
+from . import cast as casting, habits, holidays, people as mentioned, pronouns, push, things, world as written, writer
 from . import voice as voices
 from .pictures import A1111, PictureError, ask_server, check_settings, from_start, to_params
 from .scheduler import Scheduler
@@ -90,7 +90,7 @@ def address(store: RecordStore, cid: int, name: str) -> str:
 LIMIT_BOUNDS = {"daily_tokens_chat": (5_000, 1_000_000_000), "daily_tokens_auto": (5_000, 1_000_000_000),
                 "daily_message_cap": (0, 50), "daily_picture_cap": (0, 200), "daily_voice_cap": (0, 200)}
 EDITABLE = ("description", "personality", "scenario", "mes_example", "world", "looks",
-            "picture_tags", "calendar", "voice", "habits")              # what the dashboard may rewrite
+            "picture_tags", "calendar", "voice", "habits", "pronouns")  # what the dashboard may rewrite
 
 
 def _scrypt(password: str, salt: bytes) -> bytes:
@@ -460,7 +460,7 @@ def reimport_card(store: RecordStore, cid: int, path: str) -> list[str]:
     if card["name"].lower() != char["name"].lower():
         raise ValueError(f"it is now a card for {card['name']}, not {char['name']}")
     fields = {k: card[k] for k in (*EDITABLE, "first_mes", "lore")}
-    for ours in ("world", "looks", "picture_tags", "calendar", "voice", "habits"):
+    for ours in ("world", "looks", "picture_tags", "calendar", "voice", "habits", "pronouns"):
         if not card[ours]:
             del fields[ours]    # a file that does not say leaves what was set on the dashboard alone
     return store.change_card(cid, fields, f"read again from {Path(path).name}")
@@ -1332,6 +1332,11 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
                     fields["habits"] = habits.check(fields["habits"])
                 except ValueError as e:
                     return self._error(400, str(e))
+            if "pronouns" in fields:
+                try:
+                    fields["pronouns"] = pronouns.check(fields["pronouns"])
+                except ValueError as e:
+                    return self._error(400, str(e))
             changed = store.change_card(int(cid), fields, "edited on the dashboard")
             if "world" in changed:
                 written.settle(store)
@@ -1738,7 +1743,10 @@ def make_server(store: RecordStore, engine: TickEngine, host: str = "127.0.0.1",
             return mentioned.view(store, calls_you(), waiting)
 
         def _worlds(self) -> dict:
-            return {**written.view(store), "user": calls_you(), "scale": written.SCALE, "steps": written.STEPS, "work": cast.view() if cast else {"busy": False}}
+            seen = written.view(store)
+            for w in seen["worlds"]:       # what they are called while the user has not said, for the page to show
+                w["folk"] = [{**f, "seems": written.folk_called({**f, "pronouns": ""})} for f in w["folk"]]
+            return {**seen, "user": calls_you(), "scale": written.SCALE, "steps": written.STEPS, "work": cast.view() if cast else {"busy": False}}
 
         def _world(self, do: str) -> None:
             """The World page's buttons: Save, Remove for a world nobody lives in, and those of its cast:

@@ -350,7 +350,7 @@ def own_words(raw: str, name: str, others=(), keep: bool = False) -> str:
 
     `keep`: when the whole reply sits under someone else's label, keep the words and drop only the
     label, for when there is no asking again."""
-    wrap, mark = r"[ \t]*[*_\"“”']{0,3}", r"[*_\"”']{0,3}[ \t]*:[*_]{0,3}[ \t]*"
+    wrap, mark = r"[ \t]*[*_\"“”']{0,3}\[?", r"\]?[*_\"”']{0,3}(?:[ \t]*\([^)\n]{1,60}\))?[*_]{0,3}[ \t]*:[*_]{0,3}[ \t]*"
     mine = re.compile(rf"(?im)^{wrap}(?:{_labels([name])}|I|Me|Myself|\{{\{{char\}}\}}|Assistant|AI){mark}")
     theirs = re.compile(rf"(?im)^{wrap}(?:{_labels([*others, 'User', 'Human', '{{user}}'])}){mark}")
     text = raw.strip()
@@ -363,3 +363,50 @@ def own_words(raw: str, name: str, others=(), keep: bool = False) -> str:
             return own_words(theirs.sub("", text, count=1), name, others)
         text = before
     return text
+
+
+_FIRST_PERSON = r"I|me|my|mine|myself|we|us|our"
+# What a story tells somebody doing as they speak. Of anybody, not only of one already in asterisks.
+_STAGE = (r"(?:smiles|grins|nods|laughs|chuckles|giggles|sighs|shrugs|blushes|winks|frowns|smirks|pauses|leans|glances|"
+          r"tilts|raises|reaches|steps|turns|gestures|gazes|hesitates|(?:looks|sits|stands|walks) (?:up|down|over|back|away|at|to|toward|towards))")
+_IN_QUOTES = re.compile(r"[\"“][^\"”\n]*[\"”]?")
+
+
+def own_line(raw: str, name: str, others=(), not_theirs: str = "") -> tuple[str, str]:
+    """A reply in company as only what this one of them said and did: (the words, whose line it was
+    instead). `own_words` goes by labels. A model also slips into somebody else without one: it tells
+    what they do (`*Emma smiles.* "Of course."`), or speaks to the very one it is meant to be ("Noah,
+    sit down"). From the line where it does, the words are not theirs; when that is the first line
+    there are none left, and the second value says who was written instead. `not_theirs` is a pronoun they
+    are not told of by: a reply that opens by telling what "she" does is not a man's. "She is right, you
+    know" is him speaking of her, and stays."""
+    first = lambda n: (n.split() or [""])[0].lower()
+    others = [o for o in others if o and o.strip() and o.lower() != name.lower()]
+    text = own_words(raw, name, others)
+    if not text:
+        found = re.match(rf"(?i)[\s*_\"“”'\[]*({_labels(others)})\b", raw) if others else None
+        return "", found.group(1) if found else ""
+    # Somebody of the same first name cannot be told from them by it.
+    apart = [o for o in others if first(o) != first(name)]
+    if apart:
+        doing = re.compile(rf"(?im)^[ \t]*(?:[*_]{{1,3}}(?P<a>{_labels(apart)})[ \t]+\w[^*_\n]*"
+                           rf"|(?P<b>{_labels(apart)})[ \t]+(?:\w+ly[ \t]+)?\w+(?:s|ed)\b[^\"“\n]*(?=[\"“]))")
+        theirs = re.compile(rf"(?i)\b(?:{_FIRST_PERSON}|{_labels([name])})\b")
+        for m in doing.finditer(text):
+            if not theirs.search(_IN_QUOTES.sub("", m.group(0))):      # "*Bo laughs, and I with him.*" is hers
+                text = text[:m.start()].strip()
+                if not text:
+                    return "", m.group("a") or m.group("b")
+                break
+    if not_theirs:
+        m = re.match(rf"(?i)[*_]{{1,3}}(?:{not_theirs})[ \t]+\w[^*_\n]*|(?:{not_theirs})[ \t]+(?:\w+ly[ \t]+)?(?:\w+(?:s|ed)\b"
+                     rf"[^\"“\n]*(?=[\"“])|(?:{_STAGE})\b[^.!?\n]*)", text)
+        if m and not re.search(rf"(?i)\b(?:{_FIRST_PERSON}|{_labels([name])})\b", _IN_QUOTES.sub("", m.group(0))):
+            return "", "somebody else"
+    if len(apart) == len(others):
+        speech = re.sub(r"\*[^*\n]*\*", " ", text).strip().lstrip("\"“”' ")
+        called = _labels([name])
+        if re.match(rf"(?i)(?:(?:hey|hi|hello|oh|well|thanks|thank you|yes|no)[ ,]+)?(?:{called})[,!?](?!\s+(?:and|here)\b)", speech) \
+                or re.search(rf"(?i)(?<!\bme)(?<!\bI)(?<!\bmyself),[ \t]+(?:{called})[.!?]", speech):
+            return "", "somebody else"
+    return text, ""

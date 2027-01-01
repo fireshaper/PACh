@@ -9,6 +9,8 @@ import struct
 import zlib
 from pathlib import Path
 
+from . import pronouns
+
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 TEXT_FIELDS = ("description", "personality", "scenario", "first_mes", "mes_example")
 
@@ -118,6 +120,11 @@ def normalize(raw: dict, user_name: str = "the user") -> dict:
     card["voice"] = "".join(str(ours.get("voice") or "").split())
     # And things they have fallen into doing in every message, to be kept out. See habits.py.
     card["habits"] = "\n".join(" ".join(l.split()) for l in str(ours.get("habits") or "").splitlines() if l.strip())
+    # And what they are called in the third person, where the user has said. See pronouns.py.
+    try:
+        card["pronouns"] = pronouns.check(ours.get("pronouns") or "")
+    except ValueError:
+        card["pronouns"] = ""
     # And the date in the character's own world, in place of the real one. See calendar.py.
     card["calendar"] = " ".join(str(ours.get("calendar") or "").split())
 
@@ -150,6 +157,11 @@ def card_block(card: dict, limit: int = CARD_LIMIT) -> str:
     if card.get("scenario"):
         parts.append(f"Situation: {card['scenario']}")
     return "\n".join(p for p in parts if p)[:limit]
+
+
+def who_block(card: dict, limit: int = CARD_LIMIT) -> str:
+    """The same for the character themself, with their pronouns where those are known."""
+    return "\n".join(p for p in (pronouns.told([(card.get("name") or "You", pronouns.of(card))]), card_block(card, limit)) if p)
 
 
 def match_lore(card: dict, text: str, limit: int = 1500, near: list[dict] = (), most: int = 2) -> str:

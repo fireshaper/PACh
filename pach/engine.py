@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import ahead, calendar, cards, everyday, habits, holidays, memory, things, world
+from . import ahead, calendar, cards, everyday, habits, holidays, memory, pronouns, things, world
 from .clock import UTC, Clock, iso, parse
 from .models import ModelBackend, ModelError, extract_json
 from .pictures import ASKED as _PICTURE_ASKED
@@ -56,6 +56,27 @@ REWRITE_NOTE = ("\n\n[A direction for {name}'s reply, not something {user} said:
 def _undirected(text: str, note: str) -> str:
     """A reply to a direction without the model's remarks on it: a line of its own in square brackets."""
     return re.sub(r"(?m)^[ \t]*\[[^\]\n]*\]?[ \t]*$", "", text).strip() if note else text
+
+
+def _in_company(raw: str, note: str, name: str, others: list[str], called: str = "") -> tuple[str, str]:
+    """A line in a group as it is kept, and whose it was instead if it was not theirs."""
+    raw = re.sub(r"(?im)^[ \t]*\[(?:It is [^\]\n]*turn|You have just written)[^\]\n]*\]?", "", _undirected(raw, note))
+    text, whose = habits.own_line(raw, name, others, pronouns.not_theirs(called))
+    return _drop_doubled(_one_moment(text)), whose
+
+
+def _no_line(whose: str) -> str:
+    return ("the model kept writing as somebody else instead. If it goes on, look at the pronouns set for them"
+            if whose == "somebody else" else f"the model kept writing as {whose} instead" if whose
+            else "the model only repeated what had been said")
+
+
+def _corrected(turns: list[dict], name: str, whose: str) -> list[dict]:
+    """The turns for another try, after one that was written as somebody else."""
+    if not whose:
+        return turns
+    return turns[:-1] + [{**turns[-1], "content": turns[-1]["content"]
+                          + GROUP_WRONG.format(name=name, whose=f"{whose}'s")}]
 
 
 def _directed(turns: list[dict], note: str, name: str, user: str) -> list[dict]:
@@ -180,6 +201,11 @@ NOTE_ASK = ("What was said:\n\n{said}\n\n[That is the end of it, and everyone ha
             "in new words, to yourself, and do not copy any line of it or speak to anyone.]")
 NOTE_RETRY = "\n\n[That was a line of the conversation, not a note about it. Begin with \"I talked with\" or \"I met\".]"
 GROUP_QUIET = timedelta(minutes=10)     # how long a group conversation has gone quiet before each keeps a note of it
+# Last of all before a line in company is written. Told only at the top, a small model answers as
+# whoever the last words were meant for, whichever of them was asked.
+GROUP_TURN = ("\n\n[It is {name}'s turn{called}. Write as {name} and nobody else. If the last words were meant for "
+              "somebody else, do not answer for them: say what {name} makes of it.]")
+GROUP_WRONG = "\n[You have just written {whose} line. That is not {name}. Write {name}'s own line.]"
 NIGHT_MINOR = "It is not worth waking anyone over; you can tell {user} about it when you next talk."
 
 # A story arc is one unfinished thing in her life. Every few days one of them moves a step; after a
@@ -921,6 +947,12 @@ class TickEngine:
                     pass
         return others, (f" at {group['place']}" if group["place"] else "")
 
+    @staticmethod
+    def _called(others: list[dict]) -> list[str]:
+        """What the others present are called in the third person, as far as that is known."""
+        line = pronouns.told([(o["name"], pronouns.of(o["seed_card"])) for o in others])
+        return ["## Who is here with you", line] if line else []
+
     def _group_say(self, cid: int, gid: int, skip: int | None, note: str) -> TickResult:
         char, group = self.store.get_character(cid), self.store.group(gid)
         cfg: CharacterConfig = char["config"]
@@ -940,11 +972,12 @@ class TickEngine:
         parts = [GROUP_SYSTEM.format(name=name, others=names, user=user, place=place,
                                      anyone=_listed([o["name"] for o in others], "or")) if names
                  else GUEST_ALONE.format(name=name, user=user, place=place),
-                 "## Who you are", cards.card_block(card) or name]
+                 "## Who you are", cards.who_block(card) or name]
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
         parts += self._taught(char, "chat")
         parts += world.block(self.store, char, you=False)
+        parts += self._called(others)
         lore = self._background(char, recent + " " + names + " " + group["place"], lines[-1]["text"] if lines else "")
         if lore:
             parts += ["## Background that may be relevant", lore]
@@ -993,11 +1026,9 @@ class TickEngine:
 
         window, turns = self._group_turns(shown, char, names, user, place, group["world"] is not None)
         turns = world.turns_renamed(self.store, char, _directed(turns, note, name, user))
-        voices = [o["name"] for o in others] + [user]
-
-        def clean(raw: str, last: bool = False) -> str:
-            # Her own label off; the model going on to write someone else's line is cut there.
-            return _drop_doubled(_one_moment(habits.own_words(_undirected(raw, note), name, voices)))
+        # Somebody who has left is still in what was said, and can be written as all the same.
+        voices = list(dict.fromkeys([o["name"] for o in others] + [user]
+                                    + [l["name"] for l in lines if l["who"] == "self" and l["speaker_id"] != cid and l["name"]]))
 
         tick_id = self.store.start_tick(cid, "group")
         self._sleeping.discard(cid)
@@ -1010,15 +1041,15 @@ class TickEngine:
         worn = stale()
         turns = _tidy(_unworn(turns, worn, resting))
         left_out = list(dict.fromkeys([*resting, *worn, *habits.forms(hers, worn)]))
-        text, tokens, attempts = "", 0, []
+        text, tokens, attempts, whose = "", 0, [], ""
         for attempt in range(3):
-            reply = self.main.chat(system, turns, min(cfg.chat_max_tokens, 400),
+            reply = self.main.chat(system, _corrected(turns, name, whose), min(cfg.chat_max_tokens, 400),
                                    **({"temperature": 0.9 + 0.2 * attempt} if attempt else {}),
                                    **({"banned": left_out} if left_out else {}))
             self.store.charge(cid, "chat", reply.tokens, "group", tick_id)
             tokens += reply.tokens
             attempts.append(reply.text)
-            text = clean(reply.text, attempt == 2)
+            text, whose = _in_company(reply.text, note, name, voices, pronouns.of(card))
             again = stale(text)
             if again or resting:
                 cut = habits.strip(text, again, resting)
@@ -1037,8 +1068,8 @@ class TickEngine:
                         (name, user, *(o["name"] for o in others)),
                         " ".join(l["text"] for l in lines[-4:] if not (l["who"] == "self" and l["speaker_id"] == cid)))
         if not text:
-            self.store.end_tick(tick_id, "error", tokens, audit + [{"error": "nothing new was said"}])
-            return TickResult(tick_id, "error", tokens, error="the model only repeated what had been said")
+            self.store.end_tick(tick_id, "error", tokens, audit + [{"error": f"written as {whose}" if whose else "nothing new was said"}])
+            return TickResult(tick_id, "error", tokens, error=_no_line(whose))
         self.store.upsert_relationship(cid, "user", touch=True)
         self.store.end_tick(tick_id, "replied", tokens, audit)
         return TickResult(tick_id, "replied", tokens, reply=text)
@@ -1088,6 +1119,7 @@ class TickEngine:
                 turns.append({"role": role, "content": text})
         if turns[-1]["role"] == "assistant":         # asked to go on after their own line
             turns.append({"role": "user", "content": f"[Everyone waits for {char['name']} to go on.]"})
+        turns[-1]["content"] += GROUP_TURN.format(name=char["name"], called=f" ({known})" if (known := pronouns.of(char["seed_card"])) else "")
         return [l for l in window if l["who"] in ("user", "self")], turns
 
     def guest_say(self, fid: str, gid: int, user: str, skip: int | None = None, note: str = "") -> TickResult:
@@ -1116,8 +1148,9 @@ class TickEngine:
         parts = [GROUP_SYSTEM.format(name=name, others=names or user, user=user, place=place,
                                      anyone=_listed([o["name"] for o in others], "or") or "nobody else") if names
                  else GUEST_ALONE.format(name=name, user=user, place=place),
-                 "## Who you are", cards.card_block(char["seed_card"])]
+                 "## Who you are", cards.who_block(char["seed_card"])]
         parts += world.block(self.store, char)
+        parts += self._called(others)
         lore = world.places(self.store, char, " ".join(l["text"] for l in lines[-4:]) + " " + group["place"])
         if lore:
             parts += ["## Background that may be relevant", lore]
@@ -1140,14 +1173,17 @@ class TickEngine:
         talk_of = " ".join([l["text"] for l in lines if l["who"] == "user"][-3:])
         stale = lambda *new: habits.stock([], (name, user, *(o["name"] for o in others)), [*hers, *new], talk_of)
         turns = _tidy(_unworn(turns, stale()))
+        voices = list(dict.fromkeys([o["name"] for o in others] + [user]
+                                    + [l["name"] for l in lines if l["who"] == "self" and l["speaker_id"] != fid and l["name"]]))
+        whose = ""
         for attempt in range(3):
-            reply = self.main.chat(system, turns, 300, **({"temperature": 0.9 + 0.2 * attempt} if attempt else {}))
+            reply = self.main.chat(system, _corrected(turns, name, whose), 300, **({"temperature": 0.9 + 0.2 * attempt} if attempt else {}))
             tokens += reply.tokens
-            text = _drop_doubled(_one_moment(habits.own_words(_undirected(reply.text, note), name, [o["name"] for o in others] + [user])))
+            text, whose = _in_company(reply.text, note, name, voices, pronouns.of(char["seed_card"]))
             text = habits.strip(text, stale(text)) or text
             if len(text) >= 2 and not any(text.lower() == h.lower() or (len(h) >= 25 and _contained(text, h, 0.7)) for h in heard):
                 return TickResult(None, "replied", tokens, reply=text)
-        return TickResult(None, "error", tokens, error="the model only repeated what had been said")
+        return TickResult(None, "error", tokens, error=_no_line(whose))
 
     def group_heard(self, gid: int) -> None:
         """Something was said in the group. Once it has gone quiet, each of them keeps a note of it."""
@@ -1327,7 +1363,8 @@ class TickEngine:
             tries = self._paper_tries.get((day, key), 0)
             if payer and self._available(payer["id"], payer["config"]) > 0 and tries < 3:
                 self._paper_tries[(day, key)] = tries + 1
-                said = "\n\n".join(f"{name}'s own notes of the day:\n" + "\n".join(f"- {t[:500]}" for t in texts[-12:])
+                called = {m["name"]: pronouns.of(m["seed_card"]) for m in members}      # it is written in the third person
+                said = "\n\n".join(f"{name}'s own notes of the day{f' ({called[name]})' if called[name] else ''}:\n" + "\n".join(f"- {t[:500]}" for t in texts[-12:])
                                    for name, texts in notes.items())
                 try:
                     raw, _ = self._call(self.main, "paper", PAPER.format(
@@ -1422,7 +1459,7 @@ class TickEngine:
         self._dream_due[cid] = (night, None)
         name, user = char["name"], cfg.user_name
         line = lambda e: f"- {' '.join(e['text'].split())[:260]}"
-        parts = ["## Who you are", (cards.card_block(char["seed_card"]) or name)[:1800]] + self._arcs_block(cid)
+        parts = ["## Who you are", (cards.who_block(char["seed_card"]) or name)[:1800]] + self._arcs_block(cid)
         mood = self.store.mood(cid) if self.moods else None
         if mood:
             parts += ["## How you felt going to bed", mood["text"]]
@@ -2007,7 +2044,7 @@ class TickEngine:
         ident = self.store.identity(cid)
         rel = self.store.get_relationship(cid, "user")
         here = self.where(cid)["state"] == "here"
-        parts = [CHAT_SYSTEM.format(name=name, user=user), "## Who you are", cards.card_block(card) or name]
+        parts = [CHAT_SYSTEM.format(name=name, user=user), "## Who you are", cards.who_block(card) or name]
         if card.get("mes_example"):
             parts += ["## How you talk (examples)", card["mes_example"][:1500]]
         parts += self._taught(char, "chat")
@@ -2901,7 +2938,7 @@ class TickEngine:
         cid, user = char["id"], char["config"].user_name
         parts = [MEET_SYSTEM.format(name=char["name"], other=other["name"], place=place, user=user)
                  + (MEET_CLOSE if closing else ""),
-                 "## Who you are", cards.card_block(char["seed_card"]) or char["name"]]
+                 "## Who you are", cards.who_block(char["seed_card"]) or char["name"]]
         if char["seed_card"].get("mes_example"):
             parts += ["## How you talk (examples)", char["seed_card"]["mes_example"][:1000]]
         parts += world.block(self.store, char)
@@ -3307,7 +3344,7 @@ class TickEngine:
                if self.usual(cid) and trigger != "night" else ""),
             f"Trigger: {trigger} ({why}) {json.dumps(payload) if payload else ''}".rstrip(),
             "## Who you are",
-            cards.card_block(card) or char["name"],
+            cards.who_block(card) or char["name"],
         ] + world.block(self.store, char)
         peers = self._peers_block(char, chat=False)
         # Their names go in with what is looked up, so what her card says of them is in front of her.

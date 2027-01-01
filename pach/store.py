@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from . import pronouns
 from .clock import Clock, iso, parse
 
 SCHEMA = """
@@ -1526,10 +1527,11 @@ class RecordStore:
             "unread": self.unread(cid),
             "card": {**{k: card.get(k) or "" for k in ("description", "personality", "scenario", "mes_example",
                                                        "world", "looks", "picture_tags", "calendar", "voice",
-                                                       "habits")},
+                                                       "habits", "pronouns")},
                      "lore": [{"keys": e.get("keys") or [], "content": e.get("content") or "",
                                "constant": bool(e.get("constant"))}
                               for e in card.get("lore", [])]},
+            "pronouns": pronouns.of(card),       # as they are used: set on the card, or worked out from it
             "identity": pick(ident, ("version", "notes", "goals", "created_at")),
             "about_user": {"summary": rel.get("summary") or "", "last_contact": rel.get("last_contact")},
             "budget": {"auto": {"spent": self.spent(cid, "auto"), "cap": cfg.daily_tokens_auto},

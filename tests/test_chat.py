@@ -977,6 +977,17 @@ class CastTests(InAWorld, Base):
         self.engine._group_note(self.ada)
         self.assertEqual([w["character_id"] for w in self.store.due_wakeups(self.clock.now() + timedelta(hours=1)) if w["trigger"] == "group_note"], [self.ada])
 
+    def test_somebody_without_a_card_has_pronouns_too(self):
+        self.folk(folk=[{**self.ODRAN, "mini": "Looks: Forty.", "pronouns": "He / Him"}])
+        self.assertEqual(self.one()["folk"][0]["pronouns"], "he/him")
+        self.folk(folk=[dict(self.ODRAN)])                  # a page that does not send it leaves it
+        self.assertEqual(self.one()["folk"][0]["pronouns"], "he/him")
+        from pach import world
+        self.assertEqual(world.guest(self.store, "f1", "Rory")["seed_card"]["pronouns"], "he/him")
+        self.assertIn("- You and Odran Pike (he/him):", "\n".join(world.block(self.store, self.store.get_character(self.ada))))
+        self.folk(folk=[{**self.ODRAN, "pronouns": ""}])
+        self.assertNotIn("pronouns", self.one()["folk"][0])
+
     def test_somebody_with_a_mini_card_takes_a_note_but_cannot_keep_it(self):
         gid = self.seat()
         self.script("No children, me.", "My son minds the shop.", purpose="chat")
@@ -4558,6 +4569,15 @@ class WorldChatTests(InAWorld, Base):
         self.engine._group_note(self.ada)
         self.assertEqual(len(note(self.ada)), 2)
 
+    def test_a_line_as_somebody_who_has_left_is_refused_too(self):
+        self.groups.bring(self.gid, self.ada)
+        self.groups.bring(self.gid, self.bo)
+        self.say("Ada, evening.", "The lamp is trimmed.")
+        self.groups.dismiss(self.gid, self.ada)
+        self.script("Ada: I am still here.", "It is, rather.", purpose="chat")
+        view = self.groups.send(self.gid, "Quiet, now.")
+        self.assertEqual([(l["name"], l["text"]) for l in view["lines"] if l["who"] == "self"][-1], ("Bo", "It is, rather."))
+
     def test_it_follows_the_world_and_the_people_in_it(self):
         self.groups.bring(self.gid, self.ada)
         self.groups.bring(self.gid, self.cy)
@@ -4631,6 +4651,61 @@ class GroupTests(Base):
         with self.assertRaises(ValueError):
             self.groups.send(gid, "!remember the tide")
 
+    def test_a_line_written_as_somebody_else_is_never_put_under_their_name(self):
+        gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]
+        self.script("The lamp is trimmed.", purpose="chat")
+        self.groups.send(gid, "Ada, how is the light?")
+        # Nobody is named, so it is Bo's turn, and the model answers as Ada in one way after another.
+        self.script('*Ada smiles.* "It burned all night."', "Bo, you should come up and see it.",
+                    "I would like to see it from the gallery.", purpose="chat")
+        view = self.groups.send(gid, "And did it burn all night?")
+        self.assertEqual(self.lines(view)[-1], ("Bo", "I would like to see it from the gallery."))
+        tries = [json.loads(c[2])[-1]["content"] for c in self.model.calls if c[0] == "chat"][-3:]
+        self.assertNotIn("You have just written", tries[0])
+        self.assertIn("You have just written Ada's line. That is not Bo.", tries[1])
+        # Three in a row: no line at all, sooner than one that is not theirs.
+        self.script("Ada (softly): Come up, then.", "*Ada nods.*", "[Ada]: At dusk.", purpose="chat")
+        view = self.groups.speak(gid, self.bo)
+        self.assertEqual(view["failed"], "Bo: the model kept writing as Ada instead")
+        self.assertEqual(len(view["lines"]), 4)
+
+    def test_whose_line_it_is(self):
+        from pach.habits import own_line
+        others = ["Ada Hale", "Rory"]
+        for mine in ("Ada looks tired, if you ask me.", "*Ada laughs, and I laugh with her.* Yes.", '*Bo winds the clock.* "Done."',
+                     "It is only me, Bo.", "Ada, Bo, and Rory, all three of us.", "Ada, you are right.", "*I nod to Ada.* Aye.",
+                     "Bo here. Who is asking?"):
+            self.assertEqual(own_line(mine, "Bo", others), (mine, ""))
+        self.assertEqual(own_line("Bo (gruffly): Aye.", "Bo", others), ("Aye.", ""))
+        self.assertEqual(own_line('"Aye."\n\n*Ada Hale smiles.* "Good."', "Bo", others), ('"Aye."', ""))
+        for not_mine in ('Ada smiles. "Good."', "*Ada Hale leans in.* Good.", "Ada: Good.", "Good to see you, Bo!", '*smiles* "Bo, sit down."'):
+            text, whose = own_line(not_mine, "Bo", others)
+            self.assertEqual(text, "", not_mine)
+            self.assertTrue(whose, not_mine)
+        # Two of the same first name are told apart only by a label in full.
+        self.assertEqual(own_line("*Ada smiles.* Good.", "Ada Marsh", others), ("*Ada smiles.* Good.", ""))
+
+    def test_pronouns_are_worked_out_or_set_and_told(self):
+        from pach import pronouns
+        for text, plain in (("She keeps the light. Her lamp is new.", "she/her"), ("Ada keeps the light.", ""), ("Pronouns: they/them. He likes her.", "they/them"),
+                            ("Gender: Male. Her brother.", "he/him"), ("He met her, and she left him.", ""), ("Pronouns: she/they", ""),
+                            ("He fixes boats. His wife says he snores, and his knees hurt. He loves her.", "he/him")):
+            self.assertEqual(pronouns.guess(text), plain, text)
+        self.assertEqual([pronouns.check(t) for t in (" He / Him ", "she", "", "ze/zir")], ["he/him", "she/her", "", "ze/zir"])
+        with self.assertRaises(ValueError):
+            pronouns.check("<b>he</b>")
+        self.store.change_card(self.bo, {"pronouns": "he/him"}, "test")
+        self.store.change_card(self.ada, {"description": "She keeps the light on Skerry."}, "test")
+        self.assertEqual([self.store.overview(c)["pronouns"] for c in (self.ada, self.bo, self.eve)], ["she/her", "he/him", ""])
+        gid = self.groups.create([self.ada, self.bo])["id"]
+        self.script("She smiles and pours you some tea.", '*She looks up from the clock.* "Evening."', "She is right, you know.", purpose="chat")
+        view = self.groups.send(gid, "Bo, what do you say?")
+        self.assertEqual(self.lines(view)[-1], ("Bo", "She is right, you know."))
+        _, system, turns = [c for c in self.model.calls if c[0] == "chat"][-1]
+        self.assertIn("Pronouns: Bo (he/him).", system)
+        self.assertIn("Pronouns: Ada (she/her).", system)
+        self.assertIn("It is Bo's turn (he/him).", turns)
+
     def test_a_phrase_repeated_in_a_group_rests_there_too(self):
         gid = self.groups.create([self.ada, self.bo], place="the harbour tavern")["id"]
         resting = lambda: [(r["phrase"], r["left"]) for r in self.store.resting(self.ada)]
@@ -4656,7 +4731,7 @@ class GroupTests(Base):
         self.assertNotIn("Ada-private", system)
         said = json.loads(turns)
         self.assertEqual(said[-1]["role"], "user")
-        self.assertTrue(said[-1]["content"].endswith("Rory: Ada, how is the light?\nAda: The lamp is trimmed."))
+        self.assertIn("Rory: Ada, how is the light?\nAda: The lamp is trimmed.\n\n[It is Bo's turn.", said[-1]["content"])
         # Their own earlier line comes back to them as their own turn.
         self.script("And the escapement is clean.", purpose="chat")
         self.groups.speak(gid, self.bo)

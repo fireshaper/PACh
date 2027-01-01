@@ -159,6 +159,11 @@ model from what the page says of them:
   character at any time: the new card is built on the mini one, and they keep their bonds, their place in
   group chats, and a memory of what was said there.
 
+**Pronouns**: a model told nothing will guess whether somebody is a he or a she, and a group chat is where it shows.
+PACh works it out from what is written of each person where that is plain, and you can set it: on a character's
+Card tab, or beside somebody without a card on the Worlds page. They and those around them are told, the
+morning paper keeps to it, and a line in a group chat that is plainly somebody else's is written again.
+
 **Switching worlds**: once your characters live in more than one world, the name of a world stands above them in
 the side list. Press it to list another world's people and chats, those who live in none, or **All worlds** at
 once. The Everyone page follows it: its overview, paper and feed are of the world chosen, and what is new in the

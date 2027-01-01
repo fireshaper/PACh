@@ -141,6 +141,8 @@ def idea(store: RecordStore, w: dict, person: dict, user: str) -> str:
     spoken = store.said_in_groups(person["id"], 8)
     names = world.names(store, w, user)
     said = [f"{person['name']} lives in {w['name']}. {person['about']}".strip()]
+    if world.folk_called(person):
+        said.append(f"{person['name']}'s pronouns are {world.folk_called(person)}.")
     if w["about"]:
         said.append(f"About {w['name']}: {w['about']}")
     if w["you"]["about"]:
@@ -262,7 +264,10 @@ class Cast:
                 now = world.one(self.store, key)        # it may have been changed or removed in these minutes
                 if not now or not any(f["id"] == i and f["name"] == person["name"] for f in now["folk"]):
                     continue
-                cid = self.add(person["name"], writer.card_file(person["name"], parts, user, now["name"]))
+                file = writer.card_file(person["name"], parts, user, now["name"])
+                if person.get("pronouns"):
+                    file["data"]["extensions"]["pach"]["pronouns"] = person["pronouns"]
+                cid = self.add(person["name"], file)
                 world.promote(self.store, key, i, cid)
                 self._say(made=self.work["made"] + [{"id": cid, "name": person["name"]}])
         self._begin(job, key=key, doing="minis" if mini else "cards", who=known[ids[0]], part="" if mini else "description", left=len(ids) - 1)
